@@ -1,23 +1,33 @@
 # Changelog
 
-## v0.19.0 (unreleased)
+## v0.19.0
 
-- Add: Optional `s98` feature with typed S98 v1–v3 documents, bounded parsing,
-  validated serialization, and a lazy VGM generator.
-- Breaking: `MdxExecutionEvent` now uses `ExecutionEvent<MdxExecutionPosition>`; access track and command index through `event.data`.
-- Add: Generic typed execution events and combined MDX observer and loop-marker generation.
+### Breaking API Changes
+
+- Change: `MdxExecutionEvent` now uses `ExecutionEvent<MdxExecutionPosition>`; access the track and command index through `event.data`.
 - Change: `VgmStream::reset` returns a `Result` and rejects generator-backed streams without changing their state.
-- Add: Optional MDX execution notifications with track, command index, and generated VGM sample position.
-- Change: Error enums `ParseError`, `MdxConvertError`, `MdxPlaybackCheckError`, `PcmDecodeError`, and `XgmPlaybackError` are non-exhaustive; external matches must include a fallback arm.
+- Change: `ParseError`, `MdxConvertError`, `MdxPlaybackCheckError`, `PcmDecodeError`, and `XgmPlaybackError` are non-exhaustive; external matches must include a fallback arm.
 - Change: Replace VGM document `From` serialization with validated `TryFrom`; use `try_into()` and handle `ParseError`.
+- Change: `seek_to_sample` returns `VgmSeekOutcome` with the actual sample position, stops at the first loop boundary, and rejects generator-backed streams.
+
+### Added
+
+- Add: Optional `s98` feature with typed S98 v1–v3 documents, bounded parsing, validated serialization, and a lazy VGM generator.
+- Add: Generic typed execution events and combined MDX observer and loop-marker generation.
+- Add: Optional MDX execution notifications with track, command index, and generated VGM sample position.
 - Add: Validated `TryFrom` serialization for owned and borrowed MDX and XGM documents.
 - Add: MDX and VGM command and document validation for checked serialization.
-- Fix: Reject unencodable MDX commands when serializing a document.
+
+### Improved
+
 - Improve: Allocate callback stream chip-state trackers only when enabled, reducing stack usage.
+
+### Fixed
+
+- Fix: Reject unencodable MDX commands when serializing a document.
 - Fix: Resolve PCM1 notes against PDX bank zero regardless of bank-selection commands; PCM8 retains per-track bank selection. PCM reference inspection follows the same rule.
 - Fix: Treat `VgmCommandGenerator` returning `Ok(None)` as end of stream, not `NeedsMoreData`, even without `EndOfData`.
 - Fix: Preserve chip trackers registered with `VgmCallbackStream::track_chips` across seeks.
-- Change: `seek_to_sample` now returns `VgmSeekOutcome` with the actual sample position, stops at the first loop boundary, and rejects generator-backed streams.
 
 ## v0.18.0
 
