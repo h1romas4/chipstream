@@ -1,0 +1,139 @@
+name: Publish NDDRV to itch.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing NDDRV GitHub Release tag, for example nddrv-v0.17.0
+        required: true
+        type: string
+      itch_target:
+        description: itch.io target in user/game format
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  ITCH_TARGET: ${{ inputs.itch_target }}
+
+jobs:
+  publish:
+    name: Publish release builds
+    runs-on: macos-15
+    steps:
+      - name: Validate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            nddrv-*) ;;
+            *)
+              echo "::error::Release tag must start with nddrv-"
+              exit 1
+              ;;
+          esac
+          if [[ "$ITCH_TARGET" != */* || "$ITCH_TARGET" == */*/* ]]; then
+            echo "::error::itch.io target must be in user/game format"
+            exit 1
+          fi
+
+      - name: Download GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/release-assets" \
+            --pattern 'nddrv-windows-x86_64.zip' \
+            --pattern 'nddrv-linux-x86_64.tar.gz' \
+            --pattern 'nddrv-macos-aarch64.dmg' \
+            --pattern 'nddrv-macos-x86_64.dmg'
+
+          for asset in \
+            nddrv-windows-x86_64.zip \
+            nddrv-linux-x86_64.tar.gz \
+            nddrv-macos-aarch64.dmg \
+            nddrv-macos-x86_64.dmg
+          do
+            test -f "$RUNNER_TEMP/release-assets/$asset"
+          done
+
+      - name: Prepare Linux archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/itch-build/linux-x86_64"
+          tar -xzf "$RUNNER_TEMP/release-assets/nddrv-linux-x86_64.tar.gz" \
+            -C "$RUNNER_TEMP/itch-build/linux-x86_64"
+          test -x "$RUNNER_TEMP/itch-build/linux-x86_64/nddrv"
+
+      - name: Extract macOS app bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for arch in aarch64 x86_64; do
+            image="$RUNNER_TEMP/release-assets/nddrv-macos-$arch.dmg"
+            mountpoint="$(mktemp -d "$RUNNER_TEMP/nddrv-dmg.XXXXXX")"
+            hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint"
+
+            app="$mountpoint/NDDRV.app"
+            test -x "$app/Contents/MacOS/nddrv"
+            case "$arch" in
+              aarch64) expected_arch=arm64 ;;
+              x86_64) expected_arch=x86_64 ;;
+            esac
+            lipo "$app/Contents/MacOS/nddrv" -verify_arch "$expected_arch"
+
+            staging="$RUNNER_TEMP/itch-build/macos-$arch"
+            mkdir -p "$staging"
+            ditto --rsrc --extattr --acl "$app" "$staging/NDDRV.app"
+            test -x "$staging/NDDRV.app/Contents/MacOS/nddrv"
+
+            hdiutil detach "$mountpoint"
+            rmdir "$mountpoint"
+          done
+
+      - name: Install Butler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/butler"
+          curl --fail --location --retry 3 \
+            https://broth.itch.zone/butler/darwin-arm64/LATEST/archive/default \
+            --output "$RUNNER_TEMP/butler/butler.zip"
+          unzip -q "$RUNNER_TEMP/butler/butler.zip" -d "$RUNNER_TEMP/butler"
+          chmod +x "$RUNNER_TEMP/butler/butler"
+          "$RUNNER_TEMP/butler/butler" -V
+
+      - name: Push builds to itch.io
+        env:
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUTLER_API_KEY" ]]; then
+            echo "::error::Add the BUTLER_API_KEY repository secret before publishing"
+            exit 1
+          fi
+
+          butler="$RUNNER_TEMP/butler/butler"
+          "$butler" push \
+            "$RUNNER_TEMP/release-assets/nddrv-windows-x86_64.zip" \
+            "$ITCH_TARGET:windows-x86_64" \
+            --userversion "$RELEASE_TAG"
+          "$butler" push \
+            "$RUNNER_TEMP/itch-build/linux-x86_64" \
+            "$ITCH_TARGET:linux-x86_64" \
+            --userversion "$RELEASE_TAG"
+          for arch in aarch64 x86_64; do
+            "$butler" push \
+              "$RUNNER_TEMP/itch-build/macos-$arch" \
+              "$ITCH_TARGET:macos-$arch" \
+              --userversion "$RELEASE_TAG"
+          done
