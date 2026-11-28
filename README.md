@@ -29,8 +29,6 @@ utilities for building and parsing register-write logs such as the VGM
 
 Rust 1.97.1 or later is required.
 
-### NDDRV
-
 ![NDDRV piano roll and music library](crates/nddrv/assets/images/nddrv-overview.png)
 
 Install the NDDRV desktop player:
@@ -39,6 +37,8 @@ Install the NDDRV desktop player:
 cargo install --git https://github.com/h1romas4/chipstream --bin nddrv --locked --force nddrv
 nddrv
 ```
+
+Alternatively, download a prebuilt binary for Linux, Windows, or macOS from the [GitHub Releases](https://github.com/h1romas4/chipstream/releases) page.
 
 ### soundlog
 
