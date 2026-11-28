@@ -77,11 +77,17 @@ impl fmt::Display for ExecutionEventError {
 impl Error for ExecutionEventError {}
 
 struct EventBuffer<T> {
+    /// Accepted events not yet delivered or discarded by seeking.
     pending: VecDeque<Rc<ExecutionEvent<T>>>,
+    /// Sample position of the most recently accepted event.
     last_sample: Option<u64>,
+    /// Earliest source sample still eligible for event delivery.
     minimum_sample: u64,
+    /// First queue or ordering error, retained until checkpoint restore.
     error: Option<ExecutionEventError>,
+    /// Whether a sequencer has registered the receiver.
     attached: bool,
+    /// Suppresses duplicate notifications during checkpoint replay.
     replaying: bool,
 }
 
@@ -163,6 +169,7 @@ impl<T> ExecutionEventSender<T> {
 /// Receiver registered with [`super::VgmSequencer::on_execution`].
 pub struct ExecutionEventReceiver<T> {
     inner: Rc<RefCell<EventBuffer<T>>>,
+    /// Distinguishes this channel from other channels during checkpoint restore.
     identity: Rc<()>,
 }
 
@@ -188,29 +195,42 @@ pub fn execution_event_channel<T>() -> (ExecutionEventSender<T>, ExecutionEventR
 }
 
 struct BufferSnapshot<T> {
+    /// Pending events at the checkpoint boundary.
     pending: VecDeque<Rc<ExecutionEvent<T>>>,
+    /// Last accepted source sample at the checkpoint boundary.
     last_sample: Option<u64>,
+    /// Retained queue or ordering error at the checkpoint boundary.
     error: Option<ExecutionEventError>,
 }
 
 pub(super) struct ExecutionSnapshot {
+    /// Identity of the channel that produced the saved buffer state.
     identity: Rc<()>,
+    /// Type-erased pending-event buffer snapshot.
     state: Box<dyn Any>,
 }
 
 pub(super) trait PendingExecutionEvents {
+    /// Capture pending events and any retained producer error.
     fn snapshot(&self) -> ExecutionSnapshot;
+    /// Check that a snapshot belongs to this receiver and event type.
     fn matches(&self, snapshot: &ExecutionSnapshot) -> bool;
+    /// Restore the queue and producer error from a compatible snapshot.
     fn restore(&mut self, snapshot: &ExecutionSnapshot);
+    /// Enable or disable duplicate-event suppression during stream replay.
     fn set_replaying(&self, replaying: bool);
+    /// Reject events earlier than the current source sample.
     fn set_minimum_sample(&self, sample: u64);
+    /// Return any retained producer-side queue or ordering error.
     fn check(&self) -> Result<(), VgmSequencerError>;
+    /// Discard events that map before an output-frame boundary.
     fn discard_before(
         &mut self,
         frame: usize,
         rate: u32,
         step: u32,
     ) -> Result<(), VgmSequencerError>;
+    /// Deliver events mapped to the requested output-frame interval.
     fn dispatch(
         &mut self,
         start: usize,
@@ -224,7 +244,9 @@ pub(super) trait PendingExecutionEvents {
 type ExecutionCallback<'a, T> = dyn FnMut(usize, &ExecutionEvent<T>) + 'a;
 
 struct AttachedEvents<'a, T> {
+    /// Registered bounded event channel.
     receiver: ExecutionEventReceiver<T>,
+    /// User callback receiving mapped output frames and source events.
     callback: Box<ExecutionCallback<'a, T>>,
 }
 
@@ -247,6 +269,7 @@ pub(super) fn attach<'a, T: 'static>(
     })
 }
 
+/// Convert a source sample position to an output frame using fixed-point phase.
 fn output_frame(sample: u64, rate: u32, step: u32) -> Result<usize, VgmSequencerError> {
     let sample = u128::from(sample);
     let whole = sample * u128::from(rate / VGM_SAMPLE_RATE);

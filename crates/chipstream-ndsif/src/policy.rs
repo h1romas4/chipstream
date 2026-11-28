@@ -100,7 +100,9 @@ impl NdsifRoutePolicy for NdsifNd7Policy {
 ///
 /// Create a new policy for each playback registry.
 pub struct NdsifNanoDrivePolicy {
+    /// NanoDrive 7 policy, including its shared-resource reservations.
     nd7: NdsifNd7Policy,
+    /// Transport indices whose NanoDrive 8 YM2151 pan bits need inversion.
     nd8_devices: HashSet<usize>,
 }
 

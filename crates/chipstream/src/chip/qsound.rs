@@ -17,34 +17,55 @@ const DIVIDER: u32 = 2496;
 
 #[derive(Clone, Copy, Default)]
 struct Voice {
+    /// Bank containing the voice's sample data.
     bank: u16,
+    /// Current sample address in signed fixed-point representation.
     address: i16,
+    /// Fractional phase within the current sample step.
     phase: u16,
+    /// Playback rate increment.
     rate: u16,
+    /// Number of samples in the loop region.
     loop_len: i16,
+    /// End position for non-looping playback.
     end: i16,
+    /// Voice output volume.
     volume: i16,
+    /// Send level into the echo path.
     echo: i16,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Adpcm {
+    /// Start address of the ADPCM sample.
     start: u16,
+    /// End address of the ADPCM sample.
     end: u16,
+    /// Bank containing the ADPCM data.
     bank: u16,
+    /// Configured output volume.
     volume: i16,
+    /// Playback/status flags from the ADPCM voice registers.
     flag: u16,
+    /// Current envelope volume.
     current_volume: i16,
+    /// Current ADPCM step size.
     step: i16,
+    /// Current ADPCM data address.
     address: u16,
 }
 
 #[derive(Clone)]
 struct Fir {
+    /// Number of active FIR coefficients.
     count: usize,
+    /// Current position in the circular history buffer.
     pos: usize,
+    /// Register value selecting the coefficient table.
     table: u16,
+    /// Active FIR coefficients.
     taps: [i16; 95],
+    /// Recent input samples used by the FIR convolution.
     history: [i16; 95],
 }
 
@@ -61,6 +82,7 @@ impl Default for Fir {
 }
 
 impl Fir {
+    /// Set the active tap count and load the selected FIR coefficients when available.
     fn refresh(&mut self, table: u16, count: usize) {
         self.pos = 0;
         self.count = count;
@@ -79,6 +101,7 @@ impl Fir {
         }
     }
 
+    /// Convolve the current input with the stored sample history.
     fn process(&mut self, input: i16) -> i32 {
         let mut output = 0_i32;
         for tap in 0..self.count - 1 {
@@ -97,10 +120,15 @@ impl Fir {
 
 #[derive(Clone)]
 struct Delay {
+    /// Delay distance in samples.
     delay: i16,
+    /// Output gain for delayed samples.
     volume: i16,
+    /// Next history slot to write.
     write: usize,
+    /// Next history slot to read.
     read: usize,
+    /// Circular delay-line sample history.
     history: [i16; 51],
 }
 
@@ -117,6 +145,7 @@ impl Default for Delay {
 }
 
 impl Delay {
+    /// Write one sample and return the delayed sample scaled by its volume.
     fn process(&mut self, input: i32) -> i32 {
         self.history[self.write] = (input >> 16) as i16;
         self.write = (self.write + 1) % 51;
@@ -125,6 +154,7 @@ impl Delay {
         output
     }
 
+    /// Reposition the read cursor after the delay distance changes.
     fn update(&mut self) {
         self.read = (self.write as i32 - i32::from(self.delay)).rem_euclid(51) as usize;
     }
@@ -132,10 +162,15 @@ impl Delay {
 
 #[derive(Clone)]
 struct Echo {
+    /// Echo RAM end offset used to derive the active buffer length.
     end: u16,
+    /// Feedback gain applied to the previous echo output.
     feedback: i16,
+    /// Previous sample used to interpolate the echo output.
     last: i16,
+    /// Current position in the circular echo buffer.
     pos: usize,
+    /// Stored feedback samples.
     history: [i16; 1024],
 }
 
@@ -152,6 +187,7 @@ impl Default for Echo {
 }
 
 impl Echo {
+    /// Mix feedback into the echo buffer and return its interpolated output.
     fn process(&mut self, input: i32, length: usize) -> i16 {
         let current = self.history[self.pos];
         let old = (i32::from(current) + i32::from(self.last)) >> 1;
@@ -175,25 +211,43 @@ impl Echo {
 /// Entering mode 2 requires its initialization state before its normal state.
 #[derive(Clone)]
 pub struct Qsound {
+    /// DSP input clock in hertz.
     clock: u32,
+    /// Sample ROM shared by PCM and ADPCM voices.
     rom: Vec<u8>,
+    /// Sixteen PCM voice register and playback states.
     voices: [Voice; 16],
+    /// Three ADPCM voice register and decoder states.
     adpcm: [Adpcm; 3],
+    /// Pan setting for each PCM and ADPCM output.
     pan: [u16; 19],
+    /// Intermediate sample values for the PCM and ADPCM voices.
     output: [i16; 19],
+    /// Primary and alternate stereo FIR filters.
     filter: [Fir; 2],
     alt_filter: [Fir; 2],
+    /// Wet and dry delay lines for each stereo side.
     wet: [Delay; 2],
     dry: [Delay; 2],
+    /// Shared feedback echo state.
     echo: Echo,
+    /// Current DSP operating mode.
     state: u16,
+    /// Next operating mode requested by register writes.
     next_state: u16,
+    /// Current index in the staged DSP update sequence.
     counter: usize,
+    /// Pending delay-line configuration update.
     delay_update: u16,
+    /// Whether the DSP is ready for normal output.
     ready: bool,
+    /// Current left and right output samples.
     out: [i16; 2],
+    /// Whether legacy register semantics are active.
     legacy: bool,
+    /// Cached sample start addresses used by voice setup.
     start_cache: [u16; 16],
+    /// Cached pitch values used by voice setup.
     pitch_cache: [u16; 16],
 }
 

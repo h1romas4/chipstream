@@ -174,15 +174,22 @@ impl FadeMarker {
 #[derive(Default)]
 struct T6w28Pair {
     #[cfg(feature = "sn76496")]
+    /// Per-instance PSG volumes used by the built-in paired-output adapter.
     volumes: Rc<RefCell<[[i32; 4]; 2]>>,
+    /// Bit mask of instances initialized through the built-in adapter.
     built_in: u8,
 }
 
+/// Mutable source settings that must be replayed when rebuilding a stream.
 #[derive(Clone)]
 enum StreamSetting {
+    /// Finite or infinite loop count.
     LoopCount(Option<u32>),
+    /// Loop-count modifier.
     LoopModifier(u8),
+    /// Loop-base adjustment.
     LoopBase(i8),
+    /// Fadeout duration in source samples.
     FadeoutSamples(Option<u32>),
 }
 
@@ -518,6 +525,7 @@ fn observe_psg_stereo(stereo: &mut [bool; 2], command: &VgmCommand) {
 struct Voice {
     /// Chip type and instance.
     chip: Chip,
+    /// Primary or secondary hardware instance for this chip type.
     instance: Instance,
     /// Effective input clock in Hz.
     clock: u32,
@@ -535,7 +543,9 @@ struct Voice {
     memory: Rc<RefCell<Memory>>,
     /// Fractional native-sample phase and cached conversion ratio.
     phase: u32,
+    /// Native sample rate used to compute `phase_step`.
     phase_rate: Option<SampleRate>,
+    /// Fixed-point native-to-output phase increment.
     phase_step: u32,
     /// Resampled frames awaiting the sequencer mix.
     queue: VecDeque<[f32; 2]>,
@@ -561,17 +571,22 @@ struct Voice {
     rf5c_wave_bank: usize,
     /// Frames between paced writes and remaining frames until the next write.
     write_interval: usize,
+    /// Native frames remaining before the next paced register write.
     write_cooldown: usize,
 }
 
 /// Callback registrations and pending events shared while rendering a voice.
 struct EventContext<'a, 'callbacks> {
+    /// Registered callbacks used to decide which writes need event positions.
     callbacks: &'a CallbackRegistry<'callbacks>,
+    /// Events awaiting delivery at their output-frame offsets.
     events: &'a mut VecDeque<(usize, PendingWriteEvent)>,
 }
 
 struct WritePosition {
+    /// Frame offset used for callback delivery within the current block.
     event: usize,
+    /// Absolute output frame at which the write takes effect.
     frame: usize,
 }
 
@@ -586,8 +601,9 @@ struct Fade {
     length: f32,
     /// Output rate used to accumulate elapsed fade time.
     rate: u32,
-    /// Completed whole seconds and frames within the current second.
+    /// Completed whole seconds since the fade began.
     seconds: u32,
+    /// Elapsed output frames within the current second.
     frames: u32,
 }
 
@@ -1153,52 +1169,95 @@ impl Default for GeneratorConfig {
 /// Restoring rebuilds the command stream by replaying commands only; chip
 /// emulation and audio rendering are not repeated for the checkpoint prefix.
 pub struct VgmSequencerCheckpoint {
+    /// Identity of the sequencer source that created this checkpoint.
     source_identity: Arc<()>,
+    /// Output sample rate required to restore the captured state.
     output_rate: u32,
+    /// Maximum output block size required to restore the captured state.
     chunk_frames: usize,
+    /// Number of source stream results consumed before the checkpoint.
     stream_steps: usize,
+    /// Ordered source setting changes and the stream step at which each occurred.
     stream_settings: Vec<(usize, StreamSetting)>,
+    /// Per-chip synthesis, routing, and output-buffer states.
     voices: Vec<VoiceCheckpoint>,
+    /// Unique external memories shared by the captured chip voices.
     memory: Vec<Memory>,
+    /// Sequencer output-frame position at the checkpoint.
     position_frames: usize,
+    /// Unconsumed wait in source samples.
     wait: u32,
+    /// Output frames available for the next mix operation.
     available: usize,
+    /// Fractional output-frame phase.
     output_phase: u32,
+    /// Fixed-point output-frame step per source sample.
     output_step: u32,
+    /// Whether the source stream had ended.
     ended: bool,
+    /// Whether rendering had entered a terminal failed state.
     failed: bool,
+    /// Whether rendering had begun.
     started: bool,
+    /// Pending write callbacks with offsets relative to the next output block.
     events: VecDeque<(usize, PendingWriteEvent)>,
+    /// Pending typed generator events and their channel identity.
     execution_events: Option<ExecutionSnapshot>,
+    /// Mixed output frames retained after a seek into a block.
     pending_output: VecDeque<[f32; 2]>,
+    /// Per-instance PWM compatibility state, when enabled.
     pwm_compatibility: Option<[PwmCompatibility; 2]>,
+    /// Configured fade duration in source samples.
     fade_samples: Option<u32>,
+    /// Remaining source samples before the fade completes.
     fade_remaining: Option<u32>,
+    /// Output-frame fade state, including its fractional progress.
     fade_frames: Option<Fade>,
 }
 
 /// Snapshot of one voice's backend, routing, and pending audio.
 struct VoiceCheckpoint {
+    /// Chip type and instance identifying the voice.
     chip: Chip,
+    /// Primary or secondary instance.
     instance: Instance,
+    /// Effective input clock in hertz.
     clock: u32,
+    /// Cloned synthesis backend state.
     state: Box<dyn SoundChipState>,
+    /// Optional register-state tracker.
     tracker: Option<event::Tracker>,
+    /// Current native-to-stereo routing matrix.
     matrix: StereoMatrix,
+    /// Resampler filter and phase history.
     resampler: StereoResamplerState,
+    /// Fractional native-sample phase.
     phase: u32,
+    /// Native rate used to compute the saved phase step.
     phase_rate: Option<SampleRate>,
+    /// Fixed-point native-to-output phase increment.
     phase_step: u32,
+    /// Resampled frames waiting for the sequencer mix.
     queue: VecDeque<[f32; 2]>,
+    /// Post-resampling chip gain.
     gain: f32,
+    /// Per-native-output gains applied before resampling.
     output_gains: Vec<f32>,
+    /// Native, grouped, and pan effect state.
     effects: EffectRack,
+    /// Chip-controlled stereo enable masks for each output.
     output_masks: Vec<[bool; 2]>,
+    /// Source-derived main output coefficient.
     main_coefficient: f32,
+    /// Source-derived paired-output coefficient.
     paired_coefficient: f32,
+    /// Register writes waiting for their pacing interval.
     paced_writes: Option<VecDeque<ChipRegisterWrite>>,
+    /// RF5C waveform bank used by VGM RAM transfers.
     rf5c_wave_bank: usize,
+    /// Native frames between paced writes.
     write_interval: usize,
+    /// Native frames remaining before the next paced write.
     write_cooldown: usize,
 }
 

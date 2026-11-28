@@ -4,17 +4,29 @@
 
 #[derive(Clone)]
 pub(super) struct Dsp {
+    /// DSP coefficient RAM.
     pub coef: [i16; 64],
+    /// DSP address-register values.
     pub addresses: [u16; 32],
+    /// Uploaded four-word DSP instructions.
     pub program: [u16; 512],
+    /// Circular temporary-register buffer.
     temp: [i32; 128],
+    /// DSP delay-line memory.
     memory: [i32; 32],
+    /// Inputs mixed from the SCSP voices.
     pub mix: [i32; 16],
+    /// Per-effect output registers.
     pub effects: [i16; 16],
+    /// Base address of the DSP delay-line ring in sound RAM.
     pub ring_base: u32,
+    /// Power-of-two range used to wrap DSP delay-line memory addresses.
     pub ring_length: u32,
+    /// Current delay-line counter used by ring-address calculations.
     counter: u32,
+    /// Number of active instructions in `program`.
     steps: usize,
+    /// Whether DSP instruction execution is enabled.
     running: bool,
 }
 
@@ -37,10 +49,12 @@ impl Default for Dsp {
     }
 }
 
+/// Sign-extend a value represented with the given bit width.
 fn sign_extend(value: i32, bits: u32) -> i32 {
     (value << (32 - bits)) >> (32 - bits)
 }
 
+/// Pack a signed 24-bit DSP value into the SCSP floating-point format.
 fn pack(mut value: i32) -> u16 {
     let sign = (value >> 23) & 1;
     let mut temp = (value ^ value.wrapping_shl(1)) & 0x00ff_ffff;
@@ -57,6 +71,7 @@ fn pack(mut value: i32) -> u16 {
     (((value >> 11) & 0x7ff) | (sign << 15) | ((exponent as i32) << 11)) as u16
 }
 
+/// Expand the SCSP floating-point format into a signed 24-bit DSP value.
 fn unpack(value: u16) -> i32 {
     let sign = i32::from(value >> 15);
     let exponent = i32::from((value >> 11) & 15);
@@ -89,6 +104,7 @@ impl Dsp {
         }
     }
 
+    /// Find the active program extent and start DSP execution.
     pub fn start(&mut self) {
         self.steps = self
             .program
@@ -98,6 +114,7 @@ impl Dsp {
         self.running = true;
     }
 
+    /// Check instruction opcodes in the active program extent.
     pub fn valid(&self) -> bool {
         !self.running
             || self
@@ -107,6 +124,7 @@ impl Dsp {
                 .all(|instruction| ((instruction[1] >> 6) & 0x3f) <= 0x31)
     }
 
+    /// Execute one DSP sample step, updating delay memory and effect outputs.
     pub fn step(&mut self, ram: &mut [u8]) {
         if !self.running {
             return;

@@ -140,7 +140,9 @@ impl<T: StereoEffect + Clone + 'static> StereoProcessor for T {
 
 /// Native effect and its stable handle identity.
 struct NativeEntry {
+    /// Stable identity used by effect handles and checkpoint matching.
     id: Arc<()>,
+    /// Type-erased native-channel effect.
     effect: Box<dyn NativeProcessor>,
 }
 
@@ -155,7 +157,9 @@ impl Clone for NativeEntry {
 
 /// Stereo effect and its stable handle identity.
 struct StereoEntry {
+    /// Stable identity used by effect handles and checkpoint matching.
     id: Arc<()>,
+    /// Type-erased stereo effect.
     effect: Box<dyn StereoProcessor>,
 }
 
@@ -193,8 +197,11 @@ pub(super) struct EffectRack {
 /// Reusable work buffers, independent of checkpointed effect state.
 #[derive(Default)]
 pub(super) struct EffectScratch {
+    /// Reused stereo output buffer.
     pub(super) stereo: Vec<[f32; 2]>,
+    /// Reused flattened native-channel input buffer.
     native: Vec<f32>,
+    /// Reused intermediate buffers for output groups.
     groups: Vec<Vec<[f32; 2]>>,
 }
 
