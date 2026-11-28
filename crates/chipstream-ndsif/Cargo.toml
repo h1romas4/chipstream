@@ -1,6 +1,6 @@
 [package]
 name = "chipstream-ndsif"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "NDSIF hardware integration for chipstream."
 license = "BSD-3-Clause"
