@@ -1,20 +1,29 @@
 # Changelog
 
-## v0.2.0 (unreleased)
+## v0.2.0
 
-- Add: S98 playback, duration measurement, and metadata support.
-- Breaking: Add configurable VGM stream resource limits to `GeneratorConfig`, shared by custom-generator playback, reconstruction, and duration scans.
-- Add: Typed, output-frame-aligned custom generator and MDX execution notifications, including checkpoint and seek handling.
-- Breaking: Add custom-generator loop markers and fade configuration to `GeneratorConfig`, and bounded generator duration measurement.
-- Breaking: Custom generators reject writes to missing chip instances by default; set `GeneratorConfig::strict_chip_writes` to `false` to ignore them.
-- Breaking: `track_state` reports missing chip instances; `track_state_with_voice_clocks` returns the number of enabled trackers.
-- Add: Reconstructible generator factories for checkpoint and seek support.
-- Breaking: `StreamReconstruction` preserves its underlying `ParseError` rather than a string.
-- Breaking: Configure generator PWM compatibility in `GeneratorConfig` instead of `set_pwm_compatibility`.
-- Improve: Use f32 arithmetic for the DC blocker.
-- Improve: Reuse sequencer capture buffers and append resampled frames directly to the output queue.
-- Improve: Reduce sequencer voice construction stack usage.
-- Improve: Share MultiPCM lookup tables to reduce stack and per-instance memory usage.
-- Improve: Share the SCSP noise table statically instead of allocating it per instance.
-- Add: XGM sequencer support for output pan, effects, write callbacks, state tracking, and command position.
-- Update: Improve documentation clarity and playback examples.
+### Breaking API Changes
+
+- `GeneratorConfig` now supports configurable VGM stream resource limits shared by custom-generator playback, reconstruction, and duration scans.
+- `GeneratorConfig` now includes loop markers and fade configuration for custom generators.
+- Custom generators now reject writes to missing chip instances by default. Set `GeneratorConfig::strict_chip_writes` to `false` to ignore them.
+- `track_state` now reports missing chip instances, and `track_state_with_voice_clocks` returns the number of enabled trackers.
+- `StreamReconstruction` now preserves the underlying `ParseError` instead of converting it to a string.
+- Configure generator PWM compatibility through `GeneratorConfig` rather than `set_pwm_compatibility`.
+
+### Added
+
+- S98 playback, duration measurement, and metadata are now supported.
+- Custom generators and MDX playback now provide typed execution notifications aligned to output frames, including checkpoint and seek handling.
+- Reconstructible generator factories enable checkpoint and seek support.
+- Custom-generator playback duration can be measured with a bounded command scan.
+- XGM sequencers now support output pan, effects, write callbacks, state tracking, and command-position tracking.
+
+### Improved
+
+- The DC blocker now uses f32 arithmetic.
+- Sequencer capture buffers are reused, and resampled frames are appended directly to the output queue.
+- Sequencer voice construction uses less stack space.
+- MultiPCM lookup tables are shared, reducing stack usage and per-instance memory.
+- The SCSP noise table is shared statically instead of being allocated per instance.
+- Documentation and playback examples have been clarified.
