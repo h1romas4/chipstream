@@ -28,8 +28,8 @@ use soundlog::vgm::command::{Instance, VgmCommand};
 use soundlog::vgm::{VGM_SAMPLE_RATE, VgmCallbackStream, stream::StreamResult};
 use soundlog::xgm::{XgmDocument, XgmLoopMarker, XgmPlaybackOptions, XgmVgmGenerator};
 
+use crate::channel_mute::ChannelMute;
 use crate::device::{DeviceHandle, DeviceLease};
-use crate::fm_mute::FmMute;
 use crate::library::{
     PlaybackSettings, RecordingSettings, VgmSettings, extension, read_bounded, read_track,
     track_format,
@@ -211,7 +211,7 @@ struct PlaybackControl {
     preview: Mutex<PreviewState>,
     volume: Arc<NdsifOutputGain>,
     gains: Arc<GainState>,
-    fm_mute: Arc<FmMute>,
+    channel_mute: Arc<ChannelMute>,
     gain_sources: Mutex<Option<Vec<GainSource>>>,
     volume_mode: AtomicU8,
     first_presentation: OnceLock<Instant>,
@@ -242,7 +242,7 @@ impl PlaybackControl {
             preview: Mutex::new(PreviewState::default()),
             volume,
             gains,
-            fm_mute: Arc::new(FmMute::default()),
+            channel_mute: Arc::new(ChannelMute::default()),
             gain_sources: Mutex::new(None),
             volume_mode: AtomicU8::new(VolumeMode::Master as u8),
             first_presentation: OnceLock::new(),
@@ -353,7 +353,7 @@ impl Playback {
         }
     }
 
-    pub fn play(&mut self, path: PathBuf, looped: bool, preview_mute: Option<&FmMute>) {
+    pub fn play(&mut self, path: PathBuf, looped: bool, preview_mute: Option<&ChannelMute>) {
         self.start(path, looped, None, preview_mute);
     }
 
@@ -391,7 +391,7 @@ impl Playback {
         looped: bool,
         devices: DeviceHandle<ndsif_transport::NdsifSerialTransport>,
         plan: PlaybackPlan,
-        preview_mute: Option<&FmMute>,
+        preview_mute: Option<&ChannelMute>,
     ) {
         self.start(path, looped, Some((devices, plan)), preview_mute);
     }
@@ -404,7 +404,7 @@ impl Playback {
             DeviceHandle<ndsif_transport::NdsifSerialTransport>,
             PlaybackPlan,
         )>,
-        preview_mute: Option<&FmMute>,
+        preview_mute: Option<&ChannelMute>,
     ) {
         self.stop();
         let mut control = PlaybackControl::with_gains(self.volume.clone(), self.gains.clone());
@@ -415,7 +415,7 @@ impl Playback {
         control.audio_sample_rate = self.audio_sample_rate;
         self.control = Arc::new(control);
         if let Some(preview_mute) = preview_mute {
-            self.control.fm_mute.copy_selections_from(preview_mute);
+            self.control.channel_mute.copy_selections_from(preview_mute);
         }
         if hardware.is_some() {
             self.control
@@ -497,8 +497,8 @@ impl Playback {
         Ok(())
     }
 
-    pub fn fm_mute(&self) -> &FmMute {
-        &self.control.fm_mute
+    pub fn channel_mute(&self) -> &ChannelMute {
+        &self.control.channel_mute
     }
 
     pub fn gain_sources(&self) -> Result<Option<Vec<GainSource>>> {
@@ -795,8 +795,8 @@ impl IdlePreview {
             .map_err(|_| anyhow::anyhow!("chip gain sources are unavailable"))
     }
 
-    pub fn fm_mute(&self) -> &FmMute {
-        &self.control.fm_mute
+    pub fn channel_mute(&self) -> &ChannelMute {
+        &self.control.channel_mute
     }
 
     pub fn visual_snapshot(&self, mode: RollMode) -> Result<Snapshot> {
@@ -1282,7 +1282,7 @@ fn run_preview(
     register!(0, Ym2151Spec);
     register!(1, Ym2203Spec);
     {
-        let state = Arc::clone(&control.fm_mute);
+        let state = Arc::clone(&control.channel_mute);
         register!(2, Ym2413Spec, move |instance, write: &Ym2413Spec, frame| {
             if initial_modes && frame == 0 && write.register == 0x0e {
                 state.opll_write(instance, write.register, write.value);
@@ -1294,7 +1294,7 @@ fn run_preview(
     register!(5, Ym2612Spec);
     macro_rules! register_opl {
         ($index:expr, $spec:ty, $chip:expr, $port:expr) => {{
-            let state = Arc::clone(&control.fm_mute);
+            let state = Arc::clone(&control.channel_mute);
             register!($index, $spec, move |instance, write: &$spec, frame| {
                 let port = ($port)(write);
                 if initial_modes
@@ -1441,12 +1441,12 @@ fn flush_visual_events(
 }
 
 impl Sequencer {
-    fn filter_fm_mutes(&mut self, mute: Arc<FmMute>) {
+    fn filter_channel_mutes(&mut self, mute: Arc<ChannelMute>) {
         macro_rules! register {
             ($player:expr) => {{
                 use soundlog::chip::{
-                    Y8950Spec, Ym2151Spec, Ym2203Spec, Ym2413Spec, Ym2608Spec, Ym2610Spec,
-                    Ym2612Spec, Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf278bSpec,
+                    Ay8910Spec, PsgSpec, Y8950Spec, Ym2151Spec, Ym2203Spec, Ym2413Spec, Ym2608Spec,
+                    Ym2610Spec, Ym2612Spec, Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf278bSpec,
                 };
                 let state = Arc::clone(&mute);
                 $player.filter_write(move |instance, mut write: Ym2151Spec, _| {
@@ -1461,6 +1461,16 @@ impl Sequencer {
                 $player.filter_write(move |instance, mut write: Ym2203Spec, _| {
                     write.value =
                         state.opn_write(&Chip::Ym2203, instance, 0, write.register, write.value);
+                    write
+                });
+                let state = Arc::clone(&mute);
+                $player.filter_write(move |instance, mut write: PsgSpec, _| {
+                    write.value = state.sn76489_write(instance, write.value);
+                    write
+                });
+                let state = Arc::clone(&mute);
+                $player.filter_write(move |instance, mut write: Ay8910Spec, _| {
+                    write.value = state.ay8910_write(instance, write.register, write.value);
                     write
                 });
                 let state = Arc::clone(&mute);
@@ -2500,7 +2510,7 @@ fn run_inner(
     let mut sources = Sequencer::gain_sources(&sequencer, routes);
     add_visual_ay_sources(path, routes, &mut sources)?;
     set_source_targets(&mut sources, &routing, playback_plan);
-    sequencer.filter_fm_mutes(Arc::clone(&control.fm_mute));
+    sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
     *control
         .gain_sources
         .lock()
@@ -3262,7 +3272,7 @@ mod tests {
             assert_eq!(sources.len(), 2);
             let events = Rc::new(RefCell::new(Vec::new()));
             player.track_visual_events(Rc::clone(&events));
-            player.filter_fm_mutes(Arc::new(FmMute::default()));
+            player.filter_channel_mutes(Arc::new(ChannelMute::default()));
             player
                 .set_chip_gain(Chip::Sn76489, Instance::Primary, 0.5)
                 .unwrap();
@@ -3447,7 +3457,7 @@ mod tests {
     }
 
     #[test]
-    fn fm_mute_filters_live_vgm_hardware_writes_per_instance() {
+    fn channel_mute_filters_live_vgm_hardware_writes_per_instance() {
         use chipstream_ndsif::ndsif::register_ymfm_factories;
         use ndsif_transport::{NdsifRegisterEvent, NdsifTransport};
         use soundlog::chip::Ym2151Spec;
@@ -3505,9 +3515,9 @@ mod tests {
         let mut factories = ChipFactoryRegistry::new();
         register_ymfm_factories(&mut factories, Rc::clone(&recorder)).unwrap();
         let mut player = Sequencer::with_factories(&path, 44_100, false, factories).unwrap();
-        let mute = Arc::new(FmMute::default());
+        let mute = Arc::new(ChannelMute::default());
         assert!(mute.set_muted(&Chip::Ym2151, Instance::Primary, 0, true));
-        player.filter_fm_mutes(Arc::clone(&mute));
+        player.filter_channel_mutes(Arc::clone(&mute));
         let observed = Rc::new(RefCell::new(Vec::new()));
         if let Sequencer::Vgm(vgm) = &mut player {
             let observed = Rc::clone(&observed);
@@ -3544,7 +3554,7 @@ mod tests {
     }
 
     #[test]
-    fn fm_mute_register_filters_cover_all_tracked_ymfm_chips() {
+    fn channel_mute_register_filters_cover_all_tracked_ymfm_chips() {
         use chipstream_ndsif::ndsif::register_ymfm_factories;
         use ndsif_transport::{NdsifRegisterEvent, NdsifTransport};
         use soundlog::chip::{
@@ -3705,9 +3715,9 @@ mod tests {
             let mut factories = ChipFactoryRegistry::new();
             register_ymfm_factories(&mut factories, Rc::clone(&recorder)).unwrap();
             let mut player = Sequencer::with_factories(&path, 44_100, false, factories).unwrap();
-            let mute = Arc::new(FmMute::default());
+            let mute = Arc::new(ChannelMute::default());
             assert!(mute.set_muted(&chip, Instance::Primary, 0, true));
-            player.filter_fm_mutes(mute);
+            player.filter_channel_mutes(mute);
             while player.render().unwrap().is_some() {}
             let writes = &recorder.borrow().0;
             assert!(
@@ -3720,7 +3730,7 @@ mod tests {
     }
 
     #[test]
-    fn fm_mute_silences_mdx_without_affecting_original_track() {
+    fn channel_mute_silences_mdx_without_affecting_original_track() {
         use soundlog::mdx::command::{MdxNote, MdxPan, MdxVoiceOrPcmBank};
         use soundlog::mdx::document::MdxBuilder;
         use soundlog::mdx::tone::{MdxOperator, MdxTone};
@@ -3765,14 +3775,14 @@ mod tests {
             let player =
                 MdxSequencer::new(package.clone(), 44_100, 1024, Default::default()).unwrap();
             let mut player = Sequencer::Mdx(player);
-            let mute = Arc::new(FmMute::default());
+            let mute = Arc::new(ChannelMute::default());
             for (channel, muted) in muted.into_iter().enumerate() {
                 assert!(mute.set_muted(&Chip::Ym2151, Instance::Primary, channel as u8, muted));
             }
             for (channel, soloed) in soloed.into_iter().enumerate() {
                 assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, channel as u8, soloed));
             }
-            player.filter_fm_mutes(mute);
+            player.filter_channel_mutes(mute);
             let mut peak = 0.0_f32;
             while let Some(block) = player.render().unwrap() {
                 for sample in block.frames().iter().flatten() {
@@ -3796,7 +3806,22 @@ mod tests {
     }
 
     #[test]
-    fn fm_mute_silences_ymfm_fixtures_without_muting_ssg() {
+    fn channel_mute_silences_fm_psg_and_ssg_fixtures() {
+        use soundlog::chip::Ay8910Spec;
+        use soundlog::vgm::command::WaitSamples;
+        use soundlog::vgm::header::Ay8910ChipType;
+
+        let ay_fixture = {
+            let mut builder = soundlog::vgm::VgmBuilder::new();
+            builder.register_chip(Chip::Ay8910, Instance::Primary, 1_792_000);
+            for (register, value) in [(0, 255), (7, 0xfe), (8, 15)] {
+                builder.add_chip_write(Instance::Primary, Ay8910Spec { register, value });
+            }
+            builder.add_vgm_command(WaitSamples(44_100));
+            let mut document = builder.finalize();
+            document.header.ay_chip_type = Ay8910ChipType::Ym2149;
+            Vec::<u8>::try_from(document).unwrap()
+        };
         let fixtures: &[(Chip, &[u8])] = &[
             (
                 Chip::Ym2151,
@@ -3807,6 +3832,10 @@ mod tests {
                 include_bytes!("../../soundlog/assets/vgm/ym2203_fm_a4.vgm"),
             ),
             (
+                Chip::Ym2203,
+                include_bytes!("../../soundlog/assets/vgm/ym2203_psg_a4.vgm"),
+            ),
+            (
                 Chip::Ym2413,
                 include_bytes!("../../soundlog/assets/vgm/ym2413_fm_a4.vgm"),
             ),
@@ -3815,8 +3844,16 @@ mod tests {
                 include_bytes!("../../soundlog/assets/vgm/ym2608_fm_a4.vgm"),
             ),
             (
+                Chip::Ym2608,
+                include_bytes!("../../soundlog/assets/vgm/ym2608_psg_a4.vgm"),
+            ),
+            (
                 Chip::Ym2610b,
                 include_bytes!("../../soundlog/assets/vgm/ym2610b_fm_a4.vgm"),
+            ),
+            (
+                Chip::Ym2610b,
+                include_bytes!("../../soundlog/assets/vgm/ym2610b_psg_a4.vgm"),
             ),
             (
                 Chip::Ym2612,
@@ -3842,17 +3879,42 @@ mod tests {
                 Chip::Ymf278b,
                 include_bytes!("../../soundlog/assets/vgm/ymf278b_fm_a4.vgm"),
             ),
+            (
+                Chip::Sn76489,
+                include_bytes!("../../soundlog/assets/vgm/sn76489_a4.vgm"),
+            ),
+            (Chip::Ay8910, &ay_fixture),
         ];
         let render = |chip: &Chip, data: &[u8], muted: Option<bool>| {
-            let mut player = Sequencer::Vgm(
-                VgmSequencer::from_vgm(data, 44_100, 1024, Default::default()).unwrap(),
-            );
+            let mut player = if *chip == Chip::Ay8910 {
+                let mut factories = ChipFactoryRegistry::new();
+                register_ay_emulation(
+                    &mut factories,
+                    VgmSettings {
+                        ay8910_ym2149: true,
+                    },
+                );
+                Sequencer::Vgm(
+                    VgmSequencer::from_vgm_with_factories(
+                        data,
+                        44_100,
+                        1024,
+                        Default::default(),
+                        factories,
+                    )
+                    .unwrap(),
+                )
+            } else {
+                Sequencer::Vgm(
+                    VgmSequencer::from_vgm(data, 44_100, 1024, Default::default()).unwrap(),
+                )
+            };
             if let Some(muted) = muted {
-                let mute = Arc::new(FmMute::default());
-                for channel in 0..crate::fm_mute::fm_channels(chip).unwrap() {
+                let mute = Arc::new(ChannelMute::default());
+                for channel in 0..crate::channel_mute::mask_channels(chip).unwrap() {
                     assert!(mute.set_muted(chip, Instance::Primary, channel, muted));
                 }
-                player.filter_fm_mutes(mute);
+                player.filter_channel_mutes(mute);
             }
             let mut frames = Vec::new();
             while let Some(block) = player.render().unwrap() {
@@ -3903,7 +3965,11 @@ mod tests {
                 original.iter().flatten().any(|sample| sample.abs() > 0.001),
                 "{chip:?}"
             );
-            assert_eq!(original, render(&chip, data, Some(true)), "{chip:?}");
+            let muted = render(&chip, data, Some(true));
+            assert!(
+                muted.iter().flatten().all(|sample| sample.abs() < 0.00001),
+                "{chip:?}"
+            );
         }
     }
 
@@ -5007,7 +5073,7 @@ mod tests {
         player
             .set_chip_gain(Chip::Ym2203, GainPart::Ssg, 0.6)
             .unwrap();
-        let preview_mute = FmMute::default();
+        let preview_mute = ChannelMute::default();
         player.set_ym2608_rhythm_rom(Some(PathBuf::from("first.rom")));
         assert!(preview_mute.set_muted(&Chip::Ym2151, Instance::Primary, 0, true));
         assert!(preview_mute.set_soloed(&Chip::Ym2151, Instance::Primary, 1, true));
@@ -5024,16 +5090,24 @@ mod tests {
             first.ym2608_rhythm_rom.as_deref(),
             Some(Path::new("first.rom"))
         );
-        assert!(first.fm_mute.is_muted(&Chip::Ym2151, Instance::Primary, 0));
-        assert!(first.fm_mute.is_soloed(&Chip::Ym2151, Instance::Primary, 1));
+        assert!(
+            first
+                .channel_mute
+                .is_muted(&Chip::Ym2151, Instance::Primary, 0)
+        );
+        assert!(
+            first
+                .channel_mute
+                .is_soloed(&Chip::Ym2151, Instance::Primary, 1)
+        );
         assert!(
             player
-                .fm_mute()
+                .channel_mute()
                 .set_muted(&Chip::Ym2151, Instance::Primary, 0, true)
         );
         assert!(
             player
-                .fm_mute()
+                .channel_mute()
                 .set_soloed(&Chip::Ym2151, Instance::Primary, 1, true)
         );
         player.set_paused(true);
@@ -5047,14 +5121,26 @@ mod tests {
         );
         assert!(first.cancel.load(Ordering::Relaxed));
         assert!(!second.paused.load(Ordering::Relaxed));
-        assert!(!second.fm_mute.is_muted(&Chip::Ym2151, Instance::Primary, 0));
-        assert!(first.fm_mute.is_muted(&Chip::Ym2151, Instance::Primary, 0));
         assert!(
             !second
-                .fm_mute
+                .channel_mute
+                .is_muted(&Chip::Ym2151, Instance::Primary, 0)
+        );
+        assert!(
+            first
+                .channel_mute
+                .is_muted(&Chip::Ym2151, Instance::Primary, 0)
+        );
+        assert!(
+            !second
+                .channel_mute
                 .is_soloed(&Chip::Ym2151, Instance::Primary, 1)
         );
-        assert!(first.fm_mute.is_soloed(&Chip::Ym2151, Instance::Primary, 1));
+        assert!(
+            first
+                .channel_mute
+                .is_soloed(&Chip::Ym2151, Instance::Primary, 1)
+        );
         assert_eq!(second.volume.get(), 0.25);
         assert!(Arc::ptr_eq(&first.gains, &second.gains));
         assert_eq!(
@@ -5683,13 +5769,13 @@ mod tests {
         }
         assert_eq!(
             preview
-                .fm_mute()
+                .channel_mute()
                 .paired_channel(&Chip::Ymf262, Instance::Primary, 0),
             Some(3)
         );
         assert!(
             preview
-                .fm_mute()
+                .channel_mute()
                 .rhythm_channel(&Chip::Ymf262, Instance::Primary, 6)
         );
     }

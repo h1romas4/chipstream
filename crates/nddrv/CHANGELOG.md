@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add per-channel mute and solo for YM SSG, SN76489 PSG, and AY-8910 PSG.
+
 ## v0.17.0
 
 - Add S98 playback with library, Piano Roll, and NanoDrive routing support.

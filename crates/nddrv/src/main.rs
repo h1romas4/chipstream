@@ -1,8 +1,8 @@
 mod adapter;
 mod artwork;
 mod audio;
+mod channel_mute;
 mod device;
-mod fm_mute;
 mod hardware;
 mod library;
 mod mame;
@@ -2473,7 +2473,7 @@ impl AppView {
                     .as_ref()
                     .is_some_and(|target| target.path == path)
             {
-                self.idle_preview.as_ref().map(IdlePreview::fm_mute)
+                self.idle_preview.as_ref().map(IdlePreview::channel_mute)
             } else {
                 None
             };
@@ -2637,9 +2637,9 @@ impl AppView {
         .flatten()
     }
 
-    fn piano_fm_mute(&self) -> &fm_mute::FmMute {
+    fn piano_channel_mute(&self) -> &channel_mute::ChannelMute {
         self.current_idle_preview()
-            .map_or_else(|| self.player.fm_mute(), IdlePreview::fm_mute)
+            .map_or_else(|| self.player.channel_mute(), IdlePreview::channel_mute)
     }
 
     fn piano_sources(&self) -> Option<&Vec<GainSource>> {
@@ -2679,7 +2679,9 @@ impl AppView {
             match result {
                 Ok(preview) => {
                     if same_track && let Some(previous) = &previous {
-                        preview.fm_mute().copy_selections_from(previous.fm_mute());
+                        preview
+                            .channel_mute()
+                            .copy_selections_from(previous.channel_mute());
                     }
                     self.idle_preview = Some(preview);
                 }
@@ -2698,7 +2700,8 @@ impl AppView {
                 let Some((index, total)) = visualizer::tracked_chip(&source.chip) else {
                     continue;
                 };
-                let fm_count = fm_mute::fm_channels(&source.chip).unwrap_or(0);
+                let fm_count = channel_mute::fm_channels(&source.chip).unwrap_or(0);
+                let mask_count = channel_mute::mask_channels(&source.chip).unwrap_or(0);
                 let chip_id = visualizer::source_color_index(index, source.instance as u8);
                 let title = format!(
                     "{} #{}{}",
@@ -2749,9 +2752,11 @@ impl AppView {
                     if source.chip == Chip::NesApu && (channel == 3 || channel == 4) {
                         continue;
                     }
-                    let paired =
-                        self.piano_fm_mute()
-                            .paired_channel(&source.chip, source.instance, channel);
+                    let paired = self.piano_channel_mute().paired_channel(
+                        &source.chip,
+                        source.instance,
+                        channel,
+                    );
                     if paired.is_some_and(|other| other < channel) {
                         continue;
                     }
@@ -2792,7 +2797,9 @@ impl AppView {
                                 })),
                         );
                     }
-                    let label = if matches!(source.chip, Chip::Sn76489 | Chip::Ay8910) {
+                    let label = if source.chip == Chip::Sn76489 && channel == 3 {
+                        "Noise".to_string()
+                    } else if matches!(source.chip, Chip::Sn76489 | Chip::Ay8910) {
                         format!("Tone {}", channel + 1)
                     } else if source.chip == Chip::NesApu && channel == 5 {
                         "FDS".to_string()
@@ -2818,21 +2825,27 @@ impl AppView {
                                 .flex_1()
                                 .text_xs()
                                 .text_color(rgb(0x82a8bb))
-                                .child(label),
+                                .child(label.clone()),
                         );
-                    if channel < fm_count {
+                    if channel < mask_count {
                         let chip = source.chip.clone();
                         let instance = source.instance;
-                        let muted = self.piano_fm_mute().is_muted(&chip, instance, channel);
-                        let soloed = self.piano_fm_mute().is_soloed(&chip, instance, channel);
+                        let muted = self.piano_channel_mute().is_muted(&chip, instance, channel);
+                        let soloed = self
+                            .piano_channel_mute()
+                            .is_soloed(&chip, instance, channel);
                         let rhythm = self
-                            .piano_fm_mute()
+                            .piano_channel_mute()
                             .rhythm_channel(&chip, instance, channel);
                         let solo_chip = chip.clone();
-                        let channel_name = if let Some(other) = paired {
-                            format!("FM {} and {}", channel + 1, other + 1)
+                        let channel_name = if channel < fm_count {
+                            if let Some(other) = paired {
+                                format!("FM {} and {}", channel + 1, other + 1)
+                            } else {
+                                format!("FM {}", channel + 1)
+                            }
                         } else {
-                            format!("FM {}", channel + 1)
+                            label.clone()
                         };
                         row = row
                             .child(
@@ -2842,9 +2855,13 @@ impl AppView {
                                     .h(px(25.))
                                     .p_0()
                                     .tooltip(if rhythm {
-                                        "Rhythm mode is not controlled by FM mute or solo"
+                                        "Rhythm mode is not controlled by channel mute or solo"
                                     } else {
-                                        "Toggle FM mute (effective on the next key-on)"
+                                        if channel < fm_count {
+                                            "Toggle channel mute (effective on the next key-on)"
+                                        } else {
+                                            "Toggle channel mute (effective on the next volume write)"
+                                        }
                                     })
                                     .accessibility_label(format!(
                                         "{} instance {} {} mute",
@@ -2856,12 +2873,12 @@ impl AppView {
                                     .toggled(muted)
                                     .disabled(rhythm)
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        let state = view.piano_fm_mute();
+                                        let state = view.piano_channel_mute();
                                         let muted = state.is_muted(&chip, instance, channel);
                                         if !state.set_muted(&chip, instance, channel, !muted) {
                                             view.pending_errors.push(error_notification(
-                                                "FM mute error",
-                                                "Invalid FM channel",
+                                                "Channel mute error",
+                                                "Invalid channel",
                                             ));
                                         }
                                         cx.notify();
@@ -2874,9 +2891,13 @@ impl AppView {
                                     .h(px(25.))
                                     .p_0()
                                     .tooltip(if rhythm {
-                                        "Rhythm mode is not controlled by FM mute or solo"
+                                        "Rhythm mode is not controlled by channel mute or solo"
                                     } else {
-                                        "Toggle FM solo (effective on the next key-on)"
+                                        if channel < fm_count {
+                                            "Toggle channel solo (effective on the next key-on)"
+                                        } else {
+                                            "Toggle channel solo (effective on the next volume write)"
+                                        }
                                     })
                                     .accessibility_label(format!(
                                         "{} instance {} {} solo",
@@ -2888,13 +2909,13 @@ impl AppView {
                                     .toggled(soloed)
                                     .disabled(rhythm)
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        let state = view.piano_fm_mute();
+                                        let state = view.piano_channel_mute();
                                         let soloed = state.is_soloed(&solo_chip, instance, channel);
                                         if !state.set_soloed(&solo_chip, instance, channel, !soloed)
                                         {
                                             view.pending_errors.push(error_notification(
-                                                "FM solo error",
-                                                "Invalid FM channel",
+                                                "Channel solo error",
+                                                "Invalid channel",
                                             ));
                                         }
                                         cx.notify();

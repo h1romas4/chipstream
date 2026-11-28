@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use chipstream::sequencer::Chip;
 use soundlog::vgm::command::Instance;
 
-pub const CHIP_COUNT: usize = 11;
+pub const CHIP_COUNT: usize = 13;
 
 pub fn chip_index(chip: &Chip) -> Option<usize> {
     Some(match chip {
@@ -18,6 +18,8 @@ pub fn chip_index(chip: &Chip) -> Option<usize> {
         Chip::Ym3812 => 8,
         Chip::Ymf262 => 9,
         Chip::Ymf278b => 10,
+        Chip::Sn76489 => 11,
+        Chip::Ay8910 => 12,
         _ => return None,
     })
 }
@@ -40,6 +42,22 @@ pub fn tracked_channels(chip: &Chip) -> Option<u8> {
     })
 }
 
+pub fn mask_channels(chip: &Chip) -> Option<u8> {
+    match chip {
+        Chip::Sn76489 => Some(4),
+        Chip::Ay8910 => Some(3),
+        _ => tracked_channels(chip),
+    }
+}
+
+fn ssg_channel_offset(chip: &Chip) -> Option<u8> {
+    match chip {
+        Chip::Ym2203 => Some(3),
+        Chip::Ym2608 | Chip::Ym2610b => Some(6),
+        _ => None,
+    }
+}
+
 fn instance_index(instance: Instance) -> usize {
     match instance {
         Instance::Primary => 0,
@@ -53,14 +71,15 @@ struct Source {
     soloed: AtomicU32,
     opl_pairs: AtomicU8,
     rhythm: AtomicBool,
+    sn_latch: AtomicU8,
 }
 
 #[derive(Default)]
-pub struct FmMute {
+pub struct ChannelMute {
     sources: [[Source; 2]; CHIP_COUNT],
 }
 
-impl FmMute {
+impl ChannelMute {
     pub fn copy_selections_from(&self, other: &Self) {
         for (destination, source) in self
             .sources
@@ -100,7 +119,7 @@ impl FmMute {
         let Some(source) = self.source(chip, instance) else {
             return false;
         };
-        if fm_channels(chip).is_none_or(|count| channel >= count) {
+        if mask_channels(chip).is_none_or(|count| channel >= count) {
             return false;
         }
         source.muted.load(Ordering::Acquire) & Self::channel_mask(source, chip, channel) != 0
@@ -110,7 +129,7 @@ impl FmMute {
         let Some(source) = self.source(chip, instance) else {
             return false;
         };
-        if fm_channels(chip).is_none_or(|count| channel >= count) {
+        if mask_channels(chip).is_none_or(|count| channel >= count) {
             return false;
         }
         let mask = Self::channel_mask(source, chip, channel);
@@ -126,7 +145,7 @@ impl FmMute {
         let Some(source) = self.source(chip, instance) else {
             return false;
         };
-        if fm_channels(chip).is_none_or(|count| channel >= count) {
+        if mask_channels(chip).is_none_or(|count| channel >= count) {
             return false;
         }
         source.soloed.load(Ordering::Acquire) & Self::channel_mask(source, chip, channel) != 0
@@ -136,7 +155,7 @@ impl FmMute {
         let Some(source) = self.source(chip, instance) else {
             return false;
         };
-        if fm_channels(chip).is_none_or(|count| channel >= count) {
+        if mask_channels(chip).is_none_or(|count| channel >= count) {
             return false;
         }
         let mask = Self::channel_mask(source, chip, channel);
@@ -150,7 +169,7 @@ impl FmMute {
 
     pub fn is_effectively_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
         if self.source(chip, instance).is_none()
-            || fm_channels(chip).is_none_or(|count| channel >= count)
+            || mask_channels(chip).is_none_or(|count| channel >= count)
         {
             return false;
         }
@@ -249,11 +268,54 @@ impl FmMute {
         register: u8,
         value: u8,
     ) -> u8 {
+        if port == 0
+            && (0x08..=0x0a).contains(&register)
+            && let Some(offset) = ssg_channel_offset(chip)
+        {
+            let channel = offset + register - 0x08;
+            if self.is_effectively_muted(chip, instance, channel) {
+                return value & !0x1f;
+            }
+        }
         if port == 0 && register == 0x28 {
             let local = value & 3;
             let channel = local + if value & 4 != 0 { 3 } else { 0 };
             if local < 3 && self.is_effectively_muted(chip, instance, channel) {
                 return value & 0x0f;
+            }
+        }
+        value
+    }
+
+    pub fn ay8910_write(&self, instance: Instance, register: u8, value: u8) -> u8 {
+        if (0x08..=0x0a).contains(&register)
+            && self.is_effectively_muted(&Chip::Ay8910, instance, register - 0x08)
+        {
+            return value & !0x1f;
+        }
+        value
+    }
+
+    pub fn sn76489_write(&self, instance: Instance, value: u8) -> u8 {
+        let Some(source) = self.source(&Chip::Sn76489, instance) else {
+            return value;
+        };
+        if value & 0x80 != 0 {
+            let channel = (value >> 5) & 3;
+            let volume = value & 0x10 != 0;
+            source
+                .sn_latch
+                .store(channel | (u8::from(volume) << 2) | 0x08, Ordering::Release);
+            if volume && self.is_effectively_muted(&Chip::Sn76489, instance, channel) {
+                return value | 0x0f;
+            }
+        } else {
+            let latch = source.sn_latch.load(Ordering::Acquire);
+            if latch & 0x08 != 0
+                && latch & 0x04 != 0
+                && self.is_effectively_muted(&Chip::Sn76489, instance, latch & 3)
+            {
+                return value | 0x0f;
             }
         }
         value
@@ -266,7 +328,7 @@ mod tests {
 
     #[test]
     fn solo_is_global_multiple_and_overrides_manual_mutes() {
-        let state = FmMute::default();
+        let state = ChannelMute::default();
         let a = (&Chip::Ym2608, Instance::Primary, 0);
         let b = (&Chip::Ym2608, Instance::Secondary, 1);
         let c = (&Chip::Ym2151, Instance::Primary, 2);
@@ -285,13 +347,13 @@ mod tests {
         assert!(state.is_effectively_muted(a.0, a.1, a.2));
         assert!(!state.is_effectively_muted(b.0, b.1, b.2));
         assert!(state.is_effectively_muted(c.0, c.1, c.2));
-        assert!(!state.set_soloed(&Chip::Ym2203, Instance::Primary, 3, true));
-        assert!(!state.set_soloed(&Chip::Sn76489, Instance::Primary, 0, true));
+        assert!(state.set_soloed(&Chip::Ym2203, Instance::Primary, 3, true));
+        assert!(state.set_soloed(&Chip::Sn76489, Instance::Primary, 0, true));
     }
 
     #[test]
     fn solo_obeys_opl_pairs_and_suspends_rhythm_channels() {
-        let state = FmMute::default();
+        let state = ChannelMute::default();
         let chip = Chip::Ymf262;
         let instance = Instance::Primary;
         state.opl_write(&chip, instance, 1, 0x04, 1);
@@ -313,7 +375,7 @@ mod tests {
 
     #[test]
     fn opn_filters_only_selected_fm_key_on_and_instance() {
-        let mute = FmMute::default();
+        let mute = ChannelMute::default();
         assert!(mute.set_muted(&Chip::Ym2608, Instance::Primary, 4, true));
         assert_eq!(
             mute.opn_write(&Chip::Ym2608, Instance::Primary, 0, 0x28, 0xf5),
@@ -339,13 +401,68 @@ mod tests {
             mute.opn_write(&Chip::Ym2612, Instance::Primary, 0, 0x2a, 0x80),
             0x80
         );
-        assert!(!mute.set_muted(&Chip::Ym2203, Instance::Primary, 3, true));
-        assert!(!mute.set_muted(&Chip::Sn76489, Instance::Primary, 0, true));
+        assert!(!mute.set_muted(&Chip::Ym2203, Instance::Primary, 6, true));
+        assert!(!mute.set_muted(&Chip::Sn76489, Instance::Primary, 4, true));
+    }
+
+    #[test]
+    fn ssg_and_ay_masks_clear_only_channel_volume_registers() {
+        let mute = ChannelMute::default();
+        assert!(mute.set_muted(&Chip::Ym2203, Instance::Primary, 3, true));
+        assert_eq!(
+            mute.opn_write(&Chip::Ym2203, Instance::Primary, 0, 0x08, 0x1f),
+            0
+        );
+        assert_eq!(
+            mute.opn_write(&Chip::Ym2203, Instance::Primary, 0, 0x09, 0x1f),
+            0x1f
+        );
+        assert_eq!(
+            mute.opn_write(&Chip::Ym2203, Instance::Primary, 1, 0x08, 0x1f),
+            0x1f
+        );
+        assert_eq!(
+            mute.opn_write(&Chip::Ym2203, Instance::Primary, 0, 0x28, 0xf0),
+            0xf0
+        );
+
+        assert!(mute.set_muted(&Chip::Ym2608, Instance::Primary, 8, true));
+        assert_eq!(
+            mute.opn_write(&Chip::Ym2608, Instance::Primary, 0, 0x0a, 0x1f),
+            0
+        );
+        assert_eq!(
+            mute.opn_write(&Chip::Ym2608, Instance::Primary, 1, 0x0a, 0x1f),
+            0x1f
+        );
+
+        assert!(mute.set_muted(&Chip::Ay8910, Instance::Primary, 1, true));
+        assert_eq!(mute.ay8910_write(Instance::Primary, 0x09, 0x1f), 0);
+        assert_eq!(mute.ay8910_write(Instance::Primary, 0x08, 0x1f), 0x1f);
+        assert_eq!(mute.ay8910_write(Instance::Secondary, 0x09, 0x1f), 0x1f);
+    }
+
+    #[test]
+    fn sn76489_mask_tracks_latch_and_mutes_volume_bytes_only() {
+        let mute = ChannelMute::default();
+        assert!(mute.set_muted(&Chip::Sn76489, Instance::Primary, 0, true));
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x83), 0x83);
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x02), 0x02);
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x93), 0x9f);
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x04), 0x0f);
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0xb3), 0xb3);
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x03), 0x03);
+        assert_eq!(mute.sn76489_write(Instance::Secondary, 0x93), 0x93);
+        assert_eq!(mute.sn76489_write(Instance::Secondary, 0x04), 0x04);
+
+        assert!(mute.set_muted(&Chip::Sn76489, Instance::Primary, 0, false));
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x97), 0x97);
+        assert_eq!(mute.sn76489_write(Instance::Primary, 0x05), 0x05);
     }
 
     #[test]
     fn opl_pairs_share_mute_only_while_enabled() {
-        let mute = FmMute::default();
+        let mute = ChannelMute::default();
         let chip = Chip::Ymf262;
         let instance = Instance::Primary;
         assert!(mute.set_muted(&chip, instance, 3, true));
@@ -360,7 +477,7 @@ mod tests {
 
     #[test]
     fn rhythm_mode_never_filters_percussion_channels() {
-        let mute = FmMute::default();
+        let mute = ChannelMute::default();
         let instance = Instance::Primary;
         assert!(mute.set_muted(&Chip::Ym2413, instance, 6, true));
         assert_eq!(mute.opll_write(instance, 0x26, 0x1f), 0x0f);
@@ -378,7 +495,7 @@ mod tests {
 
     #[test]
     fn every_opl_pair_is_scoped_to_its_chip_and_instance() {
-        let mute = FmMute::default();
+        let mute = ChannelMute::default();
         for chip in [Chip::Ymf262, Chip::Ymf278b] {
             for instance in [Instance::Primary, Instance::Secondary] {
                 for bit in 0..6 {

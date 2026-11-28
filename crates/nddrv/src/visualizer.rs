@@ -7,7 +7,7 @@ use soundlog::vgm::command::Instance;
 
 const MAX_NOTES: usize = 8192;
 pub const WINDOW_SECONDS: u64 = 6;
-pub const SN76489_INDEX: u8 = crate::fm_mute::CHIP_COUNT as u8;
+pub const SN76489_INDEX: u8 = crate::channel_mute::CHIP_COUNT as u8;
 pub const AY8910_INDEX: u8 = SN76489_INDEX + 1;
 pub const WONDERSWAN_INDEX: u8 = AY8910_INDEX + 1;
 pub const VSU_INDEX: u8 = WONDERSWAN_INDEX + 1;
@@ -237,7 +237,7 @@ pub fn source_color_index(chip: u8, instance: u8) -> u8 {
 
 pub fn tracked_chip(chip: &chipstream::sequencer::Chip) -> Option<(u8, u8)> {
     if matches!(chip, chipstream::sequencer::Chip::Sn76489) {
-        Some((SN76489_INDEX, 3))
+        Some((SN76489_INDEX, 4))
     } else if matches!(chip, chipstream::sequencer::Chip::Ay8910) {
         Some((AY8910_INDEX, 3))
     } else if matches!(chip, chipstream::sequencer::Chip::WonderSwan) {
@@ -260,8 +260,8 @@ pub fn tracked_chip(chip: &chipstream::sequencer::Chip) -> Option<(u8, u8)> {
         Some((YMF271_INDEX, 48))
     } else {
         Some((
-            crate::fm_mute::chip_index(chip)? as u8,
-            crate::fm_mute::tracked_channels(chip)?,
+            crate::channel_mute::chip_index(chip)? as u8,
+            crate::channel_mute::tracked_channels(chip)?,
         ))
     }
 }
@@ -747,28 +747,34 @@ mod tests {
                 end: None,
             })
             .collect();
-        let colors: HashSet<_> = (0..26)
+        let colors: HashSet<_> = (0..46)
             .flat_map(|chip| (0..18).map(move |channel| channel_color(chip, channel)))
             .collect();
-        assert_eq!(colors.len(), 26 * 18);
+        assert_eq!(colors.len(), 46 * 18);
         assert_eq!(
             tracked_chip(&chipstream::sequencer::Chip::Sn76489),
-            Some((SN76489_INDEX, 3))
+            Some((SN76489_INDEX, 4))
         );
-        assert_eq!(source_color_index(SN76489_INDEX, 0), 22);
-        assert_eq!(source_color_index(SN76489_INDEX, 1), 23);
+        assert_eq!(source_color_index(SN76489_INDEX, 0), 2 * SN76489_INDEX);
+        assert_eq!(source_color_index(SN76489_INDEX, 1), 2 * SN76489_INDEX + 1);
         assert_eq!(
             tracked_chip(&chipstream::sequencer::Chip::Ay8910),
             Some((AY8910_INDEX, 3))
         );
-        assert_eq!(source_color_index(AY8910_INDEX, 0), 24);
-        assert_eq!(source_color_index(AY8910_INDEX, 1), 25);
+        assert_eq!(source_color_index(AY8910_INDEX, 0), 2 * AY8910_INDEX);
+        assert_eq!(source_color_index(AY8910_INDEX, 1), 2 * AY8910_INDEX + 1);
         assert_eq!(
             tracked_chip(&chipstream::sequencer::Chip::WonderSwan),
             Some((WONDERSWAN_INDEX, 4))
         );
-        assert_eq!(source_color_index(WONDERSWAN_INDEX, 0), 26);
-        assert_eq!(source_color_index(WONDERSWAN_INDEX, 1), 27);
+        assert_eq!(
+            source_color_index(WONDERSWAN_INDEX, 0),
+            2 * WONDERSWAN_INDEX
+        );
+        assert_eq!(
+            source_color_index(WONDERSWAN_INDEX, 1),
+            2 * WONDERSWAN_INDEX + 1
+        );
 
         let mut hidden = HashSet::from([(0, 6), (0, 7)]);
         let filtered = ordered_notes(&notes, &hidden);
@@ -812,25 +818,25 @@ mod tests {
             active_key_colors(&filtered, 0, true)[69],
             Some(note_color(&psg_notes[1]))
         );
-        let mute = crate::fm_mute::FmMute::default();
+        let mute = crate::channel_mute::ChannelMute::default();
         assert!(mute.set_soloed(
             &chipstream::sequencer::Chip::Ym2151,
             Instance::Primary,
             0,
             true
         ));
-        assert!(!mute.is_effectively_muted(
+        assert!(mute.is_effectively_muted(
             &chipstream::sequencer::Chip::Sn76489,
             Instance::Primary,
             0
         ));
-        assert!(!mute.set_muted(
+        assert!(mute.set_muted(
             &chipstream::sequencer::Chip::Sn76489,
             Instance::Primary,
             0,
             true
         ));
-        assert!(!mute.set_soloed(
+        assert!(mute.set_soloed(
             &chipstream::sequencer::Chip::Sn76489,
             Instance::Primary,
             0,

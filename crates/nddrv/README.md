@@ -173,7 +173,7 @@ Open the full-window Piano Roll with the piano icon.
 | Incoming / Trail | Show upcoming / recent notes. |
 | Channels | Select which tracked voices are visible. |
 | Chip Gain | Adjusts software-emulated output. |
-| FM mute / solo | Controls FM channels; does not affect NanoDrive output. |
+| Channel mute / solo | Controls supported FM, SSG, and PSG channels in emulation and NanoDrive playback. |
 
 The Piano Roll tracks pitched voices from register writes; PCM, noise, and
 Mikey are excluded. Envelopes, length counters, and modulation are not
