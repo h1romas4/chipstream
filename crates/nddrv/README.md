@@ -4,6 +4,8 @@ NDDRV is a desktop music library and player for VGM, VGZ, MDX, XGM v1, XGZ, and 
 supports software emulation with chipstream and experimental NanoDrive hardware
 routing.
 
+![NDDRV piano roll and music library](assets/images/nddrv-overview.png)
+
 ## Installation
 
 ### Prebuilt binaries
@@ -200,6 +202,8 @@ NanoDrive routing is experimental.
 3. To change a route, select a sequencer chip and then a highlighted device or
    software-emulation target.
 
+![NDDRV NanoDrive routing connections](assets/images/nddrv-routing-connections.png)
+
 | Topic | Behavior |
 | --- | --- |
 | Hardware audio | Comes from the device and must be mixed externally with software output. |
@@ -221,6 +225,8 @@ does not yet add conversions between different physical chip types.
 2. Select your **MAME directory** and choose **Install MAME plugins**. This
    replaces existing files with the same names.
 3. Start the server, then launch MAME using the example shown in NDDRV.
+
+![NDDRV MAME routing connections](assets/images/nddrv-mame-routing.png)
 
 For example, to play a Mega Drive title with NanoDrive 6:
 
