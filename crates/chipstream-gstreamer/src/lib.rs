@@ -1,4 +1,5 @@
-//! GStreamer plugin exposing chipstream playback as the `chipstreamsrc` element.
+//! GStreamer plugin exposing VGM, MDX, XGM, and S98 playback as the
+//! `chipstreamsrc` element.
 //!
 //! The GStreamer `plugin_define!` macro generates [`plugin_register_static`]
 //! for applications that register this plugin statically. Dynamic loading uses

@@ -1,6 +1,6 @@
 # chipstream-gstreamer
 
-GStreamer plugin for VGM, MDX, and XGM v1 playback with `chipstream`.
+GStreamer plugin for VGM, MDX, XGM v1, and S98 playback with `chipstream`.
 
 ## Element API
 
@@ -9,8 +9,8 @@ GStreamer plugin for VGM, MDX, and XGM v1 playback with `chipstream`.
 | API | Description |
 |---|---|
 | Source caps | Interleaved stereo `audio/x-raw`, `F32LE` |
-| Input formats | `.vgm`, `.vgz`, `.mdx`, `.xgm`, `.xgz` (gzip-compressed XGM) |
-| Tags | VGM and selected XGM track GD3 tags; MDX title |
+| Input formats | `.vgm`, `.vgz`, `.mdx`, `.xgm`, `.xgz` (gzip-compressed XGM), `.s98` (uncompressed) |
+| Tags | VGM and selected XGM track GD3 tags; MDX title; S98 tags |
 | URI protocol | `chipstream://` with an absolute local file path; supported by `playbin` and `playbin3` |
 | Duration query | Exact finite duration when it fits the bounded command scan, including configured loops and fadeout; unbounded or very long playback may be unknown |
 | Seek | Time-format, normal-rate seeks; reuses the initial state and two recent checkpoints captured about every 30 seconds, then renders forward from the nearest checkpoint. If snapshots are unavailable, seeks fall back to rendering from the start |

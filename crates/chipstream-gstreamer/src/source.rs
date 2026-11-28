@@ -26,6 +26,7 @@ use gstreamer_base as gst_base;
 use soundlog::mdx::compat::normalize_mdx_for_playback;
 use soundlog::mdx::header::MdxHeader;
 use soundlog::mdx::package::MdxPackage;
+use soundlog::s98::S98Document;
 #[cfg(test)]
 use soundlog::vgm::header::Ay8910ChipType;
 use soundlog::xgm::XgmDocument;
@@ -34,8 +35,9 @@ use chipstream::audio::StereoBlock;
 use chipstream::chip::{ChipError, YmfmChip};
 use chipstream::sequencer::{
     Ay8910Settings, Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerError,
-    MdxSequencerOptions, PlaybackOptions, VgmSequencer, VgmSequencerCheckpoint, VgmSequencerError,
-    VgmSequencerOptions, XgmSequencer, XgmSequencerOptions, measure_mdx_duration_frames,
+    MdxSequencerOptions, PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer,
+    VgmSequencerCheckpoint, VgmSequencerError, VgmSequencerOptions, XgmSequencer,
+    XgmSequencerOptions, measure_mdx_duration_frames, measure_s98_duration_frames,
     measure_vgm_duration_frames, measure_xgm_duration_frames,
 };
 use chipstream_ndsif::{NdsifNanoDrivePolicy, create_automatic_transport_factories_with_policy};
@@ -160,12 +162,14 @@ enum WorkerControl {
 enum Sequencer {
     Vgm(VgmSequencer<'static>),
     Mdx(MdxSequencer<'static>),
+    S98(S98Sequencer<'static>),
     Xgm(XgmSequencer<'static>),
 }
 
 enum SequencerCheckpoint {
     Vgm(VgmSequencerCheckpoint),
     Mdx(VgmSequencerCheckpoint),
+    S98(VgmSequencerCheckpoint),
     Xgm(VgmSequencerCheckpoint),
 }
 
@@ -175,6 +179,7 @@ impl Sequencer {
         match self {
             Self::Vgm(player) => player.render().map_err(|error| error.to_string()),
             Self::Mdx(player) => player.render().map_err(|error| error.to_string()),
+            Self::S98(player) => player.render().map_err(|error| error.to_string()),
             Self::Xgm(player) => player.render().map_err(|error| error.to_string()),
         }
     }
@@ -184,6 +189,7 @@ impl Sequencer {
         match self {
             Self::Vgm(player) => player.position_frames(),
             Self::Mdx(player) => player.position_frames(),
+            Self::S98(player) => player.position_frames(),
             Self::Xgm(player) => player.position_frames(),
         }
     }
@@ -192,6 +198,7 @@ impl Sequencer {
         match self {
             Self::Vgm(player) => player.fade_start_frame(),
             Self::Mdx(player) => player.fade_start_frame(),
+            Self::S98(player) => player.fade_start_frame(),
             Self::Xgm(player) => player.fade_start_frame(),
         }
     }
@@ -206,6 +213,10 @@ impl Sequencer {
             Self::Mdx(player) => player
                 .checkpoint()
                 .map(SequencerCheckpoint::Mdx)
+                .map_err(|error| error.to_string()),
+            Self::S98(player) => player
+                .checkpoint()
+                .map(SequencerCheckpoint::S98)
                 .map_err(|error| error.to_string()),
             Self::Xgm(player) => player
                 .checkpoint()
@@ -239,6 +250,15 @@ impl Sequencer {
                     Err(MdxSequencerError::Playback(VgmSequencerError::SeekTargetBeyondEnd {
                         ..
                     })) => Ok(false),
+                    Err(error) => Err(error.to_string()),
+                }
+            }
+            (Self::S98(player), SequencerCheckpoint::S98(checkpoint)) => {
+                match player.seek_to_frame_with_cancel(checkpoint, target, || {
+                    cancelled.load(Ordering::Acquire)
+                }) {
+                    Ok(()) => Ok(true),
+                    Err(VgmSequencerError::SeekTargetBeyondEnd { .. }) => Ok(false),
                     Err(error) => Err(error.to_string()),
                 }
             }
@@ -1520,6 +1540,44 @@ fn load_sequencer_with_factories(
     };
     let bytes = read_path(path, MAX_FILE_BYTES)?;
     match path.extension().and_then(|extension| extension.to_str()) {
+        Some(extension) if extension.eq_ignore_ascii_case("s98") => {
+            if pdx_location.is_some() {
+                return Err("pdx-location can only be used with an MDX file".into());
+            }
+            if settings.xgm_track != 0 {
+                return Err("xgm-track can only be used with an XGM file".into());
+            }
+            let document = S98Document::parse(&bytes)
+                .map_err(|error| format!("failed to parse S98 input: {error}"))?;
+            let (metadata, warning) = match TrackMetadata::from_s98(&document) {
+                Ok(metadata) => (metadata, None),
+                Err(error) => (
+                    TrackMetadata::default(),
+                    Some(format!("failed to probe S98 metadata: {error}")),
+                ),
+            };
+            let mut options = S98SequencerOptions {
+                playback,
+                ..S98SequencerOptions::default()
+            };
+            if settings.play_count == 0 {
+                options.max_ticks = None;
+            }
+            let duration_frames =
+                measure_s98_duration_frames(document.clone(), settings.sample_rate, options)
+                    .map_err(|error| format!("failed to measure S98 duration: {error}"))?
+                    .finite_frames()
+                    .map(u64::from);
+            let player = S98Sequencer::new_with_factories(
+                document,
+                settings.sample_rate,
+                settings.chunk_frames,
+                options,
+                factories,
+            )
+            .map_err(|error| format!("failed to create S98 sequencer: {error}"))?;
+            Ok((Sequencer::S98(player), metadata, warning, duration_frames))
+        }
         Some(extension) if extension.eq_ignore_ascii_case("mdx") => {
             if settings.xgm_track != 0 {
                 return Err("xgm-track can only be used with an XGM file".into());
@@ -1652,7 +1710,7 @@ fn load_sequencer_with_factories(
             Ok((Sequencer::Vgm(player), metadata, warning, duration_frames))
         }
         _ => Err(format!(
-            "unsupported input extension for {} (expected .vgm, .vgz, .mdx, .xgm, or .xgz)",
+            "unsupported input extension for {} (expected .vgm, .vgz, .mdx, .xgm, .xgz, or .s98)",
             path.display()
         )),
     }
@@ -1995,6 +2053,7 @@ fn is_initial_noop_time_segment(segment: &gst::Segment) -> bool {
 mod tests {
     use super::*;
     use soundlog::chip::{Chip as SoundlogChip, Ym2608Spec, Ym2612Spec};
+    use soundlog::s98::{S98Builder, S98Command, S98Header, S98Version};
     use soundlog::vgm::VgmBuilder;
     use soundlog::vgm::command::{Instance as SoundlogInstance, WaitSamples};
 
@@ -2710,6 +2769,75 @@ mod tests {
     }
 
     #[test]
+    fn s98_loads_tags_duration_and_supports_seek() {
+        let directory = std::env::temp_dir().join(format!(
+            "chipstream-s98-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("song.S98");
+        let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+        builder
+            .push(S98Command::Wait(8))
+            .set_tag(b"[S98]\xef\xbb\xbftitle=S98 test\nartist=Chipstream\n".to_vec());
+        fs::write(&path, builder.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        let settings = RenderSettings {
+            sample_rate: 44_100,
+            chunk_frames: 256,
+            play_count: 1,
+            fadeout_samples: None,
+            xgm_track: 0,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+        };
+        let (mut player, metadata, warning, duration) =
+            load_sequencer(&path, None, settings).unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("S98 test"));
+        assert_eq!(metadata.artist.as_deref(), Some("Chipstream"));
+        assert_eq!(warning, None);
+
+        let checkpoint = player.checkpoint().unwrap();
+        let mut frames = Vec::new();
+        while let Some(block) = player.render().unwrap() {
+            frames.extend_from_slice(block.frames());
+        }
+        assert!(!frames.is_empty());
+        assert_eq!(duration, Some(frames.len() as u64));
+
+        let target = frames.len() / 2;
+        assert!(
+            player
+                .seek_to_frame(&checkpoint, target, &AtomicBool::new(false))
+                .unwrap()
+        );
+        let mut seeked = Vec::new();
+        while let Some(block) = player.render().unwrap() {
+            seeked.extend_from_slice(block.frames());
+        }
+        assert_eq!(seeked, frames[target..]);
+
+        assert!(
+            load_sequencer(
+                &path,
+                None,
+                RenderSettings {
+                    xgm_track: 1,
+                    ..settings
+                }
+            )
+            .is_err()
+        );
+        assert!(load_sequencer(&path, Some(Path::new("unused.pdx")), settings).is_err());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
     fn native_ay_fallback_renders_vgm() {
         use soundlog::chip::Ay8910Spec;
 
@@ -3228,14 +3356,31 @@ mod tests {
             ChipstreamSrc::static_type(),
         )
         .unwrap();
-        let fixtures = [
+        let directory = std::env::temp_dir().join(format!(
+            "chipstream-gstreamer-s98-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let s98_path = directory.join("playbin.s98");
+        let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+        builder.push(S98Command::Wait(2));
+        fs::write(&s98_path, builder.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        let mut fixtures: Vec<PathBuf> = [
             "../soundlog/assets/vgm/sn76489_a4.vgm",
             "../soundlog/assets/mdx/mdx_fm_loop.mdx",
-        ];
+        ]
+        .into_iter()
+        .map(|fixture| Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture))
+        .collect();
+        fixtures.push(s98_path.clone());
         for factory in ["playbin", "playbin3"] {
-            for fixture in fixtures {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
-                let uri = glib::filename_to_uri(path, None).unwrap().replacen(
+            for fixture in &fixtures {
+                let uri = glib::filename_to_uri(fixture, None).unwrap().replacen(
                     "file:",
                     &format!("{URI_SCHEME}:"),
                     1,
@@ -3260,10 +3405,14 @@ mod tests {
                         gst::ClockTime::from_seconds(10),
                         &[gst::MessageType::Eos, gst::MessageType::Error],
                     )
-                    .unwrap_or_else(|| panic!("{factory} should finish playback: {fixture}"));
+                    .unwrap_or_else(|| {
+                        panic!("{factory} should finish playback: {}", fixture.display())
+                    });
                 assert_eq!(message.type_(), gst::MessageType::Eos, "{message:?}");
                 pipeline.set_state(gst::State::Null).unwrap();
             }
         }
+        fs::remove_file(s98_path).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 }
