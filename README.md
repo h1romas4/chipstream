@@ -16,10 +16,10 @@ utilities for building and parsing register-write logs such as the VGM
 | `chipstream-gstreamer` | `plugin` | GStreamer source for VGM, MDX, and XGM v1 playback through chipstream. | [README](crates/chipstream-gstreamer/README.md) | - |
 | `cstools` | `bin` | VGM/VGZ, MDX, MML, XGM/XGZ, and S98 player using chipstream. | [README](crates/cstools/README.md) | - |
 | `nddrv` | `bin` | Desktop VGM/VGZ, MDX, XGM/XGZ, and S98 library and player using GPUI Kit. | [README](crates/nddrv/README.md) | - |
-| `mmlx` | `lib` | MML parser and compiler; currently supports MXDRV MML input and MDX output. | [README](crates/mmlx/README.md) | [0.3.0](https://crates.io/crates/mmlx/0.3.0) |
-| `ndsif` | `lib` | I/O-independent, allocation-free NDSIF protocol codec. | [README](crates/ndsif/README.md) | [0.1.0](https://crates.io/crates/ndsif/0.1.0) |
-| `ndsif-transport` | `lib` | Serial NDSIF transport and scheduled playback. | [README](crates/ndsif-transport/README.md) | [0.1.0](https://crates.io/crates/ndsif-transport/0.1.0) |
-| `soundlog` | `lib` | Parses and builds sound logs and converts MDX and XGM v1 playback to VGM commands. | [README](crates/soundlog/README.md) | [0.19.0](https://crates.io/crates/soundlog/0.19.0) |
+| `mmlx` | `lib` | MML parser and compiler; currently supports MXDRV MML input and MDX output. | [README](crates/mmlx/README.md) | [0.4.0](https://crates.io/crates/mmlx) |
+| `ndsif` | `lib` | I/O-independent, allocation-free NDSIF protocol codec. | [README](crates/ndsif/README.md) | [0.1.0](https://crates.io/crates/ndsif) |
+| `ndsif-transport` | `lib` | Serial NDSIF transport and scheduled playback. | [README](crates/ndsif-transport/README.md) | [0.1.0](https://crates.io/crates/ndsif-transport) |
+| `soundlog` | `lib` | Parses and builds sound logs and converts MDX and XGM v1 playback to VGM commands. | [README](crates/soundlog/README.md) | [0.19.0](https://crates.io/crates/soundlog) |
 | `soundlog-cli` | `bin` | Command-line tools for working with soundlog-supported formats. | [README](crates/soundlog-cli/README.md) | - |
 | `soundlog-gui` | `bin` | `soundlog-inspector` GUI for inspecting soundlog-supported audio files. | [README](crates/soundlog-gui/README.md) | - |
 
