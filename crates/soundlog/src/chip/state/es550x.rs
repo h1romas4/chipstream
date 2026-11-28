@@ -25,9 +25,13 @@ pub enum Es550xVariant {
 /// writes and the ES5506 latch.
 #[derive(Debug, Clone)]
 pub struct Es5506State {
+    /// Bus/register behavior selected for the ES5505 or ES5506 variant.
     variant: Es550xVariant,
+    /// Currently selected register page.
     page: u8,
+    /// Pending ES5506 32-bit bus-write latch.
     latch: u32,
+    /// Last written values indexed by page and physical register.
     registers: SparseStorage<u16, u32>,
 }
 

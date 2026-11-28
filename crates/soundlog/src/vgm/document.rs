@@ -103,7 +103,9 @@ impl VgmDocument {
 /// `total_samples` and `loop_offset`) and obtain the completed
 /// `VgmDocument`.
 pub struct VgmBuilder {
+    /// Document being assembled and finalized.
     document: VgmDocument,
+    /// Command index selected as the document's loop target.
     loop_index: Option<usize>,
 }
 

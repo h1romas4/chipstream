@@ -51,7 +51,9 @@ pub struct ToneInfo {
 /// This is reserved for future use.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TotalLevel {
+    /// Raw total-level value reported by the chip's register state.
     tlnum: u16,
+    /// Converted attenuation in decibels, when available.
     db: Option<f32>,
 }
 

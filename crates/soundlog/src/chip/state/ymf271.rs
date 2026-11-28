@@ -16,11 +16,17 @@ pub type Ymf271Storage = SparseStorage<u16, u8>;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Slot {
+    /// Whether this physical slot is currently keyed on.
     keyed: bool,
+    /// Latched frequency number used to derive the voice pitch.
     fnum: u16,
+    /// Frequency low-byte latch awaiting the matching high-byte write.
     latch: u8,
+    /// Latched frequency block.
     block: u8,
+    /// Selected waveform number.
     wave: u8,
+    /// Operator algorithm used to determine carrier slots.
     algorithm: u8,
 }
 
@@ -34,11 +40,17 @@ struct Slot {
 /// feedback and LFO modulation.
 #[derive(Debug, Clone)]
 pub struct Ymf271State {
+    /// Derived note/key state for each physical key-on slot.
     channels: [ChannelState; 48],
+    /// Register-derived voice configuration for each physical slot.
     slots: [Slot; 48],
+    /// Synchronization mode for each of the 12 four-slot groups.
     sync: [u8; 12],
+    /// Master clock used to convert voice frequency to hertz.
     master_clock_hz: f32,
+    /// Port selected for the next register write.
     current_port: u8,
+    /// Last written values indexed by port and register.
     registers: Ymf271Storage,
 }
 

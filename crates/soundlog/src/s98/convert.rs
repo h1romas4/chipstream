@@ -80,7 +80,10 @@ impl From<S98PlaybackError> for ParseError {
 
 /// Notification that the selected finite loop boundary was reached.
 #[derive(Debug, Clone, Default)]
-pub struct S98LoopMarker(Rc<Cell<Option<u64>>>);
+pub struct S98LoopMarker(
+    /// Sample position at which the selected loop boundary was reached.
+    Rc<Cell<Option<u64>>>,
+);
 
 impl S98LoopMarker {
     /// Whether playback has reached the configured loop boundary.
@@ -94,7 +97,10 @@ impl S98LoopMarker {
     }
 }
 
-struct Observer(Box<dyn FnMut(ExecutionEvent<usize>) -> Result<(), ParseError>>);
+struct Observer(
+    /// Synchronously observes source command positions during generation.
+    Box<dyn FnMut(ExecutionEvent<usize>) -> Result<(), ParseError>>,
+);
 
 impl fmt::Debug for Observer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -110,24 +116,41 @@ impl fmt::Debug for Observer {
 /// rejected rather than silently discarded.
 #[derive(Debug)]
 pub struct S98VgmGenerator {
+    /// Source document whose commands are being translated.
     document: S98Document,
+    /// VGM header derived from the source device configuration.
     header: VgmHeader,
+    /// Effective source device list, in the same order used by commands.
     devices: Vec<S98Device>,
+    /// VGM instance assignment for each source device.
     instances: Vec<Option<Instance>>,
+    /// Looping and generation-limit settings.
     options: S98PlaybackOptions,
+    /// Index of the next source command to execute.
     index: usize,
+    /// Number of song traversals started, including the first traversal.
     plays: u32,
+    /// Source ticks elapsed, used for S98 tick-to-sample conversion.
     ticks: u64,
+    /// Current position on the generated 44.1 kHz VGM sample timeline.
     sample: u64,
+    /// Fractional sample-conversion remainder carried between waits.
     remainder: u128,
+    /// VGM samples still due from the most recent S98 wait.
     pending_wait: u64,
+    /// Commands executed since the last emitted wait.
     commands_without_wait: u32,
+    /// Whether source playback has ended.
     finished: bool,
+    /// Whether playback ended at the configured loop boundary.
     finished_at_loop: bool,
+    /// Optional notification for continuing past a finite loop boundary.
     loop_marker: Option<S98LoopMarker>,
+    /// Optional synchronous observer of source command execution.
     observer: Option<Observer>,
 }
 
+/// Wraps an unsupported or unrepresentable S98-to-VGM condition.
 fn invalid(message: impl Into<String>) -> ParseError {
     ParseError::DataInconsistency(message.into())
 }
@@ -282,6 +305,7 @@ impl S98VgmGenerator {
         self.observer = Some(Observer(Box::new(observer)));
     }
 
+    /// Enforces the consecutive-command limit and records the next command.
     fn budget(&mut self) -> Result<(), ParseError> {
         if let Some(max) = self.options.max_commands_without_wait
             && self.commands_without_wait >= max
@@ -295,6 +319,7 @@ impl S98VgmGenerator {
         Ok(())
     }
 
+    /// Emits at most one VGM wait command and advances the generation timeline.
     fn emit_wait(&mut self) -> Result<Option<VgmCommand>, ParseError> {
         let count = self.pending_wait.min(u64::from(u16::MAX)) as u16;
         self.pending_wait -= u64::from(count);

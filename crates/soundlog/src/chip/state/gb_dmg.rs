@@ -62,6 +62,7 @@ pub struct GbDmgState {
     channels: [ChannelState; GB_DMG_CHANNELS],
     /// Global register storage for all written registers
     registers: GbDmgStorage,
+    /// Sound clock in hertz, if supplied by the caller.
     clock_hz: Option<f32>,
 }
 

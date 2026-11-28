@@ -205,14 +205,19 @@ pub fn decode(source: &[u8], destination: &mut [u8]) -> DecodeResult {
 
 /// A bit-level reader for the LZ-compressed MDX stream.
 struct BitReader<'a> {
+    /// Compressed input bytes.
     source: &'a [u8],
+    /// Index of the next byte to load.
     position: usize,
+    /// Unconsumed bits in `current`.
     bits_left: u8,
+    /// Current byte, consumed most-significant bit first.
     current: u8,
 }
 
 /// Implementation of the `BitReader` struct.
 impl<'a> BitReader<'a> {
+    /// Creates a reader positioned at the start of the compressed input.
     fn new(source: &'a [u8]) -> Self {
         Self {
             source,
@@ -222,6 +227,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Reads the next byte or reports that the compressed input ended.
     fn read_byte(&mut self) -> StdResult<u8, Result> {
         let byte = self
             .source
@@ -232,6 +238,7 @@ impl<'a> BitReader<'a> {
         Ok(byte)
     }
 
+    /// Reads one MSB-first bit, loading another byte when needed.
     fn read_bit(&mut self) -> StdResult<u8, Result> {
         if self.bits_left == 0 {
             self.current = self.read_byte()?;
@@ -327,13 +334,17 @@ fn add_candidates(
 
 /// A bit-level writer for the LZ-compressed MDX stream.
 struct BitWriter {
+    /// Output bytes, including the current control byte.
     bytes: Vec<u8>,
+    /// Index of the byte currently receiving control bits.
     control_position: usize,
+    /// Number of control bits already written to that byte.
     bits_written: u8,
 }
 
 /// Implementation of the `BitWriter` struct.
 impl BitWriter {
+    /// Creates a writer with an initial control byte.
     fn new() -> Self {
         Self {
             bytes: vec![0],
@@ -342,6 +353,7 @@ impl BitWriter {
         }
     }
 
+    /// Appends one control bit, allocating a new control byte when full.
     fn write_bit(&mut self, bit: u8) {
         if self.bits_written == 8 {
             self.bytes.push(0);
@@ -352,16 +364,19 @@ impl BitWriter {
         self.bits_written += 1;
     }
 
+    /// Appends the low `count` bits of `value`, most-significant bit first.
     fn write_bits(&mut self, value: u8, count: u8) {
         for shift in (0..count).rev() {
             self.write_bit(value >> shift);
         }
     }
 
+    /// Appends an unaligned literal byte to the compressed stream.
     fn write_byte(&mut self, byte: u8) {
         self.bytes.push(byte);
     }
 
+    /// Returns the completed compressed byte stream.
     fn finish(self) -> Vec<u8> {
         self.bytes
     }

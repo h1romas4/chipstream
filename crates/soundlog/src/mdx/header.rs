@@ -56,12 +56,14 @@ pub struct MdxHeader {
     /// The original encoded form is retained internally for lossless
     /// round-trips when the decoded title is unchanged.
     pub title: String,
+    /// Original encoded title bytes, retained for unchanged lossless round-trips.
     pub(crate) title_raw_bytes: Vec<u8>,
     /// The optional PDX filename decoded from CP932-compatible Shift JIS.
     ///
     /// The original encoded form is retained internally for lossless
     /// round-trips when the decoded filename is unchanged.
     pub pdx_name: Option<String>,
+    /// Original encoded PDX filename bytes, if present.
     pub(crate) pdx_name_raw_bytes: Option<Vec<u8>>,
     /// The absolute position immediately after the PDX filename terminator.
     ///

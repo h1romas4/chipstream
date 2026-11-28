@@ -112,8 +112,11 @@ impl XgmLoopMarker {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct PcmChannel {
+    /// One-based XGM sample identifier, or `None` when the channel is idle.
     sample: Option<u8>,
+    /// Current offset within the active sample.
     position: usize,
+    /// Priority of the active sample for XGM channel replacement rules.
     priority: u8,
 }
 
@@ -124,22 +127,39 @@ struct PcmChannel {
 /// Looping is handled by the generator, not by [`VgmStream`].
 #[derive(Debug)]
 pub struct XgmVgmGenerator {
+    /// Parsed source data and sample payloads.
     document: XgmDocument,
+    /// Track selection, loop behavior, and generation limits.
     options: XgmPlaybackOptions,
+    /// Index of the next command in the selected XGM track.
     command_index: usize,
+    /// Number of loop traversals started.
     loops: u32,
+    /// Number of XGM frames processed.
     frames: u32,
+    /// Commands executed since the most recent frame boundary.
     commands_since_frame: u32,
+    /// Active sample playback state for the four XGM PCM channels.
     channels: [PcmChannel; 4],
+    /// Generated VGM commands waiting to be returned.
     pending: VecDeque<VgmCommand>,
+    /// Current position on the 44.1 kHz VGM sample timeline.
     time: u64,
+    /// Index of the next PCM sample event on the nominal XGM PCM timeline.
     next_pcm_index: u64,
+    /// VGM samples remaining in the current XGM wait.
     wait: u16,
+    /// Whether the YM2612 DAC is currently enabled for generated PCM.
     dac_enabled: bool,
+    /// Most recently requested value for the YM2612 DAC-enable register.
     dac_requested: u8,
+    /// Whether mixed PCM output requires DAC restoration after playback.
     dac_dirty: bool,
+    /// Whether the selected track has ended.
     finished: bool,
+    /// Whether playback ended at the configured loop boundary.
     finished_at_loop: bool,
+    /// Optional notification for continuing past a finite loop boundary.
     loop_marker: Option<XgmLoopMarker>,
 }
 
@@ -214,6 +234,7 @@ impl XgmVgmGenerator {
         )
     }
 
+    /// Mixes one PCM sample from active channels and queues its DAC write.
     fn pcm_tick(&mut self) {
         let mut mixed = 0i32;
         let mut active = false;
@@ -249,11 +270,13 @@ impl XgmVgmGenerator {
         }
     }
 
+    /// Converts an XGM PCM sample index to the 44.1 kHz VGM timeline.
     fn tick_time(index: u64) -> Result<u64, ParseError> {
         u64::try_from(u128::from(index) * u128::from(VGM_RATE) / u128::from(PCM_RATE))
             .map_err(|_| ParseError::DataInconsistency("XGM playback time overflow".into()))
     }
 
+    /// Advances to the next wait or PCM event without changing event order.
     fn wait_command(&mut self) -> Result<Option<VgmCommand>, ParseError> {
         if !self.channels.iter().any(|channel| channel.sample.is_some()) && !self.dac_dirty {
             let wait = self.wait;

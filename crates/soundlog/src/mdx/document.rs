@@ -66,16 +66,21 @@ pub struct MdxDocument {
     pub tone_bank: MdxToneBank,
     /// Parsed commands grouped by zero-based track index.
     pub tracks: Vec<Vec<MdxCommand>>,
+    /// Whether the source document was LZ-compressed.
     lz_compressed: bool,
 }
 
 struct MdxLayout {
+    /// Absolute position of each present track's command stream.
     track_positions: Vec<Option<usize>>,
+    /// Absolute position of the tone-bank data.
     tone_position: usize,
+    /// End position of the serialized MDX body.
     body_end: usize,
 }
 
 impl MdxLayout {
+    /// Recomputes absolute track and tone positions from serialized lengths.
     fn calculate(
         header: &mut MdxHeader,
         tracks: &[Vec<MdxCommand>],
@@ -191,7 +196,9 @@ impl MdxLayout {
 /// assert_eq!(document.tracks[0].len(), 2);
 /// ```
 pub struct MdxBuilder {
+    /// Document being assembled.
     document: MdxDocument,
+    /// First command insertion error, retained until finalization.
     error: Option<ParseError>,
 }
 

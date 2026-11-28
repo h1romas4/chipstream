@@ -88,8 +88,11 @@ const FM_VOLUME_TABLE: [u8; 16] = [
 const MCK_RATE_DENOMINATOR: u32 = 24;
 
 struct MckScheduler {
+    /// Byte rate scaled by [`MCK_RATE_DENOMINATOR`].
     byte_rate_units: u32,
+    /// Fractional byte events carried from earlier ticks.
     time_remainder: u32,
+    /// Whether the one-time initial PCM-byte event has been emitted.
     started: bool,
 }
 
@@ -1348,7 +1351,9 @@ struct PlaybackTimingState {
     /// Fractional VGM samples owed after converting elapsed tick time at the
     /// configured output sample rate.
     sample_remainder: u32,
+    /// Number of elapsed MDX ticks in this playback.
     elapsed_ticks: u32,
+    /// Commands executed since the most recent elapsed tick.
     commands_since_tick: u32,
 }
 
@@ -1463,7 +1468,9 @@ impl FadeoutState {
 }
 
 struct PlaybackObserver {
+    /// Receives command execution positions as playback advances.
     callback: Box<dyn FnMut(MdxExecutionEvent)>,
+    /// Current position on the generated 44.1 kHz VGM sample timeline.
     sample: u64,
 }
 
@@ -3046,10 +3053,15 @@ pub fn check_playback(
 
 #[derive(Default)]
 struct PlaybackCheckState {
+    /// Optional upper bounds applied by diagnostic playback checking.
     limits: Option<MdxPlaybackCheckLimits>,
+    /// Elapsed ticks observed so far.
     ticks: u32,
+    /// Commands executed so far.
     commands: u32,
+    /// Track and command index most recently processed.
     position: Option<(usize, usize)>,
+    /// Name of the first budget exceeded, if any.
     limit_hit: Option<&'static str>,
 }
 
@@ -3075,7 +3087,9 @@ struct MdxVgmGenerator<P: Borrow<MdxPackage>> {
     /// Commands produced by the most recent tick(s) that have not yet been
     /// handed out via `next_command`.
     pending: VecDeque<VgmCommand>,
+    /// Whether one-time chip and playback initialization has run.
     initialized: bool,
+    /// Whether the generator has emitted its closing commands.
     finished: bool,
 }
 

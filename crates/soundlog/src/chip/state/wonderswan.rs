@@ -21,7 +21,9 @@ const WONDERSWAN_CHANNELS: usize = 4;
 /// sparse map for waveform memory.
 #[derive(Debug, Clone, Default)]
 struct WonderSwanStorage {
+    /// Last values written through byte-addressed register commands.
     reg: ArrayStorage<u8, 256>,
+    /// Waveform memory values written through 16-bit memory offsets.
     mem: SparseStorage<u16, u8>,
 }
 

@@ -74,10 +74,15 @@ pub struct NesApuState {
 
 #[derive(Debug, Clone)]
 struct FdsState {
+    /// Whether FDS register I/O is enabled.
     io_enabled: bool,
+    /// Whether the FDS wave channel is running.
     running: bool,
+    /// Whether wave RAM is currently in write mode.
     wave_write: bool,
+    /// Whether the current FDS volume configuration is audible.
     audible_volume: bool,
+    /// Latched 12-bit wave-channel frequency.
     frequency: u16,
 }
 

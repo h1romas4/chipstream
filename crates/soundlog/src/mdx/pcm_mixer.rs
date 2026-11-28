@@ -48,10 +48,13 @@ pub const PCM8_RECOMMENDED_OKIM6258_CLOCK_HZ: u32 = PCM8_MASTER_SAMPLE_RATE * 51
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PcmOutputFilter {
+    /// Whether the NanoDrive8 output filters are active.
     enabled: bool,
+    /// Delay state for the three-stage low-pass filter.
     lpf_state1: f32,
     lpf_state2: f32,
     lpf_state3: f32,
+    /// Delay state for the high-pass filter.
     hpf_state: f32,
 }
 
@@ -79,6 +82,7 @@ impl PcmOutputFilter {
     const HPF_B0: f32 = 0.964_496;
     const HPF_A1: f32 = 0.928_992;
 
+    /// Applies the configured filters and clamps the result to signed 12-bit range.
     fn process_sample(&mut self, sample: i16) -> i16 {
         if !self.enabled {
             return sample;

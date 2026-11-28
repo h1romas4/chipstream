@@ -47,7 +47,9 @@ pub struct Sn76489State {
     current_latch: Option<(u8, bool)>, // (channel, is_volume)
     /// Master clock frequency in Hz (used for frequency calculation)
     master_clock_hz: f32,
+    /// Whether the chip divides its input clock by eight.
     divider_8: bool,
+    /// Whether a zero tone period is interpreted as 1024.
     frequency_zero_is_1024: bool,
     /// Global register storage for all written registers
     registers: Sn76489Storage,

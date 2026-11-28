@@ -1064,12 +1064,16 @@ fn data_block_type_to_u8(data_block_type: &DataBlockType) -> u8 {
 
 /// MSB-first bitstream reader.
 struct BitStreamReader<'a> {
+    /// Input bytes containing the packed bitstream.
     data: &'a [u8],
+    /// Index of the byte containing the next unread bit.
     byte_pos: usize,
-    bit_pos: u8, // 0-7, where 0 is MSB
+    /// Bit offset in the current byte, where zero is the most-significant bit.
+    bit_pos: u8,
 }
 
 impl<'a> BitStreamReader<'a> {
+    /// Creates an MSB-first reader at the start of the provided byte slice.
     fn new(data: &'a [u8]) -> Self {
         Self {
             data,
@@ -1078,6 +1082,7 @@ impl<'a> BitStreamReader<'a> {
         }
     }
 
+    /// Returns the number of unread bits in the input.
     fn bits_remaining(&self) -> usize {
         if self.byte_pos >= self.data.len() {
             0
@@ -1086,6 +1091,7 @@ impl<'a> BitStreamReader<'a> {
         }
     }
 
+    /// Reads up to 32 bits in MSB-first order.
     fn read_bits(&mut self, num_bits: usize) -> Result<u32, ParseError> {
         if num_bits > 32 {
             return Err(ParseError::InvalidBitWidth {

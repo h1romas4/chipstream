@@ -80,7 +80,9 @@ pub struct PdxEntrySourceMap {
 /// least one bank. A finalized document uses canonical table offsets and
 /// stores samples consecutively after its bank tables.
 pub struct PdxBuilder {
+    /// Encoded samples grouped by bank and note.
     samples: Vec<[Option<Vec<u8>>; ENTRIES_PER_BANK]>,
+    /// Whether final serialization should LZ-compress the payload.
     lz_compressed: bool,
 }
 
@@ -211,6 +213,7 @@ impl PdxBuilder {
         }
     }
 
+    /// Returns a sample slot, creating any intervening banks as empty banks.
     fn slot_mut(&mut self, bank: usize, note: usize) -> Result<&mut Option<Vec<u8>>, ParseError> {
         if note >= ENTRIES_PER_BANK || bank >= MAX_BANKS {
             return Err(ParseError::DataInconsistency(format!(
@@ -242,7 +245,9 @@ impl Default for PdxBuilder {
 pub struct PdxDocument {
     /// Parsed banks in file order, indexed by zero-based bank number.
     pub banks: Vec<PdxBank>,
+    /// Decoded file bytes referenced by the sample ranges in `banks`.
     decoded_bytes: Vec<u8>,
+    /// Whether the input used the supported compressed representation.
     compressed: bool,
 }
 

@@ -126,7 +126,9 @@ pub enum PcmDecodeError {
 
 #[derive(Debug, Clone, Copy)]
 struct AdpcmDecoder {
+    /// Current signed 12-bit predictor value.
     signal: i32,
+    /// Index into the ADPCM step-size table.
     step_index: usize,
 }
 
@@ -140,6 +142,7 @@ impl Default for AdpcmDecoder {
 }
 
 impl AdpcmDecoder {
+    /// Applies one compressed nibble and returns the updated predictor sample.
     fn decode_nibble(&mut self, nibble: u8) -> i16 {
         apply_nibble(&mut self.signal, &mut self.step_index, nibble);
         self.signal as i16
