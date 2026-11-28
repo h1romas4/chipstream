@@ -49,6 +49,46 @@ Options:
   -V, --version  Print version
 ```
 
+### cstools
+
+```bash
+cargo install --git https://github.com/h1romas4/chipstream --bin csplay --locked --force cstools
+csplay --help
+```
+
+```bash
+Play retro sound-chip music
+
+Usage: csplay [OPTIONS] <FILE> [OUTPUT]
+       csplay <COMMAND>
+
+Commands:
+  device  Manage audio output devices
+  help    Print this message or the help of the given subcommand(s)
+
+Arguments:
+  <FILE>    VGM, VGZ, MDX, MML, XGM, XGZ, or S98 input file
+  [OUTPUT]  Render a stereo 16-bit PCM WAV file instead of using the audio device; use - for stdout
+
+Options:
+      --output-device <ID>             Audio output device ID from `csplay device list`
+      --sample-rate <HZ>               Output sample rate in Hz (WAV default: 44100; device default otherwise)
+      --pdx <PDX_FILE>                 PDX sample file for MDX/MML (otherwise resolved alongside the input)
+      --xgm-track <INDEX>              Zero-based track index for XGM/XGZ (default: 0)
+      --ym2608-rhythm-rom <ROM_FILE>   Raw YM2608 rhythm ROM for VGM/VGZ or S98 playback
+      --loop-count <COUNT>             Number of playthroughs (default: 2; 0 means 1) [default: 2]
+      --fadeout-samples <SAMPLES>      Fade after the final loop, in 44,100 Hz samples (default: 88,200; 0 disables) [default: 88200]
+      --infinite                       Repeat indefinitely when the file has a loop point
+      --loop-modifier <LOOP_MODIFIER>  Override the VGM loop modifier (0 means the default multiplier)
+      --loop-base <LOOP_BASE>          Override the VGM signed loop base
+      --compat-vgm-pwm <BOOL>          Enable the VGM PWM bad-rip workaround (default: true) [possible values: true, false]
+      --ay8910-ym2149 <BOOL>           Approximate VGM or S98 AY8910 with YM2149 (default: true) [possible values: true, false]
+      --ay8910-native                  Use native AY-3-8910/8912/8913 emulation instead of YM2149 approximation
+      --no-progress                    Do not display playback progress on standard output
+  -h, --help                           Print help
+  -V, --version                        Print version
+```
+
 ## Crates
 
 | Crate | Type | Description | Documentation | crates.io |
