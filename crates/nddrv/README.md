@@ -6,6 +6,18 @@ routing.
 
 ![NDDRV piano roll and music library](assets/images/nddrv-overview.png)
 
+## Supported Files and Notes
+
+| Format | Notes |
+| --- | --- |
+| VGM / VGZ | VGZ files are decompressed for playback. Input files and decompressed VGZ data are limited to 64 MiB. |
+| MDX | A matching PDX sample bank is required when the MDX names one. |
+| XGM / XGZ | XGM v1 and its gzip-compressed form. Only the first track is listed and played. |
+| S98 | Versions 1–3. Unsupported devices, nonzero PAN, and differently clocked instances of the same chip are rejected. Tags use BOM-prefixed UTF-8 for v3 or Shift_JIS otherwise; invalid text is reported as an error. |
+
+Chip support depends on the file and available software emulation or connected
+hardware. Playback errors are shown in the application.
+
 ## Installation
 
 ### Prebuilt binaries
@@ -90,10 +102,8 @@ For multi-track XGM files, NDDRV currently lists and plays the first track.
 XGZ is gzip-compressed XGM. Input and decompressed data are limited to 64 MiB;
 XGM parsing and playback also apply soundlog's resource limits.
 
-S98 v1–v3 playback rejects unsupported devices, nonzero PAN, and differently
-clocked instances of the same chip. Tags use BOM-prefixed UTF-8 for v3 or
-Shift_JIS otherwise; invalid text is reported as an error. YM2608 rhythm
-playback requires a compatible external ROM for software emulation.
+YM2608 rhythm playback requires a compatible external ROM for software
+emulation.
 
 ## Settings
 
@@ -104,7 +114,7 @@ Settings are organized into General, Playback, Recording, and VGM pages.
 | Setting | Behavior |
 | --- | --- |
 | VGM/XGM metadata language | Choose English (default) or original-language GD3 metadata. Missing fields fall back to the other language; search matches both. MDX metadata is unaffected. |
-| YM2608 rhythm ROM | Select an optional ROM file for software YM2608 playback. See [YM2608 rhythm ROM](#ym2608-rhythm-rom). |
+| YM2608 rhythm ROM | Select an optional external ROM for software playback (not bundled); changes apply to the next track. If unset, `ym2608_adpcm_rom.bin` is searched for beside the track, then in the working directory. A selected missing, unreadable, or empty file is an error. |
 
 ### Playback
 
@@ -251,29 +261,6 @@ or unavailable chip routes are reported and skipped.
 
 The bundled plugins include Fujix's BSD 3-Clause license, installed alongside
 each plugin.
-
-## Supported Files and Notes
-
-| Format | Notes |
-| --- | --- |
-| VGM / VGZ | VGZ files are decompressed for playback. Input files and decompressed VGZ data are limited to 64 MiB. |
-| MDX | A matching PDX sample bank is required when the MDX names one. |
-| XGM / XGZ | XGM v1 and its gzip-compressed form. Only the first track is listed and played. |
-
-Chip support depends on the file and available software emulation or connected
-hardware. Playback errors are shown in the application.
-
-### YM2608 rhythm ROM
-
-The optional rhythm ROM is not included with the application and is used only
-for software YM2608 instances.
-
-1. A file selected in **Settings > General > YM2608 rhythm ROM** takes priority.
-   Changes apply to the next track.
-2. Clear the selection to search for `ym2608_adpcm_rom.bin` beside the track,
-   then in the working directory.
-3. A selected missing, unreadable, or empty file is reported as an error rather
-   than falling back.
 
 ## License
 
