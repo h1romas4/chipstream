@@ -112,7 +112,8 @@ impl SpectrumMonitor {
         }
         let fft = spectrum_fft();
         for (sample_rate, samples) in captured {
-            if sample_rate <= 0.0 {
+            let max_frequency = (sample_rate * 0.5).min(SPECTRUM_MAX_HZ);
+            if max_frequency <= SPECTRUM_MIN_HZ {
                 continue;
             }
             let mut input = vec![Complex::default(); SPECTRUM_FFT_SIZE];
@@ -122,22 +123,27 @@ impl SpectrumMonitor {
                 input[index].re = sample * window;
             }
             fft.process(&mut input);
-            let mut magnitudes = vec![0.0_f32; SPECTRUM_BINS];
+            let mut magnitudes = [None; SPECTRUM_BINS];
             let mut peak = 0.0_f32;
-            for (index, value) in input.iter().enumerate().take(SPECTRUM_FFT_SIZE / 2).skip(1) {
+            for (index, value) in input
+                .iter()
+                .enumerate()
+                .take(SPECTRUM_FFT_SIZE / 2 + 1)
+                .skip(1)
+            {
                 let frequency = index as f32 * sample_rate / SPECTRUM_FFT_SIZE as f32;
-                let bin = spectrum_bin(frequency);
+                let bin = spectrum_bin(frequency, max_frequency);
                 if let Some(bin) = bin {
                     let magnitude = value.norm();
-                    magnitudes[bin] = magnitudes[bin].max(magnitude);
+                    magnitudes[bin] = Some(magnitudes[bin].unwrap_or(0.0_f32).max(magnitude));
                     peak = peak.max(magnitude);
                 }
             }
-            if peak <= f32::EPSILON {
+            if peak <= f32::EPSILON || !interpolate_spectrum_gaps(&mut magnitudes) {
                 continue;
             }
             for (target, magnitude) in spectrum.iter_mut().zip(magnitudes) {
-                let relative = magnitude / peak;
+                let relative = magnitude.expect("spectrum gaps were filled") / peak;
                 *target = (*target)
                     .max(((20.0 * relative.max(0.001).log10() + 60.0) / 60.0).clamp(0.0, 1.0));
             }
@@ -189,12 +195,34 @@ fn spectrum_fft() -> Arc<dyn Fft<f32>> {
     Arc::clone(FFT.get_or_init(|| FftPlanner::new().plan_fft_forward(SPECTRUM_FFT_SIZE)))
 }
 
-fn spectrum_bin(frequency: f32) -> Option<usize> {
-    if !(SPECTRUM_MIN_HZ..SPECTRUM_MAX_HZ).contains(&frequency) {
+fn spectrum_bin(frequency: f32, max_frequency: f32) -> Option<usize> {
+    if !(SPECTRUM_MIN_HZ..=max_frequency).contains(&frequency) {
         return None;
     }
-    let scale = (frequency / SPECTRUM_MIN_HZ).ln() / (SPECTRUM_MAX_HZ / SPECTRUM_MIN_HZ).ln();
+    let scale = (frequency / SPECTRUM_MIN_HZ).ln() / (max_frequency / SPECTRUM_MIN_HZ).ln();
     Some(((scale * SPECTRUM_BINS as f32) as usize).min(SPECTRUM_BINS - 1))
+}
+
+fn interpolate_spectrum_gaps(magnitudes: &mut [Option<f32>]) -> bool {
+    let Some(first) = magnitudes.iter().position(Option::is_some) else {
+        return false;
+    };
+    let first_value = magnitudes[first];
+    magnitudes[..first].fill(first_value);
+    let mut previous = first;
+    for next in first + 1..magnitudes.len() {
+        if let Some(value) = magnitudes[next] {
+            let start = magnitudes[previous].expect("previous magnitude exists");
+            for index in previous + 1..next {
+                let fraction = (index - previous) as f32 / (next - previous) as f32;
+                magnitudes[index] = Some(start + (value - start) * fraction);
+            }
+            previous = next;
+        }
+    }
+    let last = magnitudes[previous];
+    magnitudes[previous + 1..].fill(last);
+    true
 }
 
 pub(crate) fn is_pcm_spectrum_output(chip: &Chip, output: NativeOutput) -> bool {
@@ -748,36 +776,67 @@ pub struct ViewPlayback {
 }
 
 fn spectrum_panel(bins: &[f32]) -> Div {
+    let bins = bins.to_vec();
     div()
-        .w(px(576.))
-        .h(px(144.))
+        .relative()
+        .left(px(-24.))
+        .size(px(216.))
         .px_2()
         .py_1()
-        .rounded_md()
-        .bg(rgb(0x101d2a))
+        .bg(rgb(0x080f1c))
         .flex()
-        .flex_col()
+        .items_center()
+        .justify_center()
         .child(
             div()
-                .text_xs()
-                .text_color(rgb(0x64eadc))
-                .child("PCM CHIP SPECTRUM ANALYZER"),
-        )
-        .child(
-            div()
+                .relative()
+                .size(px(192.))
                 .flex()
-                .items_end()
-                .gap(px(1.))
-                .h(px(96.))
-                .children(bins.iter().map(|level| {
+                .items_center()
+                .justify_center()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let size = bounds.size.width.as_f32().min(bounds.size.height.as_f32());
+                            let center = (
+                                bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5,
+                                bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5,
+                            );
+                            let point_at = |angle: f32, radius: f32| {
+                                (
+                                    center.0 + angle.cos() * radius,
+                                    center.1 + angle.sin() * radius,
+                                )
+                            };
+                            let inner = size * 0.24;
+                            for (index, level) in bins.iter().enumerate() {
+                                let angle = TAU * index as f32 / bins.len() as f32 - TAU * 0.25;
+                                let level = level.clamp(0.0, 1.0);
+                                let start = point_at(angle, inner + size * 0.012);
+                                let end = point_at(angle, inner + size * (0.025 + level * 0.18));
+                                line(window, &[start, end], 3.75, rgba(0x0b355f44));
+                                line(window, &[start, end], 1.5, rgba(0x1b405fff));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h(px(1.))
-                        .h(relative(level.max(0.025)))
-                        .rounded_t_sm()
-                        .bg(rgb(0x52cdbf))
-                })),
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .text_color(rgb(0x64eadc))
+                        .child(div().text_size(px(10.5)).child("PCM"))
+                        .child(
+                            div()
+                                .text_size(px(9.))
+                                .text_color(rgb(0x709aa9))
+                                .child("SPECTRUM"),
+                        ),
+                ),
         )
 }
 
@@ -918,7 +977,7 @@ pub fn view(
                         .child(div().child(time.1)),
                 )
                 .when_some(spectrum, |view, spectrum| {
-                    view.child(spectrum_panel(&spectrum).mt_1())
+                    view.child(spectrum_panel(&spectrum).mt_5())
                 })
                 .when_some(error, |view, error| {
                     view.child(
@@ -959,9 +1018,10 @@ pub fn view(
 mod tests {
     use super::{
         AY8910_INDEX, MAX_NOTES, Note, PianoRoll, RollMode, RollProjection, SN76489_INDEX,
-        SpectrumMonitor, WONDERSWAN_INDEX, active_key_colors, channel_color, frequency_to_pitch,
+        SPECTRUM_BINS, SPECTRUM_FFT_SIZE, SPECTRUM_MAX_HZ, SpectrumMonitor, WONDERSWAN_INDEX,
+        active_key_colors, channel_color, frequency_to_pitch, interpolate_spectrum_gaps,
         is_pcm_spectrum_output, key_position, note_color, note_depths, ordered_notes,
-        source_color_index, tracked_chip,
+        source_color_index, spectrum_bin, tracked_chip,
     };
     use chipstream::audio::NativeEffect;
     use chipstream::chip::SampleRate;
@@ -989,6 +1049,34 @@ mod tests {
         let spectrum = monitor.spectrum().unwrap().unwrap();
         assert_eq!(spectrum.len(), 56);
         assert!(spectrum.iter().any(|bin| *bin > 0.9));
+    }
+
+    #[test]
+    fn spectrum_fills_unmeasured_bins_without_overwriting_silence() {
+        let mut bins = [None, Some(1.0), None, Some(0.0), None];
+        assert!(interpolate_spectrum_gaps(&mut bins));
+        assert_eq!(
+            bins,
+            [Some(1.0), Some(1.0), Some(0.5), Some(0.0), Some(0.0)]
+        );
+        assert!(!interpolate_spectrum_gaps(&mut [None; 3]));
+    }
+
+    #[test]
+    fn spectrum_uses_available_frequency_range_at_different_sample_rates() {
+        for sample_rate in [8_192.0_f32, 44_100.0, 96_000.0] {
+            let max_frequency = (sample_rate * 0.5).min(SPECTRUM_MAX_HZ);
+            let mut bins = [None; SPECTRUM_BINS];
+            for index in 1..=SPECTRUM_FFT_SIZE / 2 {
+                let frequency = index as f32 * sample_rate / SPECTRUM_FFT_SIZE as f32;
+                if let Some(bin) = spectrum_bin(frequency, max_frequency) {
+                    bins[bin] = Some(1.0);
+                }
+            }
+            assert!(bins[SPECTRUM_BINS - 1].is_some());
+            assert!(interpolate_spectrum_gaps(&mut bins));
+            assert!(bins.iter().all(|bin| *bin == Some(1.0)));
+        }
     }
 
     #[test]

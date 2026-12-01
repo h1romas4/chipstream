@@ -195,9 +195,13 @@ every NES APU track. AY8910 and YM2149 tones remain visible when routed to
 NanoDrive, or are visual-only without an AY hardware route or YM2149 emulation.
 Chip Gain affects software output only.
 
-When a software-emulated PCM chip is present, a spectrum analyzer appears
-below the playback controls. It observes native chip output before stereo
-routing; NanoDrive hardware output and combined FM/ADPCM outputs are not shown.
+When a software-emulated PCM chip is present, a circular spectrum analyzer appears
+below the playback controls, including before the first playlist track starts.
+Before playback it shows an inactive display.
+
+It observes native chip output
+before stereo routing; NanoDrive hardware output and combined FM/ADPCM outputs
+are not shown.
 
 The **Chip** slider controls the entire emulated chip. YM2203, YM2608, and
 YM2610(B) also have independent FM (FM / ADPCM for YM2608 and YM2610(B)) and

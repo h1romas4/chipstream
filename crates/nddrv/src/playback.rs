@@ -761,12 +761,13 @@ impl IdlePreview {
                         &routing,
                         crate::adapter::AdapterMode::Preview,
                     );
-                    let sequencer =
+                    let mut sequencer =
                         Sequencer::create(&path, rate, looped, factories, None, settings)?;
                     if state.cancel.load(Ordering::Acquire) {
                         return Ok(());
                     }
                     let mut sources = Sequencer::gain_sources(&sequencer, &routes);
+                    sequencer.add_spectrum_taps(&sources, &state.spectrum)?;
                     add_visual_ay_sources(&path, &routes, &mut sources)?;
                     set_source_targets(&mut sources, &routing, plan_for_preview.as_ref());
                     run_preview(&path, rate, looped, &state, &state.cancel, Some(sources))
@@ -862,6 +863,7 @@ impl IdlePreview {
             position,
             started,
             notes,
+            spectrum: self.control.spectrum.spectrum()?,
             scanned,
             incomplete,
             preparing,
@@ -5780,6 +5782,80 @@ mod tests {
             let control = Arc::clone(&preview.control);
             drop(preview);
             assert!(control.cancel.load(Ordering::Acquire));
+        }
+    }
+
+    #[test]
+    fn idle_preview_shows_spectrum_only_for_software_pcm() {
+        use crate::routing::{ChipInstance, Connection, HardwareChip};
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_track = |name: &str, chips: &[(Chip, u32)]| {
+            let path = dir.path().join(name);
+            let mut builder = VgmBuilder::new();
+            for (chip, clock) in chips {
+                builder.register_chip(chip.clone(), Instance::Primary, *clock);
+            }
+            builder.add_vgm_command(WaitSamples(4_410));
+            std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+            path
+        };
+        let pcm = make_track("pcm.vgm", &[(Chip::Okim6258, 4_000_000)]);
+        let fm = make_track("fm.vgm", &[(Chip::Ym2151, 4_000_000)]);
+        let mixed = make_track(
+            "mixed.vgm",
+            &[(Chip::Okim6258, 4_000_000), (Chip::Ym2151, 4_000_000)],
+        );
+        let plan = PlaybackPlan {
+            device_ids: vec![1],
+            device_names: HashMap::new(),
+            nd7_devices: vec![],
+            routing: RoutingPlan::new(
+                &[Connection {
+                    chip: HardwareChip::Okim6258,
+                    source: ChipInstance::Primary,
+                    device_id: 1,
+                    target: ChipInstance::Primary,
+                }],
+                VgmSettings::default(),
+            ),
+            routes: vec![chipstream_ndsif::NdsifRoute {
+                chip: Chip::Okim6258,
+                source: Instance::Primary,
+                device: 0,
+                target: Instance::Primary,
+            }],
+        };
+        for (path, plan, expected) in [
+            (&pcm, None, true),
+            (&mixed, None, true),
+            (&fm, None, false),
+            (&pcm, Some(&plan), false),
+            (&mixed, Some(&plan), false),
+        ] {
+            let preview = IdlePreview::start(path.clone(), false, plan).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let snapshot = preview.visual_snapshot(RollMode::Incoming).unwrap();
+                if preview.gain_sources().unwrap().is_some() && !snapshot.scanning {
+                    assert_eq!(snapshot.spectrum.is_some(), expected, "{}", path.display());
+                    if let Some(spectrum) = snapshot.spectrum {
+                        assert!(spectrum.iter().all(|level| *level == 0.0));
+                    }
+                    assert_eq!(
+                        preview
+                            .visual_snapshot(RollMode::Trail)
+                            .unwrap()
+                            .spectrum
+                            .is_some(),
+                        expected
+                    );
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{}", path.display());
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
