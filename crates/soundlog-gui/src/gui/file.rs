@@ -21,7 +21,9 @@ pub fn load_decompressed_bytes(path: &Path) -> Result<Vec<u8>> {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("vgz") || extension.eq_ignore_ascii_case("gz")
+            extension.eq_ignore_ascii_case("vgz")
+                || extension.eq_ignore_ascii_case("xgz")
+                || extension.eq_ignore_ascii_case("gz")
         })
         || data.starts_with(&[0x1f, 0x8b]);
 
@@ -77,6 +79,20 @@ mod tests {
         let decompressed = load_decompressed_bytes(&input).unwrap();
 
         assert_eq!(decompressed, expected);
+        std::fs::remove_file(input).unwrap();
+    }
+
+    #[test]
+    fn decompresses_xgz_bytes_before_inspection() {
+        let expected = b"XGM ".to_vec();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&expected).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let input =
+            std::env::temp_dir().join(format!("soundlog-gui-xgz-{}.xgz", std::process::id()));
+        std::fs::write(&input, compressed).unwrap();
+
+        assert_eq!(load_decompressed_bytes(&input).unwrap(), expected);
         std::fs::remove_file(input).unwrap();
     }
 

@@ -335,6 +335,7 @@ impl UiState {
             count,
             mdx_track: resolved.mdx_track,
             s98_commands: resolved.s98_commands,
+            xgm_track: resolved.xgm_track,
         });
     }
 }
@@ -612,9 +613,10 @@ pub fn show_ui(state: &mut UiState, ui: &mut egui::Ui, _frame: &mut eframe::Fram
 fn choose_file(state: &mut UiState, ctx: &egui::Context) {
     if let Some(path) = rfd::FileDialog::new()
         .add_filter(
-            "VGM/MDX/S98/PDX files",
+            "VGM/MDX/XGM/S98/PDX files",
             &[
-                "vgm", "VGM", "vgz", "VGZ", "mdx", "MDX", "s98", "S98", "pdx", "PDX",
+                "vgm", "VGM", "vgz", "VGZ", "mdx", "MDX", "xgm", "XGM", "xgz", "XGZ", "s98", "S98",
+                "pdx", "PDX",
             ],
         )
         .pick_file()

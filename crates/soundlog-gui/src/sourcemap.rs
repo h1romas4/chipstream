@@ -4,6 +4,7 @@ mod pdx;
 mod raw;
 mod s98;
 mod vgm;
+mod xgm;
 
 use anyhow::Result;
 
@@ -13,6 +14,7 @@ pub use pdx::PdxAdapter;
 pub use raw::RawBinaryAdapter;
 pub use s98::S98Adapter;
 pub use vgm::VgmAdapter;
+pub use xgm::XgmAdapter;
 
 /// Common parse/serialization contract shared by structured source adapters.
 ///

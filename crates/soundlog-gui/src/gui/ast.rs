@@ -11,6 +11,7 @@ pub struct AstNode {
     pub lazy_start: Option<usize>,
     pub lazy_track: Option<usize>,
     pub lazy_s98_commands: bool,
+    pub lazy_xgm_track: Option<usize>,
     pub byte_range: Option<ByteRange>,
     pub mapped_range: Option<MappedRange>,
 }
@@ -26,6 +27,7 @@ impl AstNode {
             lazy_start: None,
             lazy_track: None,
             lazy_s98_commands: false,
+            lazy_xgm_track: None,
             byte_range: None,
             mapped_range: None,
         }
@@ -55,6 +57,11 @@ impl AstNode {
 
     pub fn with_lazy_s98_commands(mut self) -> Self {
         self.lazy_s98_commands = true;
+        self
+    }
+
+    pub fn with_lazy_xgm_track(mut self, track: usize) -> Self {
+        self.lazy_xgm_track = Some(track);
         self
     }
 

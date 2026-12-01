@@ -1,6 +1,6 @@
 use super::ast::{build_raw_binary_nodes, source_node_to_ast};
 use super::{AstBuildMessage, AstNode};
-use crate::sourcemap::{MdxAdapter, PdxAdapter, S98Adapter, SourceAdapter, VgmAdapter};
+use crate::sourcemap::{MdxAdapter, PdxAdapter, S98Adapter, SourceAdapter, VgmAdapter, XgmAdapter};
 use std::cmp;
 use std::path::Path;
 use std::sync::mpsc;
@@ -11,6 +11,7 @@ pub(crate) enum InputFormat {
     Auto,
     Pdx,
     S98,
+    Xgm,
 }
 
 fn s98_root_nodes(data: &[u8], document: &soundlog::s98::S98Document) -> Vec<AstNode> {
@@ -37,6 +38,28 @@ fn s98_root_nodes(data: &[u8], document: &soundlog::s98::S98Document) -> Vec<Ast
     nodes
 }
 
+fn xgm_root_nodes(data: &[u8], document: &soundlog::xgm::XgmDocument) -> Vec<AstNode> {
+    let mut nodes = vec![source_node_to_ast(XgmAdapter::header_node(document, data))];
+    if let Some(sample_bank) = XgmAdapter::sample_bank_node(document) {
+        nodes.push(source_node_to_ast(sample_bank));
+    }
+    for (track_index, track) in document.tracks.iter().enumerate() {
+        match XgmAdapter::track_node(document, track_index, data) {
+            Ok(node) => {
+                let mut node = source_node_to_ast(node);
+                node.lazy_count = Some(track.commands.len());
+                node.lazy_start = Some(0);
+                node.lazy_xgm_track = Some(track_index);
+                nodes.push(node);
+            }
+            Err(error) => {
+                return build_raw_binary_nodes(data, &format!("XGM: {error}"));
+            }
+        }
+    }
+    nodes
+}
+
 impl InputFormat {
     pub(crate) fn from_file_name(file_name: Option<&str>) -> Self {
         file_name.map_or(Self::Auto, |name| Self::from_path(Path::new(name)))
@@ -55,6 +78,14 @@ impl InputFormat {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("s98"))
         {
             Self::S98
+        } else if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("xgm") || extension.eq_ignore_ascii_case("xgz")
+            })
+        {
+            Self::Xgm
         } else {
             Self::Auto
         }
@@ -80,6 +111,14 @@ pub(crate) fn spawn_initial_parse(
             let nodes = match S98Adapter::parse(&data) {
                 Ok(document) => s98_root_nodes(&data, &document),
                 Err(error) => build_raw_binary_nodes(&data, &format!("S98: {error}")),
+            };
+            let _ = tx.send(AstBuildMessage::Full { generation, nodes });
+            return;
+        }
+        if input_format == InputFormat::Xgm {
+            let nodes = match XgmAdapter::parse(&data) {
+                Ok(document) => xgm_root_nodes(&data, &document),
+                Err(error) => build_raw_binary_nodes(&data, &format!("XGM: {error}")),
             };
             let _ = tx.send(AstBuildMessage::Full { generation, nodes });
             return;
@@ -159,14 +198,21 @@ pub(crate) fn spawn_initial_parse(
                         let nodes = s98_root_nodes(&data, &document);
                         let _ = tx.send(AstBuildMessage::Full { generation, nodes });
                     }
-                    Err(s98_error) => {
-                        let parse_error =
-                            format!("VGM: {vgm_error:?}; MDX: {mdx_error:?}; S98: {s98_error}");
-                        let _ = tx.send(AstBuildMessage::Full {
-                            generation,
-                            nodes: build_raw_binary_nodes(&data, &parse_error),
-                        });
-                    }
+                    Err(s98_error) => match XgmAdapter::parse(&data) {
+                        Ok(document) => {
+                            let nodes = xgm_root_nodes(&data, &document);
+                            let _ = tx.send(AstBuildMessage::Full { generation, nodes });
+                        }
+                        Err(xgm_error) => {
+                            let parse_error = format!(
+                                "VGM: {vgm_error:?}; MDX: {mdx_error:?}; S98: {s98_error}; XGM: {xgm_error}"
+                            );
+                            let _ = tx.send(AstBuildMessage::Full {
+                                generation,
+                                nodes: build_raw_binary_nodes(&data, &parse_error),
+                            });
+                        }
+                    },
                 },
             },
         }
@@ -204,6 +250,7 @@ pub(crate) struct ChildParseRequest {
     pub(crate) count: usize,
     pub(crate) mdx_track: Option<usize>,
     pub(crate) s98_commands: bool,
+    pub(crate) xgm_track: Option<usize>,
 }
 
 pub(crate) fn spawn_children_parse(request: ChildParseRequest) {
@@ -217,8 +264,53 @@ pub(crate) fn spawn_children_parse(request: ChildParseRequest) {
         count,
         mdx_track,
         s98_commands,
+        xgm_track,
     } = request;
     thread::spawn(move || {
+        if let Some(track) = xgm_track {
+            match XgmAdapter::parse(&data) {
+                Ok(document) => {
+                    let total = document
+                        .tracks
+                        .get(track)
+                        .map_or(0, |track| track.commands.len());
+                    let nodes = if absolute_start >= total {
+                        Vec::new()
+                    } else {
+                        let end = cmp::min(absolute_start.saturating_add(count), total);
+                        match XgmAdapter::track_command_nodes(
+                            &document,
+                            &data,
+                            track,
+                            absolute_start,
+                            end - absolute_start,
+                        ) {
+                            Ok(nodes) => nodes.into_iter().map(source_node_to_ast).collect(),
+                            Err(error) => {
+                                let _ = tx.send(AstBuildMessage::Error {
+                                    generation,
+                                    message: format!("{error:?}"),
+                                });
+                                return;
+                            }
+                        }
+                    };
+                    let _ = tx.send(AstBuildMessage::Partial {
+                        generation,
+                        path,
+                        start: relative_start,
+                        nodes,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(AstBuildMessage::Error {
+                        generation,
+                        message: format!("{error:?}"),
+                    });
+                }
+            }
+            return;
+        }
         if s98_commands {
             match S98Adapter::parse(&data) {
                 Ok(document) => {
@@ -361,6 +453,7 @@ mod tests {
         S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98Port, S98Version,
     };
     use soundlog::vgm::command::WaitSamples;
+    use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
     use std::path::Path;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -401,6 +494,22 @@ mod tests {
         builder.finalize().unwrap().to_bytes().unwrap()
     }
 
+    fn sample_xgm_bytes() -> Vec<u8> {
+        let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+        builder
+            .set_sample(1, &[0; 256])
+            .unwrap()
+            .add_track(XgmTrack {
+                commands: vec![XgmCommand::Frame, XgmCommand::End],
+                gd3: None,
+            })
+            .add_track(XgmTrack {
+                commands: vec![XgmCommand::Psg(vec![0x90]), XgmCommand::End],
+                gd3: None,
+            });
+        builder.finalize().unwrap().to_bytes().unwrap()
+    }
+
     fn receive_message(receiver: mpsc::Receiver<AstBuildMessage>) -> AstBuildMessage {
         receiver
             .recv_timeout(Duration::from_secs(1))
@@ -424,6 +533,10 @@ mod tests {
         assert_eq!(
             InputFormat::from_file_name(Some("sample.S98")),
             InputFormat::S98
+        );
+        assert_eq!(
+            InputFormat::from_file_name(Some("sample.XGZ")),
+            InputFormat::Xgm
         );
         assert_eq!(InputFormat::from_file_name(None), InputFormat::Auto);
     }
@@ -471,11 +584,52 @@ mod tests {
             count: 2,
             mdx_track: None,
             s98_commands: true,
+            xgm_track: None,
         });
         match receive_message(rx) {
             AstBuildMessage::Partial { nodes, .. } => {
                 assert_eq!(nodes.len(), 2);
                 assert!(nodes[0].title.contains("Write"));
+                assert!(nodes[0].byte_range.is_some());
+            }
+            AstBuildMessage::Error { message, .. } => panic!("unexpected worker error: {message}"),
+            _ => panic!("expected a Partial message"),
+        }
+    }
+
+    #[test]
+    fn xgm_worker_emits_lazy_tracks_and_source_ranges() {
+        let bytes = sample_xgm_bytes();
+        let (tx, rx) = mpsc::channel();
+        spawn_initial_parse(bytes.clone(), 19, tx, InputFormat::Xgm);
+        let nodes = match receive_message(rx) {
+            AstBuildMessage::Full { nodes, .. } => nodes,
+            AstBuildMessage::Error { message, .. } => panic!("unexpected worker error: {message}"),
+            _ => panic!("expected a Full message"),
+        };
+        assert_eq!(nodes[0].title, "XGM Header");
+        assert_eq!(nodes[1].title, "Sample data");
+        assert_eq!(nodes[2].title, "Track 0");
+        assert_eq!(nodes[3].title, "Track 1");
+        assert_eq!(nodes[3].lazy_xgm_track, Some(1));
+
+        let (tx, rx) = mpsc::channel();
+        spawn_children_parse(ChildParseRequest {
+            data: bytes,
+            generation: 20,
+            tx,
+            path: vec![3],
+            relative_start: 0,
+            absolute_start: 0,
+            count: 2,
+            mdx_track: None,
+            s98_commands: false,
+            xgm_track: Some(1),
+        });
+        match receive_message(rx) {
+            AstBuildMessage::Partial { nodes, .. } => {
+                assert_eq!(nodes.len(), 2);
+                assert!(nodes[0].title.contains("Psg"));
                 assert!(nodes[0].byte_range.is_some());
             }
             AstBuildMessage::Error { message, .. } => panic!("unexpected worker error: {message}"),
@@ -520,6 +674,7 @@ mod tests {
             count: 1,
             mdx_track: None,
             s98_commands: false,
+            xgm_track: None,
         });
 
         match receive_message(rx) {
@@ -554,6 +709,7 @@ mod tests {
             count: 1,
             mdx_track: Some(0),
             s98_commands: false,
+            xgm_track: None,
         });
 
         match receive_message(rx) {
@@ -587,6 +743,7 @@ mod tests {
             count: 4,
             mdx_track: None,
             s98_commands: false,
+            xgm_track: None,
         });
 
         match receive_message(rx) {
@@ -618,6 +775,7 @@ mod tests {
             count: 1,
             mdx_track: None,
             s98_commands: false,
+            xgm_track: None,
         });
 
         match receive_message(rx) {
