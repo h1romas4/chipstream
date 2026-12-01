@@ -105,6 +105,13 @@ Options:
 | `soundlog-cli` | `bin` | Command-line tools for working with soundlog-supported formats. | [README](crates/soundlog-cli/README.md) | - |
 | `soundlog-gui` | `bin` | `soundlog-inspector` GUI for inspecting soundlog-supported audio files. | [README](crates/soundlog-gui/README.md) | - |
 
+### Related Repositories
+
+| Crate | Type | Description | Documentation | crates.io |
+| --- | --- | --- | --- | --- |
+| [ymfm-sys](https://github.com/h1romas4/ymfm-sys) | `lib` | Rust bindings to the ymfm Yamaha sound-chip emulation library. | [README](https://github.com/h1romas4/ymfm-sys#readme) | [0.3.0](https://crates.io/crates/ymfm-sys) |
+| [mmlx-lsp](https://github.com/h1romas4/mmlx-lsp) | `tool` | MML language support for VS Code and Helix. | [README](https://github.com/h1romas4/mmlx-lsp#readme) | - |
+
 ## License
 
 Each crate in this repository follows its own `LICENSE` file or the `license`
