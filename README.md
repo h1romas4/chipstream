@@ -9,9 +9,9 @@ utilities for building and parsing register-write logs such as the VGM
 
 ## Quick Start
 
-Rust 1.97.1 or later is required.
-
 ![NDDRV piano roll and music library](crates/nddrv/assets/images/nddrv-overview.png)
+
+NDDRV and workspace builds require Rust 1.100.0 or later.
 
 Install the NDDRV desktop player:
 

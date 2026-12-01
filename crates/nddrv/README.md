@@ -45,7 +45,7 @@ to use the absolute path to the executable.
 
 ### Build from source
 
-Install Rust and the prerequisites in the
+Install Rust 1.100.0 or later and the prerequisites in the
 [GPUI Kit installation guide](https://gpui-kit.com/docs/installation/).
 On Linux, also install the PipeWire and ALSA development packages and libclang
 (for example, `libpipewire-0.3-dev`, `libasound2-dev`, and `libclang-dev` on
