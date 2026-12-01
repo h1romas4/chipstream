@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add per-channel mute and solo for YM SSG, SN76489 PSG, and AY-8910 PSG.
+- Add a PCM chip spectrum analyzer to the Piano Roll.
+- Update GPUI Kit to v0.12.0.
 
 ## v0.17.0
 
