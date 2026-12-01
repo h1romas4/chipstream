@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.18.0
 
 - Add per-channel mute and solo for YM SSG, SN76489 PSG, and AY-8910 PSG.
 - Add a PCM chip spectrum analyzer to the Piano Roll.
