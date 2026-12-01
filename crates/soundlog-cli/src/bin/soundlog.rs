@@ -6,7 +6,7 @@ use clap_complete::{Shell, generate};
 use flate2::read::GzDecoder;
 use std::fs;
 use std::io::{Cursor, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
@@ -120,10 +120,79 @@ enum Commands {
         #[command(subcommand)]
         command: MdxCommands,
     },
+    /// S98 file operations
+    S98 {
+        #[command(subcommand)]
+        command: S98Commands,
+    },
     /// PDX file operations
     Pdx {
         #[command(subcommand)]
         command: PdxCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum S98Commands {
+    /// Parse an S98 file and display its commands
+    Parse {
+        /// S98 input file path
+        #[arg(value_name = "S98_FILE")]
+        input: PathBuf,
+    },
+    /// Test S98 parse/build round-trip and verify generated VGM
+    Test {
+        /// S98 input file path
+        #[arg(value_name = "S98_FILE")]
+        input: PathBuf,
+        /// Dry-run mode: process the file without printing diagnostics
+        #[arg(long)]
+        dry_run: bool,
+        /// Number of whole-song playthroughs (default: 1; 0 means 1)
+        #[arg(long, value_name = "COUNT", default_value_t = 1)]
+        loop_count: u32,
+        /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
+        #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
+        max_ticks: u64,
+        /// Maximum consecutive source commands without a wait (0 disables the limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
+        max_commands: u32,
+    },
+    /// Convert an S98 file to VGM
+    Convert {
+        /// S98 input file path
+        #[arg(value_name = "S98_FILE")]
+        input: PathBuf,
+        /// VGM output file path
+        #[arg(value_name = "VGM_FILE")]
+        output: PathBuf,
+        /// Number of whole-song playthroughs to write (default: 1; 0 means 1)
+        #[arg(long, value_name = "COUNT", default_value_t = 1)]
+        loop_count: u32,
+        /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
+        #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
+        max_ticks: u64,
+        /// Maximum consecutive source commands without a wait (0 disables the limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
+        max_commands: u32,
+    },
+    /// Stream an S98 file and display its register writes and detected events
+    Stream {
+        /// S98 input file path
+        #[arg(value_name = "S98_FILE")]
+        input: PathBuf,
+        /// Dry-run mode: process the file without printing output
+        #[arg(long)]
+        dry_run: bool,
+        /// Number of whole-song playthroughs (default: 1; 0 means 1)
+        #[arg(long, value_name = "COUNT", default_value_t = 1)]
+        loop_count: u32,
+        /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
+        #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
+        max_ticks: u64,
+        /// Maximum consecutive source commands without a wait (0 disables the limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
+        max_commands: u32,
     },
 }
 
@@ -406,6 +475,17 @@ fn load_bytes_from_path(path: &PathBuf) -> anyhow::Result<Vec<u8>> {
     load_bytes_from_path_with_limits(path, MAX_INPUT_FILE_SIZE, MAX_GZIP_OUTPUT_SIZE)
 }
 
+/// Reads an uncompressed S98 file with the same input-size limit as VGM files.
+fn load_s98_bytes(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let file =
+        fs::File::open(path).with_context(|| format!("failed to open file: {}", path.display()))?;
+    read_bytes_with_limit(
+        file,
+        MAX_INPUT_FILE_SIZE,
+        &format!("S98 input file {}", path.display()),
+    )
+}
+
 /// Reads a path with independent input and gzip output limits.
 fn load_bytes_from_path_with_limits(
     path: &PathBuf,
@@ -586,6 +666,99 @@ fn main() {
                     Ok(()) => process::exit(0),
                     Err(error) => {
                         soundlog_cli::log_error!(&*logger, "{error:#}");
+                        process::exit(1);
+                    }
+                }
+            }
+        },
+        Commands::S98 { command } => match command {
+            S98Commands::Parse { input } => match load_s98_bytes(&input) {
+                Ok(bytes) => match cui::s98::parse_s98(&input, &bytes, logger.clone()) {
+                    Ok(()) => process::exit(0),
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "s98 parse failed: {error:#}");
+                        process::exit(1);
+                    }
+                },
+                Err(error) => {
+                    soundlog_cli::log_error!(&*logger, "failed to read S98 file: {error:#}");
+                    process::exit(1);
+                }
+            },
+            S98Commands::Test {
+                input,
+                dry_run,
+                loop_count,
+                max_ticks,
+                max_commands,
+            } => {
+                logger = Arc::new(Logger::new_stdout(dry_run));
+                match load_s98_bytes(&input) {
+                    Ok(bytes) => match cui::s98::test_s98(
+                        &input,
+                        &bytes,
+                        logger.clone(),
+                        s98_playback_options(loop_count, max_ticks, max_commands),
+                    ) {
+                        Ok(()) => process::exit(0),
+                        Err(error) => {
+                            soundlog_cli::log_error!(&*logger, "s98 test failed: {error:#}");
+                            process::exit(1);
+                        }
+                    },
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "failed to read S98 file: {error:#}");
+                        process::exit(1);
+                    }
+                }
+            }
+            S98Commands::Convert {
+                input,
+                output,
+                loop_count,
+                max_ticks,
+                max_commands,
+            } => match load_s98_bytes(&input) {
+                Ok(bytes) => match cui::s98::convert_s98(
+                    &input,
+                    &output,
+                    &bytes,
+                    s98_playback_options(loop_count, max_ticks, max_commands),
+                ) {
+                    Ok(()) => process::exit(0),
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "s98 convert failed: {error:#}");
+                        process::exit(1);
+                    }
+                },
+                Err(error) => {
+                    soundlog_cli::log_error!(&*logger, "failed to read S98 file: {error:#}");
+                    process::exit(1);
+                }
+            },
+            S98Commands::Stream {
+                input,
+                dry_run,
+                loop_count,
+                max_ticks,
+                max_commands,
+            } => {
+                logger = Arc::new(Logger::new_stdout(dry_run));
+                match load_s98_bytes(&input) {
+                    Ok(bytes) => match cui::s98::stream_s98(
+                        &input,
+                        &bytes,
+                        logger.clone(),
+                        s98_playback_options(loop_count, max_ticks, max_commands),
+                    ) {
+                        Ok(()) => process::exit(0),
+                        Err(error) => {
+                            soundlog_cli::log_error!(&*logger, "s98 stream failed: {error:#}");
+                            process::exit(1);
+                        }
+                    },
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "failed to read S98 file: {error:#}");
                         process::exit(1);
                     }
                 }
@@ -781,6 +954,18 @@ fn main() {
                 }
             }
         }
+    }
+}
+
+fn s98_playback_options(
+    loop_count: u32,
+    max_ticks: u64,
+    max_commands: u32,
+) -> soundlog::s98::S98PlaybackOptions {
+    soundlog::s98::S98PlaybackOptions {
+        loop_count: Some(loop_count),
+        max_ticks: (max_ticks != 0).then_some(max_ticks),
+        max_commands_without_wait: (max_commands != 0).then_some(max_commands),
     }
 }
 
@@ -1008,6 +1193,43 @@ mod tests {
                 command: MdxCommands::Convert {
                     native_loop: true,
                     max_ticks: 2,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn s98_subcommands_parse() {
+        for arguments in [
+            vec!["soundlog", "s98", "parse", "song.s98"],
+            vec!["soundlog", "s98", "test", "song.s98"],
+            vec!["soundlog", "s98", "convert", "song.s98", "song.vgm"],
+            vec!["soundlog", "s98", "stream", "song.s98"],
+        ] {
+            assert!(Args::try_parse_from(arguments).is_ok());
+        }
+        let args = Args::try_parse_from([
+            "soundlog",
+            "s98",
+            "convert",
+            "song.s98",
+            "song.vgm",
+            "--loop-count",
+            "3",
+            "--max-ticks",
+            "5000",
+            "--max-commands",
+            "25",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Commands::S98 {
+                command: S98Commands::Convert {
+                    loop_count: 3,
+                    max_ticks: 5000,
+                    max_commands: 25,
                     ..
                 }
             }

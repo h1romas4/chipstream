@@ -1,6 +1,6 @@
 # soundlog-cli
 
-`soundlog` is a command-line tool for inspecting and validating VGM, MDX, and PDX files, compiling MML, and converting MDX to VGM. For a graphical interface, use `soundlog-gui`.
+`soundlog` is a command-line tool for inspecting and validating VGM, S98, MDX, and PDX files, compiling MML, and converting S98 or MDX to VGM. For a graphical interface, use `soundlog-gui`.
 
 > [!IMPORTANT]
 > This CLI is intended for debugging and validation. Commands, options, and output formats may change between releases; check compatibility when upgrading scripts or CI. Memory usage may be higher than necessary.
@@ -16,6 +16,7 @@ Contents:
   - `parse`
   - `stream`
   - `mdx`
+  - `s98`
   - `pdx`
 - Diagnostic flags and piping
 - Troubleshooting and caveats
@@ -46,6 +47,7 @@ Commands:
   completions  Generate shell completion scripts
   stream  Stream a VGM or VGZ file and display its register writes and detected events
   mdx     MDX file operations
+  s98     S98 file operations
   pdx     PDX file operations
   help    Print this message or the help of the given subcommand(s)
 
@@ -58,6 +60,9 @@ Options:
 
 VGM/VGZ input files and gzip output are each limited to 64 MiB for `test`,
 `redump`, `parse`, and `stream`.
+
+S98 input is uncompressed and limited to 64 MiB. S98-to-VGM playback rejects
+device configurations that cannot be represented faithfully in VGM.
 
 `redump` output is limited to 10,000,000 commands and 64 MiB, including headers
 and metadata. Intro expansion is also budgeted.
@@ -662,6 +667,33 @@ soundlog mdx stream samples/example.mdx
 soundlog mdx stream samples/example.mdx --pdx samples/example.pdx --dry-run
 soundlog mdx stream samples/example.mml
 ```
+
+### `s98`: Inspect, validate, convert, and stream S98
+
+```text
+S98 file operations
+
+Usage: soundlog s98 <COMMAND>
+
+Commands:
+  parse    Parse an S98 file and display its commands
+  test     Test S98 parse/build round-trip and verify generated VGM
+  convert  Convert an S98 file to VGM
+  stream   Stream an S98 file and display its register writes and detected events
+```
+
+```bash
+soundlog s98 parse samples/example.s98
+soundlog s98 test samples/example.s98
+soundlog s98 convert samples/example.s98 samples/example.vgm
+soundlog s98 stream samples/example.s98
+```
+
+`test`, `convert`, and `stream` accept `--loop-count`, `--max-ticks`, and
+`--max-commands`. The defaults are one playthrough, 100,000,000 elapsed S98
+ticks, and 100,000 consecutive source commands without a wait. Passing zero for
+either limit disables that limit; a loop count of zero means one playthrough.
+`test` and `stream` also accept `--dry-run`.
 
 ### `pdx`: PDX sample bank tools
 
