@@ -19,7 +19,7 @@ comfy-table = "8"
 unicode-width = "0.2"
 hound = "3"
 mmlx = { workspace = true, features = ["source-map"] }
-soundlog = { workspace = true, features = ["mdx", "s98"] }
+soundlog = { workspace = true, features = ["mdx", "s98", "xgm"] }
 
 [[bin]]
 name = "soundlog"

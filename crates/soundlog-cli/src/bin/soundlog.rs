@@ -1,4 +1,4 @@
-//! Command-line debugger for VGM and MDX files.
+//! Command-line debugger for VGM, MDX, XGM, and S98 files.
 
 use anyhow::Context;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -120,6 +120,11 @@ enum Commands {
         #[command(subcommand)]
         command: MdxCommands,
     },
+    /// XGM v1 file operations
+    Xgm {
+        #[command(subcommand)]
+        command: XgmCommands,
+    },
     /// S98 file operations
     S98 {
         #[command(subcommand)]
@@ -129,6 +134,79 @@ enum Commands {
     Pdx {
         #[command(subcommand)]
         command: PdxCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum XgmCommands {
+    /// Parse an XGM v1 file and display its tracks and commands
+    Parse {
+        /// XGM or XGZ input file path
+        #[arg(value_name = "XGM_FILE")]
+        input: PathBuf,
+    },
+    /// Test XGM parse/build round-trip and verify generated VGM
+    Test {
+        /// XGM or XGZ input file path
+        #[arg(value_name = "XGM_FILE")]
+        input: PathBuf,
+        /// Zero-based track index to play
+        #[arg(long, default_value_t = 0)]
+        track: usize,
+        /// Dry-run mode: process the file without printing diagnostics
+        #[arg(long)]
+        dry_run: bool,
+        /// Number of whole-song playthroughs (default: 1; 0 means 1)
+        #[arg(long, value_name = "COUNT", default_value_t = 1)]
+        loop_count: u32,
+        /// Maximum elapsed XGM frames across all loops (0 disables the limit)
+        #[arg(long, value_name = "FRAMES", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_frames.unwrap_or(0))]
+        max_frames: u32,
+        /// Maximum commands between frame waits (0 disables the limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
+        max_commands: u32,
+    },
+    /// Convert an XGM track to VGM
+    Convert {
+        /// XGM or XGZ input file path
+        #[arg(value_name = "XGM_FILE")]
+        input: PathBuf,
+        /// VGM output file path
+        #[arg(value_name = "VGM_FILE")]
+        output: PathBuf,
+        /// Zero-based track index to convert
+        #[arg(long, default_value_t = 0)]
+        track: usize,
+        /// Number of whole-song playthroughs to write (default: 1; 0 means 1)
+        #[arg(long, value_name = "COUNT", default_value_t = 1)]
+        loop_count: u32,
+        /// Maximum elapsed XGM frames across all loops (0 disables the limit)
+        #[arg(long, value_name = "FRAMES", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_frames.unwrap_or(0))]
+        max_frames: u32,
+        /// Maximum commands between frame waits (0 disables the limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
+        max_commands: u32,
+    },
+    /// Stream an XGM track and display its register writes and detected events
+    Stream {
+        /// XGM or XGZ input file path
+        #[arg(value_name = "XGM_FILE")]
+        input: PathBuf,
+        /// Zero-based track index to stream
+        #[arg(long, default_value_t = 0)]
+        track: usize,
+        /// Dry-run mode: process the file without printing output
+        #[arg(long)]
+        dry_run: bool,
+        /// Number of whole-song playthroughs (default: 1; 0 means 1)
+        #[arg(long, value_name = "COUNT", default_value_t = 1)]
+        loop_count: u32,
+        /// Maximum elapsed XGM frames across all loops (0 disables the limit)
+        #[arg(long, value_name = "FRAMES", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_frames.unwrap_or(0))]
+        max_frames: u32,
+        /// Maximum commands between frame waits (0 disables the limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
+        max_commands: u32,
     },
 }
 
@@ -671,6 +749,102 @@ fn main() {
                 }
             }
         },
+        Commands::Xgm { command } => match command {
+            XgmCommands::Parse { input } => match load_bytes_from_path(&input) {
+                Ok(bytes) => match cui::xgm::parse_xgm(&input, &bytes, logger.clone()) {
+                    Ok(()) => process::exit(0),
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "xgm parse failed: {error:#}");
+                        process::exit(1);
+                    }
+                },
+                Err(error) => {
+                    soundlog_cli::log_error!(&*logger, "failed to read XGM file: {error:#}");
+                    process::exit(1);
+                }
+            },
+            XgmCommands::Test {
+                input,
+                track,
+                dry_run,
+                loop_count,
+                max_frames,
+                max_commands,
+            } => {
+                logger = Arc::new(Logger::new_stdout(dry_run));
+                match load_bytes_from_path(&input) {
+                    Ok(bytes) => match cui::xgm::test_xgm(
+                        &input,
+                        &bytes,
+                        logger.clone(),
+                        xgm_playback_options(track, loop_count, max_frames, max_commands),
+                    ) {
+                        Ok(()) => process::exit(0),
+                        Err(error) => {
+                            soundlog_cli::log_error!(&*logger, "xgm test failed: {error:#}");
+                            process::exit(1);
+                        }
+                    },
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "failed to read XGM file: {error:#}");
+                        process::exit(1);
+                    }
+                }
+            }
+            XgmCommands::Convert {
+                input,
+                output,
+                track,
+                loop_count,
+                max_frames,
+                max_commands,
+            } => match load_bytes_from_path(&input) {
+                Ok(bytes) => match cui::xgm::convert_xgm(
+                    &input,
+                    &output,
+                    &bytes,
+                    xgm_playback_options(track, loop_count, max_frames, max_commands),
+                ) {
+                    Ok(()) => process::exit(0),
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "xgm convert failed: {error:#}");
+                        process::exit(1);
+                    }
+                },
+                Err(error) => {
+                    soundlog_cli::log_error!(&*logger, "failed to read XGM file: {error:#}");
+                    process::exit(1);
+                }
+            },
+            XgmCommands::Stream {
+                input,
+                track,
+                dry_run,
+                loop_count,
+                max_frames,
+                max_commands,
+            } => {
+                logger = Arc::new(Logger::new_stdout(dry_run));
+                match load_bytes_from_path(&input) {
+                    Ok(bytes) => match cui::xgm::stream_xgm(
+                        &input,
+                        &bytes,
+                        logger.clone(),
+                        xgm_playback_options(track, loop_count, max_frames, max_commands),
+                    ) {
+                        Ok(()) => process::exit(0),
+                        Err(error) => {
+                            soundlog_cli::log_error!(&*logger, "xgm stream failed: {error:#}");
+                            process::exit(1);
+                        }
+                    },
+                    Err(error) => {
+                        soundlog_cli::log_error!(&*logger, "failed to read XGM file: {error:#}");
+                        process::exit(1);
+                    }
+                }
+            }
+        },
         Commands::S98 { command } => match command {
             S98Commands::Parse { input } => match load_s98_bytes(&input) {
                 Ok(bytes) => match cui::s98::parse_s98(&input, &bytes, logger.clone()) {
@@ -969,6 +1143,20 @@ fn s98_playback_options(
     }
 }
 
+fn xgm_playback_options(
+    track: usize,
+    loop_count: u32,
+    max_frames: u32,
+    max_commands: u32,
+) -> soundlog::xgm::XgmPlaybackOptions {
+    soundlog::xgm::XgmPlaybackOptions {
+        track,
+        loop_count: Some(loop_count),
+        max_frames: (max_frames != 0).then_some(max_frames),
+        max_commands_per_frame: (max_commands != 0).then_some(max_commands),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1059,7 +1247,8 @@ mod tests {
         for data in [&b""[..], &b"Vgm "[..]] {
             let compressed = gzip_input(data);
             for name in [
-                "song.vgz", "song.VGZ", "song.gz", "song.GZ", "song.vgm", "song",
+                "song.vgz", "song.VGZ", "song.xgz", "song.XGZ", "song.gz", "song.GZ", "song.vgm",
+                "song",
             ] {
                 let input = InputFile::new(name, &compressed);
                 assert_eq!(load_bytes_from_path(&input.0).unwrap(), data);
@@ -1229,6 +1418,46 @@ mod tests {
                 command: S98Commands::Convert {
                     loop_count: 3,
                     max_ticks: 5000,
+                    max_commands: 25,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn xgm_subcommands_parse_with_track_and_limits() {
+        for arguments in [
+            vec!["soundlog", "xgm", "parse", "song.xgm"],
+            vec!["soundlog", "xgm", "test", "song.xgz"],
+            vec!["soundlog", "xgm", "convert", "song.xgm", "song.vgm"],
+            vec!["soundlog", "xgm", "stream", "song.xgm"],
+        ] {
+            assert!(Args::try_parse_from(arguments).is_ok());
+        }
+        let args = Args::try_parse_from([
+            "soundlog",
+            "xgm",
+            "convert",
+            "song.xgm",
+            "song.vgm",
+            "--track",
+            "2",
+            "--loop-count",
+            "3",
+            "--max-frames",
+            "5000",
+            "--max-commands",
+            "25",
+        ])
+        .unwrap();
+        assert!(matches!(
+            args.command,
+            Commands::Xgm {
+                command: XgmCommands::Convert {
+                    track: 2,
+                    loop_count: 3,
+                    max_frames: 5000,
                     max_commands: 25,
                     ..
                 }

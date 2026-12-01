@@ -41,6 +41,7 @@ Commands:
   completions  Generate shell completion scripts
   stream       Stream a VGM or VGZ file and display its register writes and detected events
   mdx          MDX file operations
+  xgm          XGM v1 file operations
   s98          S98 file operations
   pdx          PDX file operations
   help         Print this message or the help of the given subcommand(s)

@@ -1,6 +1,6 @@
 # soundlog-cli
 
-`soundlog` is a command-line tool for inspecting and validating VGM, S98, MDX, and PDX files, compiling MML, and converting S98 or MDX to VGM. For a graphical interface, use `soundlog-gui`.
+`soundlog` is a command-line tool for inspecting and validating VGM, XGM, S98, MDX, and PDX files, compiling MML, and converting XGM, S98, or MDX to VGM. For a graphical interface, use `soundlog-gui`.
 
 > [!IMPORTANT]
 > This CLI is intended for debugging and validation. Commands, options, and output formats may change between releases; check compatibility when upgrading scripts or CI. Memory usage may be higher than necessary.
@@ -16,6 +16,7 @@ Contents:
   - `parse`
   - `stream`
   - `mdx`
+  - `xgm`
   - `s98`
   - `pdx`
 - Diagnostic flags and piping
@@ -47,6 +48,7 @@ Commands:
   completions  Generate shell completion scripts
   stream  Stream a VGM or VGZ file and display its register writes and detected events
   mdx     MDX file operations
+  xgm     XGM v1 file operations
   s98     S98 file operations
   pdx     PDX file operations
   help    Print this message or the help of the given subcommand(s)
@@ -60,6 +62,9 @@ Options:
 
 VGM/VGZ input files and gzip output are each limited to 64 MiB for `test`,
 `redump`, `parse`, and `stream`.
+
+XGM/XGZ input files and decompressed XGZ data are each limited to 64 MiB for
+`xgm` operations.
 
 S98 input is uncompressed and limited to 64 MiB. S98-to-VGM playback rejects
 device configurations that cannot be represented faithfully in VGM.
@@ -667,6 +672,34 @@ soundlog mdx stream samples/example.mdx
 soundlog mdx stream samples/example.mdx --pdx samples/example.pdx --dry-run
 soundlog mdx stream samples/example.mml
 ```
+
+### `xgm`: Inspect, validate, convert, and stream XGM v1
+
+```text
+XGM v1 file operations
+
+Usage: soundlog xgm <COMMAND>
+
+Commands:
+  parse    Parse an XGM v1 file and display its tracks and commands
+  test     Test XGM parse/build round-trip and verify generated VGM
+  convert  Convert an XGM track to VGM
+  stream   Stream an XGM track and display its register writes and detected events
+```
+
+```bash
+soundlog xgm parse samples/example.xgm
+soundlog xgm test samples/example.xgz
+soundlog xgm convert samples/example.xgm samples/example.vgm --track 0
+soundlog xgm stream samples/example.xgm --track 0
+```
+
+`test`, `convert`, and `stream` accept `--track`, `--loop-count`,
+`--max-frames`, and `--max-commands`. Track indices are zero-based; track 0 is
+the default. The other defaults are one playthrough, 100,000 frames, and
+100,000 commands between frame waits. Passing zero for either limit disables
+that limit; a loop count of zero means one playthrough. `test` and `stream` also
+accept `--dry-run`. XGM2 is not supported.
 
 ### `s98`: Inspect, validate, convert, and stream S98
 
