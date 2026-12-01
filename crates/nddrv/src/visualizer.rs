@@ -749,8 +749,8 @@ pub struct ViewPlayback {
 
 fn spectrum_panel(bins: &[f32]) -> Div {
     div()
-        .w(px(432.))
-        .h(px(108.))
+        .w(px(576.))
+        .h(px(144.))
         .px_2()
         .py_1()
         .rounded_md()
@@ -761,14 +761,14 @@ fn spectrum_panel(bins: &[f32]) -> Div {
             div()
                 .text_xs()
                 .text_color(rgb(0x64eadc))
-                .child("PCM SPECTRUM"),
+                .child("PCM CHIP SPECTRUM ANALYZER"),
         )
         .child(
             div()
                 .flex()
                 .items_end()
                 .gap(px(1.))
-                .h(px(72.))
+                .h(px(96.))
                 .children(bins.iter().map(|level| {
                     div()
                         .flex_1()
