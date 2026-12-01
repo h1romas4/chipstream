@@ -7426,6 +7426,14 @@ impl Render for AppView {
                                 } else {
                                     snapshot
                                 };
+                                if self.playing.is_some()
+                                    && !self.paused
+                                    && snapshot
+                                        .as_ref()
+                                        .is_ok_and(|snapshot| snapshot.spectrum.is_some())
+                                {
+                                    window.request_animation_frame();
+                                }
                                 if (self.paused || self.playing.is_none())
                                     && snapshot.as_ref().is_ok_and(|snapshot| snapshot.scanning)
                                 {

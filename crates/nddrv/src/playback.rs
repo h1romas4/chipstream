@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use chipstream::audio::StereoBlock;
+use chipstream::audio::{NativeEffect, StereoBlock};
 use chipstream::sequencer::{
     Chip, ChipFactoryRegistry, MdxSequencer, MdxSequencerOptions, NativeOutput, PlaybackDuration,
     PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerOptions,
@@ -35,7 +35,9 @@ use crate::library::{
     track_format,
 };
 use crate::routing::{PlaybackPlan, RoutingPlan};
-use crate::visualizer::{PianoRoll, RollMode, Snapshot, WINDOW_SECONDS};
+use crate::visualizer::{
+    PianoRoll, RollMode, Snapshot, SpectrumMonitor, WINDOW_SECONDS, is_pcm_spectrum_output,
+};
 
 const CHUNK_FRAMES: usize = 1024;
 const QUEUE_BLOCKS: usize = 16;
@@ -208,6 +210,7 @@ struct PlaybackControl {
     visual_clock: PresentationClock,
     silence_clock: PresentationClock,
     visualizer: Mutex<PianoRoll>,
+    spectrum: SpectrumMonitor,
     preview: Mutex<PreviewState>,
     volume: Arc<NdsifOutputGain>,
     gains: Arc<GainState>,
@@ -239,6 +242,7 @@ impl PlaybackControl {
             visual_clock: PresentationClock::new(),
             silence_clock: PresentationClock::new(),
             visualizer: Mutex::new(PianoRoll::default()),
+            spectrum: SpectrumMonitor::default(),
             preview: Mutex::new(PreviewState::default()),
             volume,
             gains,
@@ -643,6 +647,7 @@ impl Playback {
             position,
             rate,
             notes,
+            spectrum: self.control.spectrum.spectrum()?,
             scanned,
             incomplete,
             started,
@@ -1584,6 +1589,59 @@ impl Sequencer {
         })
     }
 
+    fn add_output_effect<T: NativeEffect + Clone + 'static>(
+        &mut self,
+        chip: Chip,
+        instance: Instance,
+        output: usize,
+        effect: T,
+    ) -> Result<()> {
+        match self {
+            Self::Vgm(player) => {
+                player.add_output_effect(chip, instance, output, effect)?;
+            }
+            Self::Mdx(player) => {
+                player.add_output_effect(chip, instance, output, effect)?;
+            }
+            Self::S98(player) => {
+                player.add_output_effect(chip, instance, output, effect)?;
+            }
+            Self::Xgm(player) => {
+                player.add_output_effect(chip, instance, output, effect)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_spectrum_taps(
+        &mut self,
+        sources: &[GainSource],
+        monitor: &SpectrumMonitor,
+    ) -> Result<()> {
+        for source in sources
+            .iter()
+            .filter(|source| !source.hardware && !source.visual_only)
+        {
+            let outputs = self.output_layout(source.chip.clone(), source.instance)?;
+            let taps: Vec<_> = outputs
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, output)| is_pcm_spectrum_output(&source.chip, *output))
+                .map(|(index, _)| index)
+                .collect();
+            for output in taps {
+                self.add_output_effect(
+                    source.chip.clone(),
+                    source.instance,
+                    output,
+                    monitor.tap(source.chip.clone(), source.instance, output),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn set_output_gains(&mut self, chip: Chip, instance: Instance, gains: &[f32]) -> Result<()> {
         match self {
             Self::Vgm(player) => player.set_output_gains(chip, instance, gains)?,
@@ -2508,6 +2566,7 @@ fn run_inner(
         )
     };
     let mut sources = Sequencer::gain_sources(&sequencer, routes);
+    sequencer.add_spectrum_taps(&sources, &control.spectrum)?;
     add_visual_ay_sources(path, routes, &mut sources)?;
     set_source_targets(&mut sources, &routing, playback_plan);
     sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));

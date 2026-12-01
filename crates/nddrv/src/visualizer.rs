@@ -1,11 +1,23 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::f32::consts::TAU;
+use std::sync::{Arc, Mutex};
 
+use anyhow::{Result, anyhow};
+use chipstream::audio::NativeEffect;
+use chipstream::chip::SampleRate;
+use chipstream::sequencer::{Chip, NativeOutput};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use rustfft::{Fft, FftPlanner, num_complex::Complex};
 use soundlog::chip::event::StateEvent;
 use soundlog::vgm::command::Instance;
 
 const MAX_NOTES: usize = 8192;
+const SPECTRUM_FFT_SIZE: usize = 2048;
+const SPECTRUM_CAPACITY: usize = SPECTRUM_FFT_SIZE * 2;
+const SPECTRUM_BINS: usize = 56;
+const SPECTRUM_MIN_HZ: f32 = 40.0;
+const SPECTRUM_MAX_HZ: f32 = 16_000.0;
 pub const WINDOW_SECONDS: u64 = 6;
 pub const SN76489_INDEX: u8 = crate::channel_mute::CHIP_COUNT as u8;
 pub const AY8910_INDEX: u8 = SN76489_INDEX + 1;
@@ -28,6 +40,191 @@ const NOTE_COLORS: [(u32, &str); 8] = [
     (0xb2bb68ff, "Lime"),
     (0xc97a6cff, "Coral"),
 ];
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct SpectrumSource {
+    chip: Chip,
+    instance: u8,
+    output: usize,
+}
+
+#[derive(Default)]
+struct CapturedOutput {
+    samples: VecDeque<f32>,
+    sample_rate: f32,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SpectrumMonitor {
+    outputs: Arc<Mutex<HashMap<SpectrumSource, CapturedOutput>>>,
+}
+
+impl SpectrumMonitor {
+    pub(crate) fn tap(&self, chip: Chip, instance: Instance, output: usize) -> SpectrumTap {
+        let source = SpectrumSource {
+            chip,
+            instance: instance as u8,
+            output,
+        };
+        self.outputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(source.clone())
+            .or_default();
+        SpectrumTap {
+            source,
+            outputs: Arc::clone(&self.outputs),
+        }
+    }
+
+    pub(crate) fn spectrum(&self) -> Result<Option<Vec<f32>>> {
+        let captured = {
+            let outputs = self
+                .outputs
+                .lock()
+                .map_err(|_| anyhow!("PCM spectrum capture is unavailable"))?;
+            if outputs.is_empty() {
+                return Ok(None);
+            }
+            outputs
+                .values()
+                .filter(|output| output.samples.len() >= SPECTRUM_FFT_SIZE)
+                .map(|output| {
+                    (
+                        output.sample_rate,
+                        output
+                            .samples
+                            .iter()
+                            .rev()
+                            .take(SPECTRUM_FFT_SIZE)
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut spectrum = vec![0.0_f32; SPECTRUM_BINS];
+        if captured.is_empty() {
+            return Ok(Some(spectrum));
+        }
+        let fft = spectrum_fft();
+        for (sample_rate, samples) in captured {
+            if sample_rate <= 0.0 {
+                continue;
+            }
+            let mut input = vec![Complex::default(); SPECTRUM_FFT_SIZE];
+            for (index, sample) in samples.iter().enumerate() {
+                let window =
+                    0.5 - 0.5 * (TAU * index as f32 / (SPECTRUM_FFT_SIZE - 1) as f32).cos();
+                input[index].re = sample * window;
+            }
+            fft.process(&mut input);
+            let mut magnitudes = vec![0.0_f32; SPECTRUM_BINS];
+            let mut peak = 0.0_f32;
+            for (index, value) in input.iter().enumerate().take(SPECTRUM_FFT_SIZE / 2).skip(1) {
+                let frequency = index as f32 * sample_rate / SPECTRUM_FFT_SIZE as f32;
+                let bin = spectrum_bin(frequency);
+                if let Some(bin) = bin {
+                    let magnitude = value.norm();
+                    magnitudes[bin] = magnitudes[bin].max(magnitude);
+                    peak = peak.max(magnitude);
+                }
+            }
+            if peak <= f32::EPSILON {
+                continue;
+            }
+            for (target, magnitude) in spectrum.iter_mut().zip(magnitudes) {
+                let relative = magnitude / peak;
+                *target = (*target)
+                    .max(((20.0 * relative.max(0.001).log10() + 60.0) / 60.0).clamp(0.0, 1.0));
+            }
+        }
+        Ok(Some(spectrum))
+    }
+}
+
+pub(crate) struct SpectrumTap {
+    source: SpectrumSource,
+    outputs: Arc<Mutex<HashMap<SpectrumSource, CapturedOutput>>>,
+}
+
+impl Clone for SpectrumTap {
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            outputs: Arc::clone(&self.outputs),
+        }
+    }
+}
+
+impl NativeEffect for SpectrumTap {
+    fn process_native(
+        &mut self,
+        samples: &mut [f32],
+        rate: SampleRate,
+    ) -> Result<(), chipstream::audio::AudioError> {
+        let mut outputs = self
+            .outputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let output = outputs.entry(self.source.clone()).or_default();
+        let sample_rate = rate.numerator() as f32 / rate.denominator().get() as f32;
+        if output.sample_rate != sample_rate {
+            output.samples.clear();
+            output.sample_rate = sample_rate;
+        }
+        output.samples.extend(samples.iter().copied());
+        while output.samples.len() > SPECTRUM_CAPACITY {
+            output.samples.pop_front();
+        }
+        Ok(())
+    }
+}
+
+fn spectrum_fft() -> Arc<dyn Fft<f32>> {
+    static FFT: std::sync::OnceLock<Arc<dyn Fft<f32>>> = std::sync::OnceLock::new();
+    Arc::clone(FFT.get_or_init(|| FftPlanner::new().plan_fft_forward(SPECTRUM_FFT_SIZE)))
+}
+
+fn spectrum_bin(frequency: f32) -> Option<usize> {
+    if !(SPECTRUM_MIN_HZ..SPECTRUM_MAX_HZ).contains(&frequency) {
+        return None;
+    }
+    let scale = (frequency / SPECTRUM_MIN_HZ).ln() / (SPECTRUM_MAX_HZ / SPECTRUM_MIN_HZ).ln();
+    Some(((scale * SPECTRUM_BINS as f32) as usize).min(SPECTRUM_BINS - 1))
+}
+
+pub(crate) fn is_pcm_spectrum_output(chip: &Chip, output: NativeOutput) -> bool {
+    if *chip == Chip::Ymf278b {
+        return matches!(output, NativeOutput::Unmixed(0..=3));
+    }
+    matches!(
+        chip,
+        Chip::SegaPcm
+            | Chip::Rf5c68
+            | Chip::Rf5c164
+            | Chip::Ymz280b
+            | Chip::Pwm
+            | Chip::MultiPcm
+            | Chip::Upd7759
+            | Chip::Okim6258
+            | Chip::Okim6295
+            | Chip::K054539
+            | Chip::C140
+            | Chip::K053260
+            | Chip::Qsound
+            | Chip::Es5503
+            | Chip::Es5505
+            | Chip::Es5506U8
+            | Chip::Es5506U16
+            | Chip::X1010
+            | Chip::C352
+            | Chip::Ga20
+    )
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RollMode {
@@ -58,6 +255,7 @@ pub struct Snapshot {
     pub position: u64,
     pub rate: u32,
     pub notes: Vec<Note>,
+    pub spectrum: Option<Vec<f32>>,
     pub scanned: u64,
     pub incomplete: bool,
     pub started: bool,
@@ -549,6 +747,40 @@ pub struct ViewPlayback {
     pub progress: Option<f32>,
 }
 
+fn spectrum_panel(bins: &[f32]) -> Div {
+    div()
+        .w(px(288.))
+        .h(px(72.))
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(rgb(0x101d2a))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(0x64eadc))
+                .child("PCM SPECTRUM"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(1.))
+                .h(px(48.))
+                .children(bins.iter().map(|level| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(1.))
+                        .h(relative(level.max(0.025)))
+                        .rounded_t_sm()
+                        .bg(rgb(0x52cdbf))
+                })),
+        )
+}
+
 pub fn view(
     title: String,
     artist: Option<String>,
@@ -573,6 +805,7 @@ pub fn view(
         position,
         rate,
         notes,
+        spectrum,
         scanned,
         incomplete,
         started,
@@ -684,6 +917,9 @@ pub fn view(
                         )
                         .child(div().child(time.1)),
                 )
+                .when_some(spectrum, |view, spectrum| {
+                    view.child(spectrum_panel(&spectrum).mt_1())
+                })
                 .when_some(error, |view, error| {
                     view.child(
                         div()
@@ -723,9 +959,13 @@ pub fn view(
 mod tests {
     use super::{
         AY8910_INDEX, MAX_NOTES, Note, PianoRoll, RollMode, RollProjection, SN76489_INDEX,
-        WONDERSWAN_INDEX, active_key_colors, channel_color, frequency_to_pitch, key_position,
-        note_color, note_depths, ordered_notes, source_color_index, tracked_chip,
+        SpectrumMonitor, WONDERSWAN_INDEX, active_key_colors, channel_color, frequency_to_pitch,
+        is_pcm_spectrum_output, key_position, note_color, note_depths, ordered_notes,
+        source_color_index, tracked_chip,
     };
+    use chipstream::audio::NativeEffect;
+    use chipstream::chip::SampleRate;
+    use chipstream::sequencer::{Chip, NativeOutput};
     use soundlog::chip::event::StateEvent;
     use soundlog::chip::event::ToneInfo;
     use soundlog::vgm::command::Instance;
@@ -733,6 +973,36 @@ mod tests {
 
     fn tone(frequency: f32) -> ToneInfo {
         ToneInfo::new(0, 0, Some(frequency))
+    }
+
+    #[test]
+    fn spectrum_tap_preserves_samples_and_analyzes_native_pcm() {
+        let monitor = SpectrumMonitor::default();
+        let mut tap = monitor.tap(Chip::SegaPcm, Instance::Primary, 0);
+        let original: Vec<_> = (0..4096)
+            .map(|index| (std::f32::consts::TAU * 512.0 * index as f32 / 8192.0).sin())
+            .collect();
+        let mut samples = original.clone();
+        tap.process_native(&mut samples, SampleRate::from_hz(8192))
+            .unwrap();
+        assert_eq!(samples, original);
+        let spectrum = monitor.spectrum().unwrap().unwrap();
+        assert_eq!(spectrum.len(), 56);
+        assert!(spectrum.iter().any(|bin| *bin > 0.9));
+    }
+
+    #[test]
+    fn pcm_spectrum_taps_skip_combined_outputs() {
+        assert!(is_pcm_spectrum_output(&Chip::SegaPcm, NativeOutput::Left));
+        assert!(is_pcm_spectrum_output(
+            &Chip::Ymf278b,
+            NativeOutput::Unmixed(3)
+        ));
+        assert!(!is_pcm_spectrum_output(&Chip::Ymf278b, NativeOutput::Left));
+        assert!(!is_pcm_spectrum_output(
+            &Chip::Ym2608,
+            NativeOutput::FmAdpcmLeft
+        ));
     }
 
     #[test]
