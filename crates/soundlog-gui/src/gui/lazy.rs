@@ -9,6 +9,7 @@ pub struct LazyLoadState {
 pub(crate) struct ResolvedLazyRequest {
     pub absolute_start: usize,
     pub mdx_track: Option<usize>,
+    pub s98_commands: bool,
 }
 
 impl LazyLoadState {
@@ -88,6 +89,7 @@ pub(crate) fn resolve_request(
 ) -> ResolvedLazyRequest {
     let mut base_start = 0usize;
     let mut mdx_track = None;
+    let mut s98_commands = false;
     let mut nodes = roots;
     for index in path {
         let Some(node) = nodes.get(*index) else {
@@ -99,11 +101,13 @@ pub(crate) fn resolve_request(
         if let Some(track) = node.lazy_track {
             mdx_track = Some(track);
         }
+        s98_commands |= node.lazy_s98_commands;
         nodes = &node.children;
     }
     ResolvedLazyRequest {
         absolute_start: base_start.saturating_add(start),
         mdx_track,
+        s98_commands,
     }
 }
 

@@ -1,17 +1,17 @@
 # soundlog-gui
 
-`soundlog-gui` provides a graphical inspector for VGM and MDX data processed
+`soundlog-gui` provides a graphical inspector for VGM, MDX, and S98 data processed
 by the `soundlog` library. It contains the AST view, byte viewer, and format
 source mapping used by the native GUI.
 
-Inspect parsed VGM and MDX structure, browse the raw bytes, and navigate between
-the displayed data and its source locations.
+Inspect parsed VGM, MDX, and S98 structure, browse the raw bytes, and navigate
+between the displayed data and its source locations.
 
 ## Executables
 
 ### `soundlog-inspector`
 
-Open an empty document, or pass a VGM or MDX file to inspect:
+Open an empty document, or pass a VGM, MDX, or S98 file to inspect:
 
 ```bash
 soundlog-inspector [FILE]

@@ -2,6 +2,7 @@ mod mdx;
 mod model;
 mod pdx;
 mod raw;
+mod s98;
 mod vgm;
 
 use anyhow::Result;
@@ -10,6 +11,7 @@ pub use mdx::MdxAdapter;
 pub use model::{ByteCoordinateSpace, ByteRange, MappedRange, NodeId, SourceNode};
 pub use pdx::PdxAdapter;
 pub use raw::RawBinaryAdapter;
+pub use s98::S98Adapter;
 pub use vgm::VgmAdapter;
 
 /// Common parse/serialization contract shared by structured source adapters.

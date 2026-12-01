@@ -1,4 +1,4 @@
-//! GUI frontend for inspecting soundlog-supported VGM and MDX documents.
+//! GUI frontend for inspecting soundlog-supported VGM, MDX, and S98 documents.
 
 pub mod gui;
 pub mod sourcemap;

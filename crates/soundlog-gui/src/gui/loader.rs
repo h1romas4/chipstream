@@ -1,6 +1,6 @@
 use super::ast::{build_raw_binary_nodes, source_node_to_ast};
 use super::{AstBuildMessage, AstNode};
-use crate::sourcemap::{MdxAdapter, PdxAdapter, SourceAdapter, VgmAdapter};
+use crate::sourcemap::{MdxAdapter, PdxAdapter, S98Adapter, SourceAdapter, VgmAdapter};
 use std::cmp;
 use std::path::Path;
 use std::sync::mpsc;
@@ -10,6 +10,31 @@ use std::thread;
 pub(crate) enum InputFormat {
     Auto,
     Pdx,
+    S98,
+}
+
+fn s98_root_nodes(data: &[u8], document: &soundlog::s98::S98Document) -> Vec<AstNode> {
+    let mut nodes = vec![source_node_to_ast(S98Adapter::header_node(document, data))];
+    let total_commands = document.commands.len();
+    let bucket_size = 1000usize;
+    let mut buckets = Vec::new();
+    let mut start = 0usize;
+    while start < total_commands {
+        let end = start.saturating_add(bucket_size).min(total_commands);
+        buckets.push(
+            AstNode::new(
+                format!("[{start}..{end}]"),
+                format!("{} commands", end - start),
+            )
+            .with_lazy_range(start, end - start)
+            .with_lazy_s98_commands(),
+        );
+        start = end;
+    }
+    nodes.push(
+        AstNode::new("Commands", format!("{total_commands} commands")).with_children(buckets),
+    );
+    nodes
 }
 
 impl InputFormat {
@@ -24,6 +49,12 @@ impl InputFormat {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("pdx"))
         {
             Self::Pdx
+        } else if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("s98"))
+        {
+            Self::S98
         } else {
             Self::Auto
         }
@@ -41,6 +72,14 @@ pub(crate) fn spawn_initial_parse(
             let nodes = match PdxAdapter::parse(&data) {
                 Ok(document) => vec![source_node_to_ast(PdxAdapter::root_node(&document))],
                 Err(error) => build_raw_binary_nodes(&data, &format!("PDX: {error}")),
+            };
+            let _ = tx.send(AstBuildMessage::Full { generation, nodes });
+            return;
+        }
+        if input_format == InputFormat::S98 {
+            let nodes = match S98Adapter::parse(&data) {
+                Ok(document) => s98_root_nodes(&data, &document),
+                Err(error) => build_raw_binary_nodes(&data, &format!("S98: {error}")),
             };
             let _ = tx.send(AstBuildMessage::Full { generation, nodes });
             return;
@@ -115,13 +154,20 @@ pub(crate) fn spawn_initial_parse(
                     );
                     let _ = tx.send(AstBuildMessage::Full { generation, nodes });
                 }
-                Err(mdx_error) => {
-                    let parse_error = format!("VGM: {vgm_error:?}; MDX: {mdx_error:?}");
-                    let _ = tx.send(AstBuildMessage::Full {
-                        generation,
-                        nodes: build_raw_binary_nodes(&data, &parse_error),
-                    });
-                }
+                Err(mdx_error) => match S98Adapter::parse(&data) {
+                    Ok(document) => {
+                        let nodes = s98_root_nodes(&data, &document);
+                        let _ = tx.send(AstBuildMessage::Full { generation, nodes });
+                    }
+                    Err(s98_error) => {
+                        let parse_error =
+                            format!("VGM: {vgm_error:?}; MDX: {mdx_error:?}; S98: {s98_error}");
+                        let _ = tx.send(AstBuildMessage::Full {
+                            generation,
+                            nodes: build_raw_binary_nodes(&data, &parse_error),
+                        });
+                    }
+                },
             },
         }
     });
@@ -157,6 +203,7 @@ pub(crate) struct ChildParseRequest {
     pub(crate) absolute_start: usize,
     pub(crate) count: usize,
     pub(crate) mdx_track: Option<usize>,
+    pub(crate) s98_commands: bool,
 }
 
 pub(crate) fn spawn_children_parse(request: ChildParseRequest) {
@@ -169,8 +216,49 @@ pub(crate) fn spawn_children_parse(request: ChildParseRequest) {
         absolute_start,
         count,
         mdx_track,
+        s98_commands,
     } = request;
     thread::spawn(move || {
+        if s98_commands {
+            match S98Adapter::parse(&data) {
+                Ok(document) => {
+                    let total = document.commands.len();
+                    let nodes = if absolute_start >= total {
+                        Vec::new()
+                    } else {
+                        let end = cmp::min(absolute_start.saturating_add(count), total);
+                        match S98Adapter::command_nodes(
+                            &document,
+                            &data,
+                            absolute_start,
+                            end - absolute_start,
+                        ) {
+                            Ok(nodes) => nodes.into_iter().map(source_node_to_ast).collect(),
+                            Err(error) => {
+                                let _ = tx.send(AstBuildMessage::Error {
+                                    generation,
+                                    message: format!("{error:?}"),
+                                });
+                                return;
+                            }
+                        }
+                    };
+                    let _ = tx.send(AstBuildMessage::Partial {
+                        generation,
+                        path,
+                        start: relative_start,
+                        nodes,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(AstBuildMessage::Error {
+                        generation,
+                        message: format!("{error:?}"),
+                    });
+                }
+            }
+            return;
+        }
         if let Some(track) = mdx_track {
             match parse_with_adapter::<MdxAdapter>(&data) {
                 Ok(document) => {
@@ -269,6 +357,9 @@ mod tests {
     use soundlog::mdx::command::MdxRest;
     use soundlog::mdx::document::MdxBuilder;
     use soundlog::mdx::pdx::PdxBuilder;
+    use soundlog::s98::{
+        S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98Port, S98Version,
+    };
     use soundlog::vgm::command::WaitSamples;
     use std::path::Path;
     use std::sync::mpsc;
@@ -293,6 +384,23 @@ mod tests {
         builder.finalize().to_bytes()
     }
 
+    fn sample_s98_bytes() -> Vec<u8> {
+        let mut header = S98Header::new(S98Version::V3);
+        header
+            .devices
+            .push(S98Device::new(S98DeviceType::Ym2151, 4_000_000));
+        let mut builder = S98Builder::new(header);
+        builder
+            .push(S98Command::Write {
+                device: 0,
+                port: S98Port::Normal,
+                register: 0x08,
+                value: 0x78,
+            })
+            .push(S98Command::Wait(1));
+        builder.finalize().unwrap().to_bytes().unwrap()
+    }
+
     fn receive_message(receiver: mpsc::Receiver<AstBuildMessage>) -> AstBuildMessage {
         receiver
             .recv_timeout(Duration::from_secs(1))
@@ -313,6 +421,10 @@ mod tests {
             InputFormat::from_file_name(Some("sample.pdx")),
             InputFormat::Pdx
         );
+        assert_eq!(
+            InputFormat::from_file_name(Some("sample.S98")),
+            InputFormat::S98
+        );
         assert_eq!(InputFormat::from_file_name(None), InputFormat::Auto);
     }
 
@@ -331,6 +443,43 @@ mod tests {
             }
             AstBuildMessage::Error { message, .. } => panic!("unexpected worker error: {message}"),
             _ => panic!("expected a Full message"),
+        }
+    }
+
+    #[test]
+    fn s98_worker_emits_lazy_command_tree_and_source_ranges() {
+        let bytes = sample_s98_bytes();
+        let (tx, rx) = mpsc::channel();
+        spawn_initial_parse(bytes.clone(), 17, tx, InputFormat::S98);
+        let nodes = match receive_message(rx) {
+            AstBuildMessage::Full { nodes, .. } => nodes,
+            AstBuildMessage::Error { message, .. } => panic!("unexpected worker error: {message}"),
+            _ => panic!("expected a Full message"),
+        };
+        assert_eq!(nodes[0].title, "S98 Header");
+        assert_eq!(nodes[1].title, "Commands");
+        assert_eq!(nodes[1].children[0].lazy_s98_commands, true);
+
+        let (tx, rx) = mpsc::channel();
+        spawn_children_parse(ChildParseRequest {
+            data: bytes,
+            generation: 18,
+            tx,
+            path: vec![1, 0],
+            relative_start: 0,
+            absolute_start: 0,
+            count: 2,
+            mdx_track: None,
+            s98_commands: true,
+        });
+        match receive_message(rx) {
+            AstBuildMessage::Partial { nodes, .. } => {
+                assert_eq!(nodes.len(), 2);
+                assert!(nodes[0].title.contains("Write"));
+                assert!(nodes[0].byte_range.is_some());
+            }
+            AstBuildMessage::Error { message, .. } => panic!("unexpected worker error: {message}"),
+            _ => panic!("expected a Partial message"),
         }
     }
 
@@ -370,6 +519,7 @@ mod tests {
             absolute_start: 0,
             count: 1,
             mdx_track: None,
+            s98_commands: false,
         });
 
         match receive_message(rx) {
@@ -403,6 +553,7 @@ mod tests {
             absolute_start: 0,
             count: 1,
             mdx_track: Some(0),
+            s98_commands: false,
         });
 
         match receive_message(rx) {
@@ -435,6 +586,7 @@ mod tests {
             absolute_start: usize::MAX,
             count: 4,
             mdx_track: None,
+            s98_commands: false,
         });
 
         match receive_message(rx) {
@@ -465,6 +617,7 @@ mod tests {
             absolute_start: 0,
             count: 1,
             mdx_track: None,
+            s98_commands: false,
         });
 
         match receive_message(rx) {
