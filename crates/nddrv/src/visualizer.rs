@@ -749,8 +749,8 @@ pub struct ViewPlayback {
 
 fn spectrum_panel(bins: &[f32]) -> Div {
     div()
-        .w(px(288.))
-        .h(px(72.))
+        .w(px(432.))
+        .h(px(108.))
         .px_2()
         .py_1()
         .rounded_md()
@@ -768,7 +768,7 @@ fn spectrum_panel(bins: &[f32]) -> Div {
                 .flex()
                 .items_end()
                 .gap(px(1.))
-                .h(px(48.))
+                .h(px(72.))
                 .children(bins.iter().map(|level| {
                     div()
                         .flex_1()
