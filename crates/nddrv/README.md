@@ -107,6 +107,8 @@ while disconnected and matches no tracks until a NanoDrive is connected.
 | Music context menu | Right-click a row to add selected tracks or copy its path. |
 | Playlist context menu | Right-click selected rows to remove them or clear the playlist. |
 
+Album rows animate when expanded or collapsed, unless reduced motion is enabled.
+
 Track Info shows available metadata and loads artwork from the track's folder.
 
 For multi-track XGM files, NDDRV currently lists and plays the first track.

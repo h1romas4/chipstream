@@ -247,6 +247,22 @@ enum MusicListRow {
     },
 }
 
+const ALBUM_ANIMATION_DURATION: Duration = Duration::from_millis(180);
+
+struct AlbumAnimation {
+    directory: PathBuf,
+    started: Instant,
+    from: f32,
+    to: f32,
+}
+
+impl AlbumAnimation {
+    fn progress(&self, elapsed: Duration) -> f32 {
+        let t = (elapsed.as_secs_f32() / ALBUM_ANIMATION_DURATION.as_secs_f32()).clamp(0., 1.);
+        self.from + (self.to - self.from) * t
+    }
+}
+
 fn build_music_list_rows<'a>(
     track_paths: impl IntoIterator<Item = &'a Path>,
     filtered_tracks: &[usize],
@@ -781,6 +797,7 @@ struct AppView {
     filtered_tracks: Vec<usize>,
     music_rows: Vec<MusicListRow>,
     collapsed_albums: HashSet<PathBuf>,
+    album_animation: Option<AlbumAnimation>,
     selected_tracks: HashSet<PathBuf>,
     selected_queue: HashSet<usize>,
     track_anchor: Option<PathBuf>,
@@ -1767,6 +1784,7 @@ impl AppView {
             filtered_tracks: Vec::new(),
             music_rows: Vec::new(),
             collapsed_albums: HashSet::new(),
+            album_animation: None,
             selected_tracks: HashSet::new(),
             selected_queue: HashSet::new(),
             track_anchor: None,
@@ -1907,6 +1925,7 @@ impl AppView {
     }
 
     fn update_filter(&mut self, cx: &mut Context<Self>) {
+        self.album_animation = None;
         let input = self.query.read(cx);
         let (query, chips) = search_terms(&input.value(), input.tokens());
         self.filtered_tracks = library::filter_indices_for_music(
@@ -1940,21 +1959,41 @@ impl AppView {
     }
 
     fn rebuild_music_rows(&mut self) {
+        let mut collapsed = self.collapsed_albums.clone();
+        if let Some(animation) = &self.album_animation {
+            collapsed.remove(&animation.directory);
+        }
         self.music_rows = build_music_list_rows(
             self.tracks.iter().map(|track| track.path.as_path()),
             &self.filtered_tracks,
-            &self.collapsed_albums,
+            &collapsed,
         );
         self.library_scroll
             .reset_with_uniform_height(self.music_rows.len(), px(68.));
     }
 
-    fn toggle_album_collapsed(&mut self, directory: PathBuf) {
+    fn toggle_album_collapsed(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
         self.pending_music_all_albums_collapsed = None;
         let scroll_position = self.library_scroll.logical_scroll_top();
+        let previous = self
+            .album_animation
+            .as_ref()
+            .filter(|animation| animation.directory == directory)
+            .map(|animation| animation.progress(animation.started.elapsed()));
         if !self.collapsed_albums.remove(&directory) {
             self.collapsed_albums.insert(directory.clone());
         }
+        let collapsed = self.collapsed_albums.contains(&directory);
+        self.album_animation = if cx.reduce_motion() {
+            None
+        } else {
+            Some(AlbumAnimation {
+                directory,
+                started: Instant::now(),
+                from: previous.unwrap_or(if collapsed { 1. } else { 0. }),
+                to: if collapsed { 0. } else { 1. },
+            })
+        };
         self.config.music_all_albums_collapsed = self.all_albums_collapsed();
         self.save();
         self.rebuild_music_rows();
@@ -1962,6 +2001,7 @@ impl AppView {
     }
 
     fn set_all_albums_collapsed(&mut self, collapsed: bool) {
+        self.album_animation = None;
         self.pending_music_all_albums_collapsed = None;
         self.collapsed_albums.clear();
         if collapsed {
@@ -5683,7 +5723,24 @@ impl AppView {
                 cx,
             ),
             MusicListRow::Track { filtered_index } => {
-                self.library_track_row(filtered_index, window, cx)
+                let progress = self.album_animation.as_ref().and_then(|animation| {
+                    let track = &self.tracks[self.filtered_tracks[filtered_index]];
+                    (track.path.parent() == Some(animation.directory.as_path()))
+                        .then(|| animation.progress(animation.started.elapsed()))
+                });
+                let row = self.library_track_row(filtered_index, window, cx);
+                if let Some(progress) = progress {
+                    div()
+                        .w_full()
+                        .h(px(68. * progress.max(0.04)))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(div().h(px(68.)).flex_shrink_0().child(row))
+                        .into_any_element()
+                } else {
+                    row
+                }
             }
         }
     }
@@ -5738,7 +5795,7 @@ impl AppView {
             .px_2()
             .bg(rgb(0x111820))
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.toggle_album_collapsed(row_directory.clone());
+                view.toggle_album_collapsed(row_directory.clone(), cx);
                 cx.notify();
             }))
             .child(
@@ -5841,7 +5898,7 @@ impl AppView {
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
-                        view.toggle_album_collapsed(toggle_directory.clone());
+                        view.toggle_album_collapsed(toggle_directory.clone(), cx);
                         cx.notify();
                     })),
             )
@@ -6040,7 +6097,7 @@ impl AppView {
     }
 
     fn select_all_tracks(&mut self) {
-        let visible = visible_music_track_indices(&self.music_rows);
+        let visible = self.visible_music_track_indices();
         select_range(
             &mut self.selected_tracks,
             visible
@@ -6057,7 +6114,7 @@ impl AppView {
     }
 
     fn move_track_selection(&mut self, down: bool, extend: bool) {
-        let visible = visible_music_track_indices(&self.music_rows);
+        let visible = self.visible_music_track_indices();
         let current = self.track_selection_order.last().and_then(|path| {
             self.filtered_tracks
                 .iter()
@@ -6110,6 +6167,18 @@ impl AppView {
         ) {
             self.library_scroll.scroll_to_reveal_item(row);
         }
+    }
+
+    fn visible_music_track_indices(&self) -> Vec<usize> {
+        visible_music_track_indices(&self.music_rows)
+            .into_iter()
+            .filter(|&index| {
+                self.tracks[self.filtered_tracks[index]]
+                    .path
+                    .parent()
+                    .is_none_or(|directory| !self.collapsed_albums.contains(directory))
+            })
+            .collect()
     }
 
     fn update_track_selection_order(&mut self, touched: Option<&PathBuf>) {
@@ -7292,6 +7361,16 @@ fn playback_state_label(active: bool, paused: bool, waiting: bool) -> &'static s
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(animation) = &self.album_animation {
+            if animation.started.elapsed() >= ALBUM_ANIMATION_DURATION || cx.reduce_motion() {
+                let scroll_position = self.library_scroll.logical_scroll_top();
+                self.album_animation = None;
+                self.rebuild_music_rows();
+                self.library_scroll.scroll_to(scroll_position);
+            } else {
+                window.request_animation_frame();
+            }
+        }
         if self.page == Page::Piano && self.playing.is_some() && !self.paused {
             window.request_animation_frame();
         }
@@ -8111,6 +8190,36 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn album_animation_reverses_without_jumping_and_reaches_its_target() {
+        use super::{ALBUM_ANIMATION_DURATION, AlbumAnimation};
+        use std::time::{Duration, Instant};
+
+        let closing = AlbumAnimation {
+            directory: "/music/album".into(),
+            started: Instant::now(),
+            from: 1.,
+            to: 0.,
+        };
+        assert_eq!(closing.progress(Duration::ZERO), 1.);
+        assert_eq!(closing.progress(ALBUM_ANIMATION_DURATION), 0.);
+        let intermediate = closing.progress(ALBUM_ANIMATION_DURATION / 2);
+        assert_eq!(intermediate, 0.5);
+        let opening = AlbumAnimation {
+            from: intermediate,
+            to: 1.,
+            ..closing
+        };
+        assert_eq!(opening.progress(Duration::ZERO), intermediate);
+        assert_eq!(opening.progress(ALBUM_ANIMATION_DURATION / 2), 0.75);
+        assert_eq!(opening.progress(ALBUM_ANIMATION_DURATION), 1.);
+        let fully_opening = AlbumAnimation {
+            from: 0.,
+            ..opening
+        };
+        assert_eq!(fully_opening.progress(ALBUM_ANIMATION_DURATION / 2), 0.5);
+    }
 
     #[test]
     fn library_cache_keeps_valid_tracks_when_music_files_are_invalid() {

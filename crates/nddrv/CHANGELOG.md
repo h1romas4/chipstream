@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Animate album track expansion and collapse.
 - Toggle album tracks by clicking the album row in Music.
 - Cache library scan results as gzip-compressed JSON for faster startup; use Rescan to refresh external changes.
 - Swap the Update button's normal and hover background colors.
