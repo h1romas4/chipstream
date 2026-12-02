@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.19.0
 
 - Animate album track expansion and collapse.
 - Toggle album tracks by clicking the album row in Music.
