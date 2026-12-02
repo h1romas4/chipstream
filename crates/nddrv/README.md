@@ -97,6 +97,7 @@ while disconnected and matches no tracks until a NanoDrive is connected.
 
 | Action | Control |
 | --- | --- |
+| Expand or collapse an album | Click its album row or folder button |
 | Select a row | Click |
 | Add or remove a row from the selection | Ctrl-click (Command-click on macOS) |
 | Select a range | Shift-click |

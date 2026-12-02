@@ -5726,6 +5726,7 @@ impl AppView {
         let details = details.join(" · ");
         let collapsed = self.collapsed_albums.contains(&directory);
         let toggle_directory = directory.clone();
+        let row_directory = directory.clone();
         div()
             .id(SharedString::from(format!("album-row-{index}")))
             .w_full()
@@ -5736,6 +5737,10 @@ impl AppView {
             .gap_3()
             .px_2()
             .bg(rgb(0x111820))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.toggle_album_collapsed(row_directory.clone());
+                cx.notify();
+            }))
             .child(
                 div()
                     .w(px(78.))
@@ -5835,6 +5840,7 @@ impl AppView {
                         "Collapse album tracks"
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
                         view.toggle_album_collapsed(toggle_directory.clone());
                         cx.notify();
                     })),
