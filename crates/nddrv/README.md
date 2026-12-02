@@ -69,8 +69,8 @@ otherwise, placement is left to the window system.
 
 ## Library
 
-Library scan results are cached in `library-cache.json` next to the library
-configuration.
+Library scan results are cached in gzip-compressed `library-cache.json.gz`
+next to the library configuration.
 
 On startup, NDDRV uses the cache when it matches the registered
 folders; if it is missing or outdated, NDDRV scans the folders and creates it.

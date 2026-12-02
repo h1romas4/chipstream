@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Cache library scan results for faster startup; use Rescan to refresh external changes.
+- Cache library scan results as gzip-compressed JSON for faster startup; use Rescan to refresh external changes.
 
 ## v0.18.0
 

@@ -2270,7 +2270,7 @@ impl AppView {
         let cache_path = self
             .config_path
             .as_ref()
-            .map(|path| path.with_file_name("library-cache.json"));
+            .map(|path| path.with_file_name("library-cache.json.gz"));
         let dirs = self.config.directories.clone();
         let progress = Arc::new(Mutex::new(ScanProgress::default()));
         self.scan_progress = Some((progress.clone(), origin));
@@ -8115,7 +8115,7 @@ mod tests {
         let bytes = Vec::<u8>::try_from(soundlog::vgm::VgmBuilder::new().finalize()).unwrap();
         std::fs::write(&valid, &bytes).unwrap();
         std::fs::write(&invalid, b"invalid").unwrap();
-        let cache = dir.path().join("library-cache.json");
+        let cache = dir.path().join("library-cache.json.gz");
         let roots = vec![root];
         let generation = Mutex::new(1);
         let run =
@@ -8152,7 +8152,7 @@ mod tests {
             Vec::<u8>::try_from(soundlog::vgm::VgmBuilder::new().finalize()).unwrap(),
         )
         .unwrap();
-        let cache = dir.path().join("library-cache.json");
+        let cache = dir.path().join("library-cache.json.gz");
         let roots = vec![root];
         let generation = Mutex::new(1);
         let run = |origin, id| {
@@ -8192,7 +8192,9 @@ mod tests {
         assert!(refreshed.tracks.is_empty());
         assert!(run(ScanOrigin::Startup, 1).0.tracks.is_empty());
 
-        std::fs::write(&cache, b"invalid json").unwrap();
+        let mut truncated = std::fs::read(&cache).unwrap();
+        truncated.truncate(truncated.len() - 4);
+        std::fs::write(&cache, truncated).unwrap();
         let (recovered, errors) = run(ScanOrigin::Startup, 1);
         assert!(recovered.tracks.is_empty());
         assert_eq!(errors.len(), 1);

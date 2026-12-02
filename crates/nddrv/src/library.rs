@@ -8,7 +8,7 @@ use chipstream::metadata::{
     TrackMetadata, VgmMetadataLanguage, probe_mdx_bytes, probe_vgm_bytes,
     probe_vgm_bytes_with_language,
 };
-use flate2::read::GzDecoder;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 use soundlog::chip::Chip;
 use soundlog::mdx::compat::normalize_mdx_for_playback;
@@ -594,8 +594,9 @@ pub fn load_library_cache(path: &Path, roots: &[PathBuf]) -> Result<Option<ScanR
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("failed to open library cache"),
     };
+    let decoder = GzDecoder::new(BufReader::new(file));
     let cache: LibraryCache =
-        serde_json::from_reader(BufReader::new(file)).context("invalid library cache")?;
+        serde_json::from_reader(BufReader::new(decoder)).context("invalid library cache")?;
     if cache.version != LIBRARY_CACHE_VERSION || cache.roots != roots {
         return Ok(None);
     }
@@ -658,8 +659,17 @@ pub fn prepare_library_cache(
     };
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .context("failed to create temporary library cache")?;
-    let mut writer = BufWriter::new(temporary.as_file_mut());
+    let writer = BufWriter::new(temporary.as_file_mut());
+    let encoder = GzEncoder::new(writer, Compression::default());
+    let mut writer = BufWriter::new(encoder);
     serde_json::to_writer(&mut writer, &cache).context("failed to write library cache")?;
+    let encoder = writer
+        .into_inner()
+        .map_err(|error| error.into_error())
+        .context("failed to flush library cache")?;
+    let mut writer = encoder
+        .finish()
+        .context("failed to finish library cache compression")?;
     writer.flush().context("failed to flush library cache")?;
     drop(writer);
     temporary
@@ -1317,7 +1327,7 @@ mod tests {
         )
         .unwrap();
         let roots = vec![root];
-        let cache = dir.path().join("library-cache.json");
+        let cache = dir.path().join("library-cache.json.gz");
         assert!(load_library_cache(&cache, &roots).unwrap().is_none());
         let mut scanned = scan(&roots);
         assert!(scanned.errors.is_empty());
@@ -1328,6 +1338,7 @@ mod tests {
         ay.native_ay8910_compatible = [false, true];
         scanned.tracks[0].chips.push(ay);
         save_library_cache(&cache, &roots, &scanned).unwrap();
+        assert!(fs::read(&cache).unwrap().starts_with(&[0x1f, 0x8b]));
         fs::remove_file(&track_path).unwrap();
 
         let restored = load_library_cache(&cache, &roots).unwrap().unwrap();
@@ -1378,7 +1389,7 @@ mod tests {
     #[test]
     fn library_cache_rejects_corruption_and_unknown_chips() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join("library-cache.json");
+        let cache = dir.path().join("library-cache.json.gz");
         fs::write(&cache, "{").unwrap();
         assert!(load_library_cache(&cache, &[]).is_err());
         assert!(cached_chip_name("unknown").is_err());
