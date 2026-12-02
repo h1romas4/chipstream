@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Cache library scan results as gzip-compressed JSON for faster startup; use Rescan to refresh external changes.
+- Swap the Update button's normal and hover background colors.
 
 ## v0.18.0
 

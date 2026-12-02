@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use chipstream::metadata::TrackMetadata;
 use chipstream::sequencer::{Chip, PlaybackDuration};
+use gpui_kit::component::Colorize;
 use gpui_kit::component::ElementExt;
 use gpui_kit::component::Icon;
 use gpui_kit::component::bubble::{Bubble, BubbleContent};
@@ -7981,15 +7982,18 @@ impl Render for AppView {
                         let url = format!(
                             "https://github.com/h1romas4/chipstream/releases/tag/nddrv-v{version}"
                         );
+                        let previous_idle: Hsla = rgb(0x0078d4).into();
                         let blue = ButtonCustomVariant::new(cx)
-                            .color(rgb(0x0078d4).into())
+                            .color(previous_idle)
                             .foreground(rgb(0xffffff).into())
-                            .hover(rgb(0x006cbe).into())
+                            .hover(previous_idle.mix_oklab(cx.theme().transparent, 0.2))
                             .active(rgb(0x005a9e).into());
                         bar.child(
                             Button::new("update-available")
                                 .label(format!("Update available: v{version}"))
                                 .custom(blue)
+                                // Custom variants tint their normal color, so override the background.
+                                .bg(rgb(0x006cbe))
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                     })
