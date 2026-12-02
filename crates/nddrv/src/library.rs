@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Cursor, Read, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -41,6 +41,16 @@ pub struct ChipTag {
     pub ymfm: bool,
     pub ym2149_compatible: [bool; 2],
     pub native_ay8910_compatible: [bool; 2],
+}
+
+fn cached_chip_name(name: &str) -> Result<&'static str> {
+    YMFM_CHIPS
+        .iter()
+        .chain(crate::routing::SOFTWARE_CHIPS.iter())
+        .chain([Chip::Sn76489, Chip::Okim6258, Chip::Ay8910].iter())
+        .map(Track::chip_name)
+        .find(|candidate| *candidate == name)
+        .with_context(|| format!("unknown chip name: {name}"))
 }
 
 impl ChipTag {
@@ -473,7 +483,7 @@ pub fn filter_indices_for_music(
     indices
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DirectoryEntry {
     pub path: PathBuf,
     pub root: PathBuf,
@@ -486,6 +496,185 @@ pub struct ScanResult {
     pub tracks: Vec<Track>,
     pub directories: Vec<DirectoryEntry>,
     pub errors: Vec<String>,
+    pub cacheable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedMetadata {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    system_name: Option<String>,
+    release_date: Option<String>,
+    comment: Option<String>,
+}
+
+impl From<TrackMetadata> for CachedMetadata {
+    fn from(value: TrackMetadata) -> Self {
+        Self {
+            title: value.title,
+            artist: value.artist,
+            album: value.album,
+            system_name: value.system_name,
+            release_date: value.release_date,
+            comment: value.comment,
+        }
+    }
+}
+
+impl From<CachedMetadata> for TrackMetadata {
+    fn from(value: CachedMetadata) -> Self {
+        Self {
+            title: value.title,
+            artist: value.artist,
+            album: value.album,
+            system_name: value.system_name,
+            release_date: value.release_date,
+            comment: value.comment,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedTrack {
+    path: PathBuf,
+    metadata: CachedMetadata,
+    original_metadata: Option<CachedMetadata>,
+    chips: Vec<CachedChip>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedChip {
+    name: String,
+    instances: usize,
+    ymfm: bool,
+    ym2149_compatible: [bool; 2],
+    native_ay8910_compatible: [bool; 2],
+}
+
+impl From<&ChipTag> for CachedChip {
+    fn from(chip: &ChipTag) -> Self {
+        Self {
+            name: chip.name.to_owned(),
+            instances: chip.instances,
+            ymfm: chip.ymfm,
+            ym2149_compatible: chip.ym2149_compatible,
+            native_ay8910_compatible: chip.native_ay8910_compatible,
+        }
+    }
+}
+
+impl TryFrom<CachedChip> for ChipTag {
+    type Error = anyhow::Error;
+
+    fn try_from(chip: CachedChip) -> Result<Self> {
+        Ok(Self {
+            name: cached_chip_name(&chip.name)?,
+            instances: chip.instances,
+            ymfm: chip.ymfm,
+            ym2149_compatible: chip.ym2149_compatible,
+            native_ay8910_compatible: chip.native_ay8910_compatible,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct LibraryCache {
+    version: u32,
+    roots: Vec<PathBuf>,
+    tracks: Vec<CachedTrack>,
+    directories: Vec<DirectoryEntry>,
+}
+
+const LIBRARY_CACHE_VERSION: u32 = 1;
+
+pub fn load_library_cache(path: &Path, roots: &[PathBuf]) -> Result<Option<ScanResult>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("failed to open library cache"),
+    };
+    let cache: LibraryCache =
+        serde_json::from_reader(BufReader::new(file)).context("invalid library cache")?;
+    if cache.version != LIBRARY_CACHE_VERSION || cache.roots != roots {
+        return Ok(None);
+    }
+    let tracks = cache
+        .tracks
+        .into_iter()
+        .map(|cached| -> Result<Track> {
+            let chips = cached
+                .chips
+                .into_iter()
+                .map(ChipTag::try_from)
+                .collect::<Result<_>>()?;
+            let track = Track::new(cached.path, cached.metadata.into(), chips);
+            Ok(match cached.original_metadata {
+                Some(metadata) => track.with_original_metadata(metadata.into()),
+                None => track,
+            })
+        })
+        .collect::<Result<_>>()
+        .context("invalid library cache")?;
+    Ok(Some(ScanResult {
+        tracks,
+        directories: cache.directories,
+        errors: Vec::new(),
+        cacheable: true,
+    }))
+}
+
+pub fn prepare_library_cache(
+    path: &Path,
+    roots: &[PathBuf],
+    result: &ScanResult,
+) -> Result<tempfile::NamedTempFile> {
+    let parent = path.parent().context("library cache path has no parent")?;
+    fs::create_dir_all(parent).context("failed to create library cache directory")?;
+    let cache = LibraryCache {
+        version: LIBRARY_CACHE_VERSION,
+        roots: roots.to_vec(),
+        tracks: result
+            .tracks
+            .iter()
+            .map(|track| CachedTrack {
+                path: track.path.clone(),
+                metadata: track.metadata.clone().into(),
+                original_metadata: track.original_metadata.clone().map(Into::into),
+                chips: track.chips.iter().map(CachedChip::from).collect(),
+            })
+            .collect(),
+        directories: result
+            .directories
+            .iter()
+            .map(|directory| DirectoryEntry {
+                path: directory.path.clone(),
+                root: directory.root.clone(),
+                depth: directory.depth,
+                has_children: directory.has_children,
+                track_count: directory.track_count,
+            })
+            .collect(),
+    };
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .context("failed to create temporary library cache")?;
+    let mut writer = BufWriter::new(temporary.as_file_mut());
+    serde_json::to_writer(&mut writer, &cache).context("failed to write library cache")?;
+    writer.flush().context("failed to flush library cache")?;
+    drop(writer);
+    temporary
+        .as_file()
+        .sync_all()
+        .context("failed to flush library cache")?;
+    Ok(temporary)
+}
+
+pub fn publish_library_cache(temporary: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    temporary
+        .persist(path)
+        .map_err(|error| error.error)
+        .context("failed to replace library cache")?;
+    Ok(())
 }
 
 pub fn visible_directories(
@@ -793,9 +982,11 @@ pub fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub fn read_track(path: &Path) -> Result<Vec<u8>> {
-    let bytes =
-        read_bounded(File::open(path).with_context(|| format!("open {}", path.display()))?)?;
+fn read_track_file(path: &Path) -> Result<Vec<u8>> {
+    read_bounded(File::open(path).with_context(|| format!("open {}", path.display()))?)
+}
+
+fn decode_track(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>> {
     if matches!(extension(path).as_str(), "vgz" | "xgz") || bytes.starts_with(&[0x1f, 0x8b]) {
         read_bounded(GzDecoder::new(Cursor::new(bytes))).context("decompress gzip input")
     } else {
@@ -803,10 +994,18 @@ pub fn read_track(path: &Path) -> Result<Vec<u8>> {
     }
 }
 
+pub fn read_track(path: &Path) -> Result<Vec<u8>> {
+    decode_track(path, read_track_file(path)?)
+}
+
 pub fn read_track_info(path: &Path) -> Result<Track> {
     let bytes = read_track(path)?;
+    parse_track_info(path, &bytes)
+}
+
+fn parse_track_info(path: &Path, bytes: &[u8]) -> Result<Track> {
     if track_format(path) == "S98" {
-        let document = S98Document::parse(&bytes).context("invalid S98")?;
+        let document = S98Document::parse(bytes).context("invalid S98")?;
         let metadata = TrackMetadata::from_s98(&document).context("invalid S98 metadata")?;
         let generator = S98VgmGenerator::new(document, Default::default())
             .context("unsupported S98 playback configuration")?;
@@ -814,7 +1013,7 @@ pub fn read_track_info(path: &Path) -> Result<Track> {
         return Ok(Track::new(path.to_path_buf(), metadata, chips));
     }
     if track_format(path) == "XGM" {
-        let document = XgmDocument::parse(&bytes).context("invalid XGM")?;
+        let document = XgmDocument::parse(bytes).context("invalid XGM")?;
         let gd3 = document.tracks[0].gd3.as_ref();
         let metadata = gd3
             .map(|gd3| TrackMetadata::from_gd3(gd3, VgmMetadataLanguage::English))
@@ -834,16 +1033,16 @@ pub fn read_track_info(path: &Path) -> Result<Track> {
     }
     let is_mdx = extension(path) == "mdx";
     let metadata = if is_mdx {
-        probe_mdx_bytes(&bytes).context("invalid MDX")
+        probe_mdx_bytes(bytes).context("invalid MDX")
     } else {
-        probe_vgm_bytes(&bytes).context("invalid VGM")
+        probe_vgm_bytes(bytes).context("invalid VGM")
     }?;
-    let chips = Track::track_chips(&bytes, is_mdx)?;
+    let chips = Track::track_chips(bytes, is_mdx)?;
     let track = Track::new(path.to_path_buf(), metadata, chips);
     if is_mdx {
         Ok(track)
     } else {
-        let original = probe_vgm_bytes_with_language(&bytes, VgmMetadataLanguage::Original)
+        let original = probe_vgm_bytes_with_language(bytes, VgmMetadataLanguage::Original)
             .context("invalid VGM")?;
         Ok(track.with_original_metadata(original))
     }
@@ -934,12 +1133,14 @@ pub fn scan_with_progress(
     let mut tracks = Vec::new();
     let mut tree = Vec::<DirectoryEntry>::new();
     let mut errors = Vec::new();
+    let mut cacheable = true;
     let mut seen = HashSet::new();
     let mut files = 0;
     for directory in directories {
         let canonical_root = match directory.canonicalize() {
             Ok(path) => path,
             Err(error) => {
+                cacheable = false;
                 tree.push(DirectoryEntry {
                     path: directory.clone(),
                     root: directory.clone(),
@@ -961,6 +1162,7 @@ pub fn scan_with_progress(
             Err(error) => Some(error.to_string()),
         };
         if let Some(error) = root_error {
+            cacheable = false;
             tree.push(DirectoryEntry {
                 path: canonical_root,
                 root: directory.clone(),
@@ -983,6 +1185,7 @@ pub fn scan_with_progress(
             let entry = match item {
                 Ok(entry) => entry,
                 Err(error) => {
+                    cacheable = false;
                     errors.push(error.to_string());
                     report(ScanProgress {
                         files,
@@ -1018,6 +1221,7 @@ pub fn scan_with_progress(
             let path = match entry.path().canonicalize() {
                 Ok(path) => path,
                 Err(error) => {
+                    cacheable = false;
                     files += 1;
                     errors.push(format!("{}: {error}", entry.path().display()));
                     report(ScanProgress {
@@ -1031,7 +1235,17 @@ pub fn scan_with_progress(
                 continue;
             }
             files += 1;
-            let result = read_track_info(&path);
+            let result = match read_track_file(&path) {
+                Ok(bytes) => {
+                    decode_track(&path, bytes).and_then(|bytes| parse_track_info(&path, &bytes))
+                }
+                Err(error) => {
+                    if error.chain().any(|cause| cause.is::<std::io::Error>()) {
+                        cacheable = false;
+                    }
+                    Err(error)
+                }
+            };
             match result {
                 Ok(track) => tracks.push(track),
                 Err(error) => errors.push(format!("{}: {error:#}", path.display())),
@@ -1072,12 +1286,103 @@ pub fn scan_with_progress(
         tracks,
         directories: tree,
         errors,
+        cacheable,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn save_library_cache(path: &Path, roots: &[PathBuf], result: &ScanResult) -> Result<()> {
+        publish_library_cache(prepare_library_cache(path, roots, result)?, path)
+    }
+
+    #[test]
+    fn library_cache_restores_tracks_tree_and_search_then_can_be_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("music");
+        let nested = root.join("album");
+        fs::create_dir_all(&nested).unwrap();
+        let track_path = nested.join("song.vgm");
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        builder.set_gd3(soundlog::meta::Gd3 {
+            track_name_en: Some("English".into()),
+            track_name_origin: Some("Original".into()),
+            ..Default::default()
+        });
+        fs::write(
+            &track_path,
+            Vec::<u8>::try_from(builder.finalize()).unwrap(),
+        )
+        .unwrap();
+        let roots = vec![root];
+        let cache = dir.path().join("library-cache.json");
+        assert!(load_library_cache(&cache, &roots).unwrap().is_none());
+        let mut scanned = scan(&roots);
+        assert!(scanned.errors.is_empty());
+        scanned.tracks[0].chips.push(ChipTag::new(&Chip::Ym2151));
+        let mut ay = ChipTag::new(&Chip::Ay8910);
+        ay.instances = 2;
+        ay.ym2149_compatible = [true, false];
+        ay.native_ay8910_compatible = [false, true];
+        scanned.tracks[0].chips.push(ay);
+        save_library_cache(&cache, &roots, &scanned).unwrap();
+        fs::remove_file(&track_path).unwrap();
+
+        let restored = load_library_cache(&cache, &roots).unwrap().unwrap();
+        assert_eq!(restored.tracks.len(), 1);
+        assert_eq!(restored.tracks[0].metadata, scanned.tracks[0].metadata);
+        assert_eq!(
+            restored.tracks[0].original_metadata,
+            scanned.tracks[0].original_metadata
+        );
+        assert_eq!(restored.tracks[0].chips, scanned.tracks[0].chips);
+        assert_eq!(filter_indices(&restored.tracks, "original", None), vec![0]);
+        assert_eq!(restored.directories.len(), scanned.directories.len());
+        for (actual, expected) in restored.directories.iter().zip(&scanned.directories) {
+            assert_eq!(
+                (
+                    &actual.path,
+                    &actual.root,
+                    actual.depth,
+                    actual.has_children,
+                    actual.track_count
+                ),
+                (
+                    &expected.path,
+                    &expected.root,
+                    expected.depth,
+                    expected.has_children,
+                    expected.track_count
+                )
+            );
+        }
+        let rescanned = scan(&roots);
+        assert!(rescanned.errors.is_empty());
+        save_library_cache(&cache, &roots, &rescanned).unwrap();
+        assert!(
+            load_library_cache(&cache, &roots)
+                .unwrap()
+                .unwrap()
+                .tracks
+                .is_empty()
+        );
+        assert!(
+            load_library_cache(&cache, &[dir.path().to_path_buf()])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn library_cache_rejects_corruption_and_unknown_chips() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("library-cache.json");
+        fs::write(&cache, "{").unwrap();
+        assert!(load_library_cache(&cache, &[]).is_err());
+        assert!(cached_chip_name("unknown").is_err());
+    }
 
     #[test]
     fn vgm_emulation_defaults_off_for_existing_config() {

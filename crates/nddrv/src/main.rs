@@ -477,6 +477,7 @@ fn can_remove_device(
 
 #[derive(Clone, Copy)]
 enum ScanOrigin {
+    Startup,
     Background,
     Add,
     Rescan,
@@ -505,6 +506,51 @@ fn scan_progress_text(origin: ScanOrigin, progress: ScanProgress) -> String {
     } else {
         format!("{} files scanned", progress.files)
     }
+}
+
+fn load_or_scan_library(
+    origin: ScanOrigin,
+    dirs: &[PathBuf],
+    cache_path: Option<&Path>,
+    cache_generation: &Mutex<u64>,
+    scan_id: u64,
+    report: impl FnMut(ScanProgress),
+) -> (library::ScanResult, Vec<String>) {
+    let mut cache_errors = Vec::new();
+    let cached = if matches!(origin, ScanOrigin::Startup) {
+        cache_path.and_then(|path| match library::load_library_cache(path, dirs) {
+            Ok(result) => result,
+            Err(error) => {
+                cache_errors.push(format!("Failed to load library cache: {error:#}"));
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let result = cached.unwrap_or_else(|| {
+        let result = library::scan_with_progress(dirs, report);
+        if let Some(path) = cache_path {
+            if result.cacheable {
+                let saved = library::prepare_library_cache(path, dirs, &result).and_then(|temporary| {
+                    let generation = cache_generation.lock().expect("cache generation mutex poisoned");
+                    if *generation == scan_id {
+                        library::publish_library_cache(temporary, path)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = saved {
+                    cache_errors.push(format!("Failed to save library cache: {error:#}"));
+                }
+            } else {
+                cache_errors.push(
+                    "Library cache was not saved because the scan could not access some files or folders. Use Rescan for details.".into(),
+                );
+            }
+        }
+        result
+    });
+    (result, cache_errors)
 }
 
 struct DevicePort {
@@ -803,6 +849,7 @@ struct AppView {
     pending_errors: Vec<Notification>,
     scanning: bool,
     scan_id: u64,
+    cache_generation: Arc<Mutex<u64>>,
     scan_progress: Option<(Arc<Mutex<ScanProgress>>, ScanOrigin)>,
     scan_progress_view: Entity<ScanProgressView>,
     scan_notification_shown: bool,
@@ -1788,6 +1835,7 @@ impl AppView {
             pending_errors,
             scanning: false,
             scan_id: 0,
+            cache_generation: Arc::new(Mutex::new(0)),
             scan_progress: None,
             scan_progress_view,
             scan_notification_shown: false,
@@ -2214,6 +2262,15 @@ impl AppView {
     fn scan(&mut self, origin: ScanOrigin, cx: &mut Context<Self>) {
         self.scan_id = self.scan_id.wrapping_add(1);
         let scan_id = self.scan_id;
+        *self
+            .cache_generation
+            .lock()
+            .expect("cache generation mutex poisoned") = scan_id;
+        let cache_generation = self.cache_generation.clone();
+        let cache_path = self
+            .config_path
+            .as_ref()
+            .map(|path| path.with_file_name("library-cache.json"));
         let dirs = self.config.directories.clone();
         let progress = Arc::new(Mutex::new(ScanProgress::default()));
         self.scan_progress = Some((progress.clone(), origin));
@@ -2225,23 +2282,34 @@ impl AppView {
         self.status = "Scanning directories...".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (result, track_by_path) = cx
+            let (result, track_by_path, cache_errors) = cx
                 .background_spawn(async move {
-                    let result = library::scan_with_progress(&dirs, |value| {
-                        *progress.lock().expect("scan progress mutex poisoned") = value;
-                    });
+                    let (result, cache_errors) = load_or_scan_library(
+                        origin,
+                        &dirs,
+                        cache_path.as_deref(),
+                        &cache_generation,
+                        scan_id,
+                        |value| {
+                            *progress.lock().expect("scan progress mutex poisoned") = value;
+                        },
+                    );
                     let track_by_path = result
                         .tracks
                         .iter()
                         .enumerate()
                         .map(|(index, track)| (track.path.clone(), index))
                         .collect();
-                    (result, track_by_path)
+                    (result, track_by_path, cache_errors)
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.scan_id != scan_id {
                     return;
+                }
+                for error in cache_errors {
+                    view.pending_errors
+                        .push(error_notification("Library cache error", error));
                 }
                 view.scanning = false;
                 view.clear_album_artwork(cx);
@@ -8019,7 +8087,7 @@ fn main() {
                 .detach();
                 app.check_for_updates(cx);
                 if !app.config.directories.is_empty() {
-                    app.scan(ScanOrigin::Background, cx);
+                    app.scan(ScanOrigin::Startup, cx);
                 } else {
                     app.load_playlist_metadata(ScanOrigin::Background, cx);
                 }
@@ -8033,6 +8101,103 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn library_cache_keeps_valid_tracks_when_music_files_are_invalid() {
+        use super::{ScanOrigin, load_or_scan_library};
+        use std::sync::Mutex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("music");
+        std::fs::create_dir(&root).unwrap();
+        let valid = root.join("valid.vgm");
+        let invalid = root.join("invalid.vgm");
+        let bytes = Vec::<u8>::try_from(soundlog::vgm::VgmBuilder::new().finalize()).unwrap();
+        std::fs::write(&valid, &bytes).unwrap();
+        std::fs::write(&invalid, b"invalid").unwrap();
+        let cache = dir.path().join("library-cache.json");
+        let roots = vec![root];
+        let generation = Mutex::new(1);
+        let run =
+            |origin| load_or_scan_library(origin, &roots, Some(&cache), &generation, 1, |_| {});
+
+        let (scanned, errors) = run(ScanOrigin::Startup);
+        assert_eq!(scanned.tracks.len(), 1);
+        assert_eq!(scanned.errors.len(), 1);
+        assert!(errors.is_empty());
+        assert!(cache.exists());
+
+        std::fs::write(&invalid, &bytes).unwrap();
+        let (cached, errors) = run(ScanOrigin::Startup);
+        assert_eq!(cached.tracks.len(), 1);
+        assert!(errors.is_empty());
+        let (rescanned, errors) = run(ScanOrigin::Rescan);
+        assert_eq!(rescanned.tracks.len(), 2);
+        assert!(rescanned.errors.is_empty());
+        assert!(errors.is_empty());
+        assert_eq!(run(ScanOrigin::Startup).0.tracks.len(), 2);
+    }
+
+    #[test]
+    fn library_cache_is_used_only_on_startup_and_not_replaced_by_failed_or_obsolete_scans() {
+        use super::{ScanOrigin, load_or_scan_library};
+        use std::sync::Mutex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("music");
+        std::fs::create_dir(&root).unwrap();
+        let song = root.join("song.vgm");
+        std::fs::write(
+            &song,
+            Vec::<u8>::try_from(soundlog::vgm::VgmBuilder::new().finalize()).unwrap(),
+        )
+        .unwrap();
+        let cache = dir.path().join("library-cache.json");
+        let roots = vec![root];
+        let generation = Mutex::new(1);
+        let run = |origin, id| {
+            load_or_scan_library(origin, &roots, Some(&cache), &generation, id, |_| {})
+        };
+        let (first, errors) = run(ScanOrigin::Startup, 1);
+        assert!(errors.is_empty());
+        assert_eq!(first.tracks.len(), 1);
+        assert!(cache.exists());
+
+        std::fs::remove_file(&song).unwrap();
+        let (cached, errors) = run(ScanOrigin::Startup, 1);
+        assert!(errors.is_empty());
+        assert_eq!(cached.tracks.len(), 1);
+        let (obsolete, errors) = run(ScanOrigin::Add, 0);
+        assert!(errors.is_empty());
+        assert!(obsolete.tracks.is_empty());
+        assert_eq!(run(ScanOrigin::Startup, 1).0.tracks.len(), 1);
+
+        std::fs::write(&song, b"invalid").unwrap();
+        let (partial, errors) = run(ScanOrigin::Rescan, 1);
+        assert_eq!(partial.errors.len(), 1);
+        assert!(errors.is_empty());
+        assert!(run(ScanOrigin::Startup, 1).0.tracks.is_empty());
+
+        let moved_root = dir.path().join("unavailable");
+        std::fs::rename(&roots[0], &moved_root).unwrap();
+        let (failed, errors) = run(ScanOrigin::Rescan, 1);
+        assert!(!failed.errors.is_empty());
+        assert!(!errors.is_empty());
+        assert!(run(ScanOrigin::Startup, 1).0.tracks.is_empty());
+        std::fs::rename(&moved_root, &roots[0]).unwrap();
+
+        std::fs::remove_file(&song).unwrap();
+        let (refreshed, errors) = run(ScanOrigin::Rescan, 1);
+        assert!(errors.is_empty());
+        assert!(refreshed.tracks.is_empty());
+        assert!(run(ScanOrigin::Startup, 1).0.tracks.is_empty());
+
+        std::fs::write(&cache, b"invalid json").unwrap();
+        let (recovered, errors) = run(ScanOrigin::Startup, 1);
+        assert!(recovered.tracks.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(run(ScanOrigin::Startup, 1).1.is_empty());
+    }
     use std::path::PathBuf;
 
     use gpui_kit::Keystroke;

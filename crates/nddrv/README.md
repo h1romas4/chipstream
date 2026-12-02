@@ -69,6 +69,16 @@ otherwise, placement is left to the window system.
 
 ## Library
 
+Library scan results are cached in `library-cache.json` next to the library
+configuration.
+
+On startup, NDDRV uses the cache when it matches the registered
+folders; if it is missing or outdated, NDDRV scans the folders and creates it.
+Adding or removing a folder and using **Rescan** refresh the cache. Changes to
+files made outside NDDRV are reflected after **Rescan**.
+
+Invalid music files are skipped and the remaining tracks are cached. If files or folders cannot be accessed, the scan does not replace the previous cache.
+
 ### Search
 
 | Search | Behavior |

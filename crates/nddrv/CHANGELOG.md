@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Cache library scan results for faster startup; use Rescan to refresh external changes.
+
 ## v0.18.0
 
 - Add per-channel mute and solo for YM SSG, SN76489 PSG, and AY-8910 PSG.
