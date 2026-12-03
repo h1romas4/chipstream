@@ -5,3 +5,5 @@
 //! source; pass `--render-only` to either example to run without an audio
 //! device. Streaming currently inserts silence on underrun and does not
 //! synchronize with game time. It is a PoC, not a real-time-safe audio path.
+//! The `live_crossfade` example adds worker-side track controls and a live
+//! crossfade; its controls apply after already-rendered audio.
