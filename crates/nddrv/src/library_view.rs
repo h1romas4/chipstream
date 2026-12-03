@@ -1353,7 +1353,7 @@ impl AppView {
                                 )
                                 .child(
                                     Button::new("rescan")
-                                        .label(if self.scanning {
+                                        .label(if self.library_scan.active {
                                             "Scanning..."
                                         } else {
                                             "Rescan"

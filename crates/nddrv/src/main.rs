@@ -652,12 +652,29 @@ struct GainControl {
     _subscription: Subscription,
 }
 
+struct WindowState {
+    settings: WindowSettings,
+    save_pending: Option<Instant>,
+    observation_pending: Option<Instant>,
+}
+
+struct LibraryScanState {
+    active: bool,
+    generation: u64,
+    cache_generation: Arc<Mutex<u64>>,
+    progress: Option<(Arc<Mutex<ScanProgress>>, ScanOrigin)>,
+    progress_view: Entity<ScanProgressView>,
+    notification_shown: bool,
+    displayed_progress: Option<ScanProgress>,
+    progress_updated_at: Option<Instant>,
+    completed_notification: Option<(usize, Vec<String>)>,
+    notification_expires_at: Option<Instant>,
+}
+
 struct AppView {
     config_path: Option<PathBuf>,
     config: Config,
-    window_settings: WindowSettings,
-    window_save_pending: Option<Instant>,
-    window_observation_pending: Option<Instant>,
+    window: WindowState,
     page: Page,
     roll_mode: visualizer::RollMode,
     roll_hidden_channels: HashSet<(u8, u8)>,
@@ -750,16 +767,7 @@ struct AppView {
     update_available: Option<semver::Version>,
     persistence_error: Option<String>,
     pending_errors: Vec<Notification>,
-    scanning: bool,
-    scan_id: u64,
-    cache_generation: Arc<Mutex<u64>>,
-    scan_progress: Option<(Arc<Mutex<ScanProgress>>, ScanOrigin)>,
-    scan_progress_view: Entity<ScanProgressView>,
-    scan_notification_shown: bool,
-    displayed_scan_progress: Option<ScanProgress>,
-    scan_progress_updated_at: Option<Instant>,
-    completed_scan_notification: Option<(usize, Vec<String>)>,
-    library_scan_notification_expires_at: Option<Instant>,
+    library_scan: LibraryScanState,
     _poll: Task<()>,
 }
 
@@ -1076,9 +1084,11 @@ impl AppView {
         Self {
             config_path,
             config,
-            window_settings,
-            window_save_pending: Some(Instant::now()),
-            window_observation_pending: None,
+            window: WindowState {
+                settings: window_settings,
+                save_pending: Some(Instant::now()),
+                observation_pending: None,
+            },
             page: Page::Library,
             roll_mode: visualizer::RollMode::default(),
             roll_hidden_channels: HashSet::new(),
@@ -1171,16 +1181,18 @@ impl AppView {
             update_available: None,
             persistence_error,
             pending_errors,
-            scanning: false,
-            scan_id: 0,
-            cache_generation: Arc::new(Mutex::new(0)),
-            scan_progress: None,
-            scan_progress_view,
-            scan_notification_shown: false,
-            displayed_scan_progress: None,
-            scan_progress_updated_at: None,
-            completed_scan_notification: None,
-            library_scan_notification_expires_at: None,
+            library_scan: LibraryScanState {
+                active: false,
+                generation: 0,
+                cache_generation: Arc::new(Mutex::new(0)),
+                progress: None,
+                progress_view: scan_progress_view,
+                notification_shown: false,
+                displayed_progress: None,
+                progress_updated_at: None,
+                completed_notification: None,
+                notification_expires_at: None,
+            },
             _poll: poll,
         }
     }
@@ -1216,17 +1228,17 @@ impl AppView {
     }
 
     fn record_window_bounds(&mut self, bounds: WindowBounds) {
-        if update_window_settings(&mut self.window_settings, bounds) {
-            self.window_save_pending = Some(Instant::now());
+        if update_window_settings(&mut self.window.settings, bounds) {
+            self.window.save_pending = Some(Instant::now());
         }
     }
 
     fn save_window_settings(&mut self) {
-        if self.window_save_pending.take().is_some() {
-            self.config.window = Some(self.window_settings);
+        if self.window.save_pending.take().is_some() {
+            self.config.window = Some(self.window.settings);
             self.save();
             if self.persistence_error.is_some() {
-                self.window_save_pending = Some(Instant::now());
+                self.window.save_pending = Some(Instant::now());
             }
         }
     }
@@ -1239,7 +1251,7 @@ impl AppView {
     fn capture_window_settings(&mut self, window: &Window) {
         if window.is_visible() {
             self.record_window_bounds(window.window_bounds());
-            self.window_observation_pending = None;
+            self.window.observation_pending = None;
         }
     }
 
@@ -1471,7 +1483,7 @@ impl AppView {
         if paths.is_empty() {
             return;
         }
-        let scan_id = self.scan_id;
+        let scan_id = self.library_scan.generation;
         cx.spawn(async move |this, cx| {
             let results = cx
                 .background_spawn(async move {
@@ -1485,7 +1497,7 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.scan_id != scan_id {
+                if view.library_scan.generation != scan_id {
                     return;
                 }
                 let remaining: HashSet<_> = view.config.playlist.iter().collect();
@@ -1516,25 +1528,26 @@ impl AppView {
     }
 
     fn scan(&mut self, origin: ScanOrigin, cx: &mut Context<Self>) {
-        self.scan_id = self.scan_id.wrapping_add(1);
-        let scan_id = self.scan_id;
+        self.library_scan.generation = self.library_scan.generation.wrapping_add(1);
+        let scan_id = self.library_scan.generation;
         *self
+            .library_scan
             .cache_generation
             .lock()
             .expect("cache generation mutex poisoned") = scan_id;
-        let cache_generation = self.cache_generation.clone();
+        let cache_generation = self.library_scan.cache_generation.clone();
         let cache_path = self
             .config_path
             .as_ref()
             .map(|path| path.with_file_name("library-cache.json.gz"));
         let dirs = self.config.directories.clone();
         let progress = Arc::new(Mutex::new(ScanProgress::default()));
-        self.scan_progress = Some((progress.clone(), origin));
-        self.displayed_scan_progress = None;
-        self.scan_progress_updated_at = None;
-        self.completed_scan_notification = None;
-        self.library_scan_notification_expires_at = None;
-        self.scanning = true;
+        self.library_scan.progress = Some((progress.clone(), origin));
+        self.library_scan.displayed_progress = None;
+        self.library_scan.progress_updated_at = None;
+        self.library_scan.completed_notification = None;
+        self.library_scan.notification_expires_at = None;
+        self.library_scan.active = true;
         self.status = "Scanning directories...".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1560,14 +1573,14 @@ impl AppView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.scan_id != scan_id {
+                if view.library_scan.generation != scan_id {
                     return;
                 }
                 for error in cache_errors {
                     view.pending_errors
                         .push(error_notification("Library cache error", error));
                 }
-                view.scanning = false;
+                view.library_scan.active = false;
                 view.clear_album_artwork(cx);
                 view.tracks = result.tracks;
                 view.track_by_path = track_by_path;
@@ -1625,8 +1638,8 @@ impl AppView {
                 view.update_directory_tree();
                 view.update_filter(cx);
                 view.status = format!("{} tracks found", view.tracks.len());
-                view.scan_progress = None;
-                view.completed_scan_notification = Some((
+                view.library_scan.progress = None;
+                view.library_scan.completed_notification = Some((
                     view.tracks.len(),
                     reported_scan_errors(origin, result.errors),
                 ));
@@ -2016,21 +2029,44 @@ impl AppView {
     }
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_window(window, cx);
+        self.poll_mame(cx);
+        self.poll_devices(window, cx);
+        self.poll_scan_notifications(window, cx);
+        self.sync_idle_duration(cx);
+        self.sync_idle_preview(cx);
+        self.poll_gain_sources(cx);
+        self.poll_playback_status(cx);
+        self.poll_playback_events(window, cx);
+        self.sync_idle_duration(cx);
+        self.poll_transition_preview(cx);
+        self.refresh_details(window, cx);
+        for error in std::mem::take(&mut self.pending_errors) {
+            window.push_notification(error, cx);
+        }
+    }
+
+    fn poll_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window_observation_ready(
             window.is_visible(),
-            self.window_observation_pending
+            self.window
+                .observation_pending
                 .map(|updated| updated.elapsed()),
-            window.is_maximized() != self.window_settings.maximized,
+            window.is_maximized() != self.window.settings.maximized,
         ) {
             self.capture_window_settings(window);
         }
         if self
-            .window_save_pending
+            .window
+            .save_pending
             .is_some_and(|updated| updated.elapsed() >= Duration::from_millis(500))
         {
             self.save_window_settings();
             cx.notify();
         }
+    }
+
+    fn poll_mame(&mut self, cx: &mut Context<Self>) {
         let mut mame_events = Vec::new();
         if let Some(server) = self.mame_server.as_ref() {
             loop {
@@ -2076,6 +2112,9 @@ impl AppView {
             }
             cx.notify();
         }
+    }
+
+    fn poll_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Ok(event) = self.device_service.events.try_recv() {
             match event {
                 device::DeviceEvent::Connected(id, model, capabilities) => {
@@ -2200,15 +2239,19 @@ impl AppView {
             }
             cx.notify();
         }
+    }
+
+    fn poll_scan_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
-            .library_scan_notification_expires_at
+            .library_scan
+            .notification_expires_at
             .is_some_and(|expires_at| Instant::now() >= expires_at)
         {
             window.remove_notification::<LibraryScanNotification>(cx);
-            self.library_scan_notification_expires_at = None;
+            self.library_scan.notification_expires_at = None;
         }
-        if let Some((count, errors)) = self.completed_scan_notification.take() {
-            self.scan_notification_shown = false;
+        if let Some((count, errors)) = self.library_scan.completed_notification.take() {
+            self.library_scan.notification_shown = false;
             let successful = errors.is_empty();
             let notification = if successful {
                 let message = format!("{count} tracks found");
@@ -2225,30 +2268,31 @@ impl AppView {
             };
             window.push_notification(notification.id::<LibraryScanNotification>(), cx);
             if successful {
-                self.library_scan_notification_expires_at =
+                self.library_scan.notification_expires_at =
                     Some(Instant::now() + LIBRARY_SCAN_NOTIFICATION_DURATION);
             }
-        } else if let Some((progress, origin)) = &self.scan_progress {
+        } else if let Some((progress, origin)) = &self.library_scan.progress {
             let progress = *progress.lock().expect("scan progress mutex poisoned");
             let action = scan_progress_action(
-                self.scan_notification_shown,
-                self.displayed_scan_progress,
+                self.library_scan.notification_shown,
+                self.library_scan.displayed_progress,
                 progress,
-                self.scan_progress_updated_at
+                self.library_scan
+                    .progress_updated_at
                     .map(|updated| updated.elapsed()),
             );
             if action != ScanProgressAction::None {
-                self.displayed_scan_progress = Some(progress);
-                self.scan_progress_updated_at = Some(Instant::now());
-                self.scan_progress_view.update(cx, |view, cx| {
+                self.library_scan.displayed_progress = Some(progress);
+                self.library_scan.progress_updated_at = Some(Instant::now());
+                self.library_scan.progress_view.update(cx, |view, cx| {
                     view.progress = progress;
                     view.origin = *origin;
                     cx.notify();
                 });
             }
             if action == ScanProgressAction::Show {
-                self.scan_notification_shown = true;
-                let progress_view = self.scan_progress_view.clone();
+                self.library_scan.notification_shown = true;
+                let progress_view = self.library_scan.progress_view.clone();
                 window.push_notification(
                     Notification::new()
                         .with_type(NotificationType::Info)
@@ -2260,8 +2304,9 @@ impl AppView {
                 );
             }
         }
-        self.sync_idle_duration(cx);
-        self.sync_idle_preview(cx);
+    }
+
+    fn poll_gain_sources(&mut self, cx: &mut Context<Self>) {
         let sources = if self.playing.is_some() {
             Some(self.player.gain_sources())
         } else {
@@ -2331,6 +2376,9 @@ impl AppView {
                 Err(_) => {}
             }
         }
+    }
+
+    fn poll_playback_status(&mut self, cx: &mut Context<Self>) {
         if self.playing.is_some() {
             let waiting = self.player.waiting_for_start();
             if waiting != self.waiting_for_start {
@@ -2348,6 +2396,9 @@ impl AppView {
                 cx.notify();
             }
         }
+    }
+
+    fn poll_playback_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Ok(event) = self.player.events.try_recv() {
             match event {
                 Event::Finished(generation) if self.player.is_current(generation) => {
@@ -2404,7 +2455,9 @@ impl AppView {
                 _ => {}
             }
         }
-        self.sync_idle_duration(cx);
+    }
+
+    fn poll_transition_preview(&mut self, cx: &mut Context<Self>) {
         if self.transition_preview.is_some() {
             let finished = if self.playing.is_none() {
                 true
@@ -2425,10 +2478,6 @@ impl AppView {
                 self.transition_preview = None;
                 cx.notify();
             }
-        }
-        self.refresh_details(window, cx);
-        for error in std::mem::take(&mut self.pending_errors) {
-            window.push_notification(error, cx);
         }
     }
 
@@ -4013,7 +4062,7 @@ fn main() {
                 );
                 app.focus.focus(window, cx);
                 cx.observe_window_bounds(window, |view, _, _| {
-                    view.window_observation_pending = Some(Instant::now());
+                    view.window.observation_pending = Some(Instant::now());
                 })
                 .detach();
                 let view = cx.weak_entity();
