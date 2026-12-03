@@ -53,7 +53,8 @@ const CHUNK: usize = 256;
 /// are tried. Case matching depends on the asset source; no directory-wide
 /// case-insensitive search is performed. Missing or invalid PDX data fails
 /// the MDX asset load. PDX is tracked as a loader dependency; existing song
-/// instances retain the bytes they started with.
+/// instances retain the bytes they started with. Processed asset deployments
+/// must include the referenced PDX files alongside their MDX files.
 /// YM2151 effects use a fixed 3.072 MHz clock (48 kHz native
 /// output). Optional experimental speed correction changes pitch and does not
 /// guarantee device synchronization. The output path allocates and uses
