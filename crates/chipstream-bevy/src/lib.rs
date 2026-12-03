@@ -1,1 +1,7 @@
 //! Bevy integration for chipstream.
+//!
+//! The `crossfade` example mixes two VGM files offline. The `streaming` example
+//! renders one VGM on a worker and sends bounded PCM blocks to a Bevy audio
+//! source; pass `--render-only` to either example to run without an audio
+//! device. Streaming currently inserts silence on underrun and does not
+//! synchronize with game time. It is a PoC, not a real-time-safe audio path.
