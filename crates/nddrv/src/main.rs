@@ -83,105 +83,107 @@ const SYSTEM_DEFAULT_AUDIO_DEVICE: &str = "system-default";
 const DEVICE_DEFAULT_SAMPLE_RATE: &str = "device-default";
 const LIBRARY_SCAN_NOTIFICATION_DURATION: Duration = Duration::from_millis(2_500);
 
-fn load_app_config() -> (Option<PathBuf>, Config, Option<String>) {
-    match library::config_path() {
-        Ok(path) => match library::load_config(&path) {
-            Ok(config) => (Some(path), config, None),
-            Err(error) => (None, Config::default(), Some(format!("{error:#}"))),
-        },
-        Err(error) => (None, Config::default(), Some(format!("{error:#}"))),
-    }
-}
+const ALBUM_ANIMATION_DURATION: Duration = Duration::from_millis(180);
 
-fn clipboard_track_path(path: &Path) -> Result<&str, &'static str> {
-    if !path.is_absolute() {
-        return Err("The track path is not absolute.");
-    }
-    path.to_str()
-        .ok_or("The track path cannot be represented as text.")
-}
-
-fn copy_path_menu_item(path: PathBuf, view: WeakEntity<AppView>) -> PopupMenuItem {
-    PopupMenuItem::new("Copy full path").on_click(move |_, window, cx| {
-        match clipboard_track_path(&path) {
-            Ok(path) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
-                let _ = view.update(cx, |view, cx| {
-                    view.status = "Copied full path".into();
-                    cx.notify();
+fn main() {
+    application().with_assets(assets::AllAssets).run(|cx| {
+        init(cx);
+        #[cfg(target_os = "macos")]
+        configure_app_menu(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        Theme::global_mut(cx).notification.placement = Anchor::BottomRight;
+        let (config_path, config, config_error) = load_app_config();
+        let visible = cx.primary_display().map(|display| display.visible_bounds());
+        let bounds = restored_window_bounds(visible, config.window);
+        let initial_size = bounds.get_bounds().size;
+        let window_settings = config.window.unwrap_or(WindowSettings {
+            width: initial_size.width.as_f32(),
+            height: initial_size.height.as_f32(),
+            maximized: false,
+        });
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("nddrv".into()),
+            ..TitleBar::window_options()
+        };
+        open_window(options, cx, |window, cx| {
+            window.set_window_title(APP_TITLE);
+            cx.new(|cx| {
+                let mut app = AppView::new(
+                    window,
+                    cx,
+                    config_path,
+                    config,
+                    config_error,
+                    window_settings,
+                );
+                app.focus.focus(window, cx);
+                cx.observe_window_bounds(window, |view, _, _| {
+                    view.window.observation_pending = Some(Instant::now());
+                })
+                .detach();
+                let view = cx.weak_entity();
+                window.on_window_should_close(cx, move |window, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.player.stop_and_wait();
+                        view.recording_session = None;
+                        view.capture_window_settings(window);
+                        view.save_window_settings();
+                        view.save_music_search(cx);
+                    });
+                    true
                 });
-            }
-            Err(error) => {
-                window.push_notification(error_notification("Cannot copy path", error), cx);
-            }
-        }
-    })
+                let handle = window.window_handle();
+                cx.on_app_quit(move |view, cx| {
+                    view.player.stop_and_wait();
+                    if let Ok(Some(bounds)) = handle.update(cx, |_, window, _| {
+                        window.is_visible().then(|| window.window_bounds())
+                    }) {
+                        view.record_window_bounds(bounds);
+                    }
+                    view.save_window_settings();
+                    view.save_music_search(cx);
+                    async {}
+                })
+                .detach();
+                cx.on_release(|view, cx| {
+                    view.player.stop_and_wait();
+                    view.save_window_settings();
+                    view.save_music_search(cx);
+                })
+                .detach();
+                app.check_for_updates(cx);
+                if !app.config.directories.is_empty() {
+                    app.scan(ScanOrigin::Startup, cx);
+                } else {
+                    app.load_playlist_metadata(ScanOrigin::Background, cx);
+                }
+                app
+            })
+        })
+        .expect("failed to open nddrv window");
+    });
 }
 
-fn chip_colors(ymfm: bool) -> (u32, u32) {
-    if ymfm {
-        (ACCENT_COLOR, 0x102e2d)
-    } else {
-        (0x71418e, 0xffedff)
-    }
+// Application state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Library,
+    Piano,
+    Devices,
 }
 
-fn chip_tag(chip: &ChipTag, dimmed: bool) -> Div {
-    let (background, foreground) = if dimmed {
-        if chip.ymfm {
-            (0x244744, 0x9abdb8)
-        } else {
-            (0x403047, 0xc1adca)
-        }
-    } else {
-        chip_colors(chip.ymfm)
-    };
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .rounded_md()
-        .bg(rgb(background))
-        .text_color(rgb(foreground))
-        .text_xs()
-        .whitespace_nowrap()
-        .child(chip.label())
+#[derive(Clone, Copy)]
+enum DetailsSelection {
+    Music,
+    Playlist,
 }
 
-fn system_tag(system: String) -> Div {
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .py(px(2.))
-        .rounded_md()
-        .bg(rgb(0x3e2f24))
-        .text_xs()
-        .text_color(rgb(0xe0c3a0))
-        .whitespace_nowrap()
-        .child(system)
-}
-
-fn mame_system_row(system: &str) -> Div {
-    div()
-        .w_full()
-        .h(px(patchbay::ROW))
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .ml_4()
-                .flex_1()
-                .min_w_0()
-                .text_sm()
-                .text_color(rgb(0xe4edf2))
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(system.to_owned()),
-        )
-}
-
-fn music_format(path: &Path) -> &'static str {
-    library::track_format(path)
+enum DeviceStatus {
+    Connecting,
+    Connected(Vec<ndsif::CapabilityEntry>),
+    Disconnecting,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,8 +199,6 @@ enum MusicListRow {
     },
 }
 
-const ALBUM_ANIMATION_DURATION: Duration = Duration::from_millis(180);
-
 struct AlbumAnimation {
     directory: PathBuf,
     started: Instant,
@@ -211,235 +211,6 @@ impl AlbumAnimation {
         let t = (elapsed.as_secs_f32() / ALBUM_ANIMATION_DURATION.as_secs_f32()).clamp(0., 1.);
         self.from + (self.to - self.from) * t
     }
-}
-
-fn build_music_list_rows<'a>(
-    track_paths: impl IntoIterator<Item = &'a Path>,
-    filtered_tracks: &[usize],
-    collapsed_albums: &HashSet<PathBuf>,
-) -> Vec<MusicListRow> {
-    let track_paths = track_paths.into_iter().collect::<Vec<_>>();
-    let mut total_counts = HashMap::<PathBuf, usize>::new();
-    for path in &track_paths {
-        if let Some(directory) = path.parent() {
-            *total_counts.entry(directory.to_path_buf()).or_default() += 1;
-        }
-    }
-    let mut visible_counts = HashMap::<PathBuf, usize>::new();
-    for &track_index in filtered_tracks {
-        if let Some(directory) = track_paths[track_index].parent() {
-            *visible_counts.entry(directory.to_path_buf()).or_default() += 1;
-        }
-    }
-
-    let mut rows = Vec::with_capacity(filtered_tracks.len());
-    let mut previous_directory: Option<PathBuf> = None;
-    for (filtered_index, &track_index) in filtered_tracks.iter().enumerate() {
-        let path = track_paths[track_index];
-        let mut collapsed = false;
-        if let Some(directory) = path.parent() {
-            if previous_directory.as_deref() != Some(directory) {
-                rows.push(MusicListRow::Album {
-                    directory: directory.to_path_buf(),
-                    artwork_track: path.to_path_buf(),
-                    visible_track_count: visible_counts[directory],
-                    total_track_count: total_counts[directory],
-                });
-                previous_directory = Some(directory.to_path_buf());
-            }
-            collapsed = collapsed_albums.contains(directory);
-        }
-        if !collapsed {
-            rows.push(MusicListRow::Track { filtered_index });
-        }
-    }
-    rows
-}
-
-fn visible_music_track_indices(rows: &[MusicListRow]) -> Vec<usize> {
-    rows.iter()
-        .filter_map(|row| match row {
-            MusicListRow::Track { filtered_index } => Some(*filtered_index),
-            MusicListRow::Album { .. } => None,
-        })
-        .collect()
-}
-
-fn keep_preview_sources(
-    playing: bool,
-    transitioning: bool,
-    current: Option<&[GainSource]>,
-    playback: Option<&[GainSource]>,
-) -> bool {
-    playing && transitioning && current.is_some() && playback.is_none()
-}
-
-fn piano_transition_ready(
-    snapshot: Result<&visualizer::Snapshot, ()>,
-    mode: visualizer::RollMode,
-    sources_ready: bool,
-    title_pending: bool,
-) -> bool {
-    match snapshot {
-        Err(()) => true,
-        Ok(snapshot) => {
-            !title_pending
-                && sources_ready
-                && snapshot.rate != 0
-                && (mode == visualizer::RollMode::Trail
-                    || !snapshot.scanning
-                    || (!snapshot.preparing
-                        && snapshot.scanned.saturating_sub(snapshot.leading_silence)
-                            >= u64::from(snapshot.rate) * visualizer::WINDOW_SECONDS))
-        }
-    }
-}
-
-fn track_title(
-    id: SharedString,
-    path: &Path,
-    metadata: &TrackMetadata,
-    dimmed: bool,
-    tooltip: String,
-    show_game: bool,
-) -> Stateful<Div> {
-    let (game, title) = Track::display_title_parts(path, metadata);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .min_w_0()
-        .overflow_hidden()
-        .font_weight(FontWeight::SEMIBOLD)
-        .when(dimmed, |label| label.text_color(rgb(0x82919b)))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .when(show_game, |row| {
-            row.when_some(game, |row, game| {
-                row.child(
-                    div()
-                        .min_w_0()
-                        .max_w(relative(1.0))
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(game.to_owned()),
-                )
-                .child(div().flex_shrink_0().child(" / "))
-            })
-        })
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(title),
-        )
-}
-
-fn playback_level_meter(list: &'static str, index: usize, animated: bool) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("{list}-level-meter-{index}")))
-        .flex()
-        .flex_shrink_0()
-        .items_end()
-        .gap(px(2.))
-        .w(px(14.))
-        .h(px(14.))
-        .children((0..4).map(move |bar_index| {
-            let phase = bar_index as f32 * 1.5;
-            let bar = div()
-                .id(SharedString::from(format!(
-                    "{list}-level-meter-{index}-bar-{bar_index}"
-                )))
-                .w(px(2.))
-                .h(px([4., 8., 5., 10.][bar_index]))
-                .rounded_sm()
-                .bg(rgb(ACCENT_COLOR));
-            if animated {
-                bar.with_animation(
-                    SharedString::from(format!("{list}-level-meter-{index}-{bar_index}")),
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    move |bar, progress| {
-                        let level = (progress * std::f32::consts::TAU + phase).sin().abs();
-                        bar.h(px(3. + level * 8.))
-                    },
-                )
-                .into_any_element()
-            } else {
-                bar.into_any_element()
-            }
-        }))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Library,
-    Piano,
-    Devices,
-}
-
-#[derive(Clone, Copy)]
-enum DetailsSelection {
-    Music,
-    Playlist,
-}
-
-fn selection_status(selection: DetailsSelection, music: usize, playlist: usize) -> Option<String> {
-    let (label, count) = match selection {
-        DetailsSelection::Music => ("Music", music),
-        DetailsSelection::Playlist => ("Playlist", playlist),
-    };
-    (count > 1).then(|| format!("{label}: {count} selected"))
-}
-
-enum DeviceStatus {
-    Connecting,
-    Connected(Vec<ndsif::CapabilityEntry>),
-    Disconnecting,
-}
-
-fn connection_action(status: Option<&DeviceStatus>) -> (assets::IconName, &'static str) {
-    match status {
-        Some(DeviceStatus::Connecting) => (assets::IconName::Plug, "Connecting..."),
-        Some(DeviceStatus::Connected(_)) => (assets::IconName::Unplug, "Disconnect"),
-        Some(DeviceStatus::Disconnecting) => (assets::IconName::Unplug, "Disconnecting..."),
-        None => (assets::IconName::Plug, "Connect"),
-    }
-}
-
-fn preferred_mame_device(
-    devices: &[routing::Device],
-    statuses: &HashMap<u64, DeviceStatus>,
-    models: &HashMap<u64, String>,
-) -> Option<u64> {
-    let connected = devices
-        .iter()
-        .filter_map(|device| match statuses.get(&device.id) {
-            Some(DeviceStatus::Connected(capabilities)) => Some((device.id, capabilities)),
-            _ => None,
-        });
-    connected
-        .clone()
-        .find(|(id, capabilities)| {
-            models
-                .get(id)
-                .is_some_and(|model| mame::Plugin::for_device(model, capabilities).is_ok())
-        })
-        .or_else(|| connected.into_iter().next())
-        .map(|(id, _)| id)
-}
-
-fn can_remove_device(
-    id: u64,
-    devices: &[routing::Device],
-    statuses: &HashMap<u64, DeviceStatus>,
-) -> bool {
-    devices.len() > 1
-        && devices.last().is_some_and(|device| device.id != id)
-        && devices.iter().any(|device| device.id == id)
-        && !statuses.contains_key(&id)
 }
 
 #[derive(Clone, Copy)]
@@ -456,144 +227,9 @@ impl ScanOrigin {
     }
 }
 
-fn reported_scan_errors(origin: ScanOrigin, errors: Vec<String>) -> Vec<String> {
-    if origin.reports_errors() {
-        errors
-    } else {
-        Vec::new()
-    }
-}
-
-fn scan_progress_text(origin: ScanOrigin, progress: ScanProgress) -> String {
-    if origin.reports_errors() {
-        format!(
-            "{} files scanned; {} errors",
-            progress.files, progress.errors
-        )
-    } else {
-        format!("{} files scanned", progress.files)
-    }
-}
-
-fn load_or_scan_library(
-    origin: ScanOrigin,
-    dirs: &[PathBuf],
-    cache_path: Option<&Path>,
-    cache_generation: &Mutex<u64>,
-    scan_id: u64,
-    report: impl FnMut(ScanProgress),
-) -> (library::ScanResult, Vec<String>) {
-    let mut cache_errors = Vec::new();
-    let cached = if matches!(origin, ScanOrigin::Startup) {
-        cache_path.and_then(|path| match library::load_library_cache(path, dirs) {
-            Ok(result) => result,
-            Err(error) => {
-                cache_errors.push(format!("Failed to load library cache: {error:#}"));
-                None
-            }
-        })
-    } else {
-        None
-    };
-    let result = cached.unwrap_or_else(|| {
-        let result = library::scan_with_progress(dirs, report);
-        if let Some(path) = cache_path {
-            if result.cacheable {
-                let saved = library::prepare_library_cache(path, dirs, &result).and_then(|temporary| {
-                    let generation = cache_generation.lock().expect("cache generation mutex poisoned");
-                    if *generation == scan_id {
-                        library::publish_library_cache(temporary, path)?;
-                    }
-                    Ok(())
-                });
-                if let Err(error) = saved {
-                    cache_errors.push(format!("Failed to save library cache: {error:#}"));
-                }
-            } else {
-                cache_errors.push(
-                    "Library cache was not saved because the scan could not access some files or folders. Use Rescan for details.".into(),
-                );
-            }
-        }
-        result
-    });
-    (result, cache_errors)
-}
-
 struct DevicePort {
     select: Entity<SelectState<SearchableVec<String>>>,
     _subscription: Subscription,
-}
-
-fn device_port(
-    id: u64,
-    port: &str,
-    ports: &[String],
-    window: &mut Window,
-    cx: &mut Context<AppView>,
-) -> DevicePort {
-    let mut items = ports.to_vec();
-    if !port.is_empty() && !items.iter().any(|item| item == port) {
-        items.push(port.to_owned());
-    }
-    let selected = items.iter().position(|item| item == port);
-    let select = cx.new(|cx| {
-        SelectState::new(
-            SearchableVec::new(items),
-            selected.map(IndexPath::new),
-            window,
-            cx,
-        )
-        .searchable(true)
-    });
-    let subscription = cx.subscribe_in(
-        &select,
-        window,
-        move |view: &mut AppView, select, event, window, cx| {
-            if let SelectEvent::Confirm(Some(port)) = event {
-                let previous = view
-                    .config
-                    .routing
-                    .devices
-                    .iter()
-                    .find(|device| device.id == id)
-                    .map(|device| device.port.clone());
-                if view
-                    .config
-                    .routing
-                    .devices
-                    .iter()
-                    .any(|device| device.id != id && device.port == *port)
-                {
-                    view.pending_errors.push(error_notification(
-                        "NanoDrive port error",
-                        "That serial port is already assigned to another box.",
-                    ));
-                    select.update(cx, |state, cx| match previous {
-                        Some(previous) if !previous.is_empty() => {
-                            state.set_selected_value(&previous, window, cx)
-                        }
-                        _ => state.set_selected_index(None, window, cx),
-                    });
-                } else if let Some(device) = view
-                    .config
-                    .routing
-                    .devices
-                    .iter_mut()
-                    .find(|device| device.id == id)
-                    && device.port != *port
-                {
-                    device.port = port.clone();
-                    view.save();
-                }
-            }
-            cx.notify();
-        },
-    );
-    DevicePort {
-        select,
-        _subscription: subscription,
-    }
 }
 
 struct LibraryScanNotification;
@@ -630,23 +266,6 @@ enum ScanProgressAction {
     None,
 }
 
-fn scan_progress_action(
-    shown: bool,
-    previous: Option<ScanProgress>,
-    current: ScanProgress,
-    elapsed: Option<Duration>,
-) -> ScanProgressAction {
-    if !shown {
-        ScanProgressAction::Show
-    } else if previous != Some(current)
-        && elapsed.is_none_or(|elapsed| elapsed >= Duration::from_secs(1))
-    {
-        ScanProgressAction::Update
-    } else {
-        ScanProgressAction::None
-    }
-}
-
 struct GainControl {
     slider: Entity<SliderState>,
     _subscription: Subscription,
@@ -669,6 +288,49 @@ struct LibraryScanState {
     progress_updated_at: Option<Instant>,
     completed_notification: Option<(usize, Vec<String>)>,
     notification_expires_at: Option<Instant>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct IdlePreviewTarget {
+    path: PathBuf,
+    plan: Option<routing::PlaybackPlan>,
+    looped: bool,
+    settings: library::PlaybackSettings,
+    vgm_settings: library::VgmSettings,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DurationTarget {
+    path: PathBuf,
+    looped: bool,
+    settings: library::PlaybackSettings,
+}
+
+#[derive(Default)]
+struct DurationEstimate {
+    target: Option<DurationTarget>,
+    generation: u64,
+    total: Option<PlaybackDuration>,
+}
+
+impl DurationEstimate {
+    fn set_target(&mut self, target: Option<DurationTarget>) -> Option<(u64, DurationTarget)> {
+        if self.target == target {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.total = None;
+        self.target = target.clone();
+        target.map(|target| (self.generation, target))
+    }
+
+    fn complete(&mut self, generation: u64, duration: PlaybackDuration) -> bool {
+        if self.generation != generation || self.target.is_none() {
+            return false;
+        }
+        self.total = Some(duration);
+        true
+    }
 }
 
 struct AppView {
@@ -771,185 +433,8 @@ struct AppView {
     _poll: Task<()>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct IdlePreviewTarget {
-    path: PathBuf,
-    plan: Option<routing::PlaybackPlan>,
-    looped: bool,
-    settings: library::PlaybackSettings,
-    vgm_settings: library::VgmSettings,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct DurationTarget {
-    path: PathBuf,
-    looped: bool,
-    settings: library::PlaybackSettings,
-}
-
-#[derive(Default)]
-struct DurationEstimate {
-    target: Option<DurationTarget>,
-    generation: u64,
-    total: Option<PlaybackDuration>,
-}
-
-impl DurationEstimate {
-    fn set_target(&mut self, target: Option<DurationTarget>) -> Option<(u64, DurationTarget)> {
-        if self.target == target {
-            return None;
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.total = None;
-        self.target = target.clone();
-        target.map(|target| (self.generation, target))
-    }
-
-    fn complete(&mut self, generation: u64, duration: PlaybackDuration) -> bool {
-        if self.generation != generation || self.target.is_none() {
-            return false;
-        }
-        self.total = Some(duration);
-        true
-    }
-}
-
-fn audio_device_options(
-    devices: &[(String, String)],
-    selected: Option<&str>,
-    filter_linux: bool,
-    input: bool,
-) -> Vec<(SharedString, SharedString)> {
-    let pipewire_available = devices.iter().any(|(id, _)| id.starts_with("pipewire:"));
-    let visible: Vec<_> = devices
-        .iter()
-        .filter(|(id, _)| {
-            if !filter_linux || selected == Some(id.as_str()) {
-                return true;
-            }
-            if pipewire_available {
-                return id.starts_with("pipewire:")
-                    && !matches!(
-                        id.as_str(),
-                        "pipewire:input_default" | "pipewire:output_default"
-                    )
-                    && (input || id != "pipewire:sink_default");
-            }
-            let Some(pcm) = id.strip_prefix("alsa:") else {
-                return true;
-            };
-            if matches!(pcm, "pipewire" | "pulse" | "jack") || pcm.starts_with("plughw:") {
-                return true;
-            }
-            if let Some(device) = pcm.strip_prefix("hw:") {
-                return !devices
-                    .iter()
-                    .any(|(id, _)| id == &format!("alsa:plughw:{device}"));
-            }
-            false
-        })
-        .collect();
-    let mut name_counts = HashMap::new();
-    for (_, name) in &visible {
-        *name_counts.entry(name.as_str()).or_insert(0usize) += 1;
-    }
-    let mut options: Vec<(SharedString, SharedString)> =
-        vec![(SYSTEM_DEFAULT_AUDIO_DEVICE.into(), "System default".into())];
-    for (id, name) in visible {
-        let label = if id == "pipewire:sink_default" {
-            "System output (monitor)".to_owned()
-        } else if name_counts.get(name.as_str()).copied().unwrap_or(0) > 1 {
-            format!("{name} ({id})")
-        } else {
-            name.clone()
-        };
-        options.push((id.clone().into(), label.into()));
-    }
-    if let Some(selected) = selected
-        && !options.iter().any(|(value, _)| value.as_ref() == selected)
-    {
-        options.push((
-            selected.to_owned().into(),
-            format!("Unavailable ({selected})").into(),
-        ));
-    }
-    options
-}
-
-fn show_all_audio_devices_field(show_all: Rc<Cell<bool>>) -> SettingField<bool> {
-    let get = show_all.clone();
-    SettingField::checkbox(
-        move |_| get.get(),
-        move |value, cx| {
-            show_all.set(value);
-            cx.refresh_windows();
-        },
-    )
-}
-
-fn setting_path_display(
-    id: &'static str,
-    path: Option<&Path>,
-    placeholder: &'static str,
-    placeholder_tooltip: &'static str,
-    cx: &App,
-) -> Stateful<Div> {
-    let text = path.map_or_else(|| placeholder.to_owned(), |path| path.display().to_string());
-    let tooltip = if path.is_some() {
-        text.clone()
-    } else {
-        placeholder_tooltip.to_owned()
-    };
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .flex_1()
-        .min_w_0()
-        .h(px(32.))
-        .px_3()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().input)
-        .bg(cx.theme().input_background())
-        .text_sm()
-        .when(path.is_none(), |this| {
-            this.text_color(cx.theme().muted_foreground)
-        })
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis_start()
-                .whitespace_nowrap()
-                .child(text),
-        )
-}
-
-fn audio_sample_rate_options(
-    rates: &[u32],
-    selected: Option<u32>,
-) -> Vec<(SharedString, SharedString)> {
-    let mut options = vec![(DEVICE_DEFAULT_SAMPLE_RATE.into(), "Device default".into())];
-    options.extend(
-        rates
-            .iter()
-            .map(|rate| (rate.to_string().into(), format!("{rate} Hz").into())),
-    );
-    if let Some(rate) = selected
-        && !rates.contains(&rate)
-    {
-        options.push((
-            rate.to_string().into(),
-            format!("Unavailable ({rate} Hz)").into(),
-        ));
-    }
-    options
-}
-
 impl AppView {
+    // Initialization and persistence.
     fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1243,11 +728,6 @@ impl AppView {
         }
     }
 
-    fn save_music_search(&mut self, cx: &App) {
-        self.config.music_search = Some(snapshot_music_search(&self.query.read(cx).content()));
-        self.save();
-    }
-
     fn capture_window_settings(&mut self, window: &Window) {
         if window.is_visible() {
             self.record_window_bounds(window.window_bounds());
@@ -1255,6 +735,53 @@ impl AppView {
         }
     }
 
+    fn save_music_search(&mut self, cx: &App) {
+        self.config.music_search = Some(snapshot_music_search(&self.query.read(cx).content()));
+        self.save();
+    }
+
+    fn choose_recording_folder(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let selection = cx
+                .background_spawn(async { rfd::FileDialog::new().pick_folder() })
+                .await;
+            if let Some(path) = selection {
+                let _ = this.update(cx, |view, cx| {
+                    view.config.recording.output_directory = Some(path);
+                    view.save();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn choose_ym2608_rhythm_rom(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let selection = cx
+                .background_spawn(async { rfd::FileDialog::new().pick_file() })
+                .await;
+            if let Some(path) = selection {
+                let _ = this.update(cx, |view, cx| match path.canonicalize() {
+                    Ok(path) => {
+                        view.config.general.ym2608_rhythm_rom = Some(path);
+                        view.save();
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        view.pending_errors.push(error_notification(
+                            "Cannot open YM2608 rhythm ROM",
+                            format!("{}: {error}", path.display()),
+                        ));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    // Library and playlist.
     fn update_filter(&mut self, cx: &mut Context<Self>) {
         self.album_animation = None;
         let input = self.query.read(cx);
@@ -1466,6 +993,162 @@ impl AppView {
         cx.notify();
     }
 
+    fn select_all_tracks(&mut self) {
+        let visible = self.visible_music_track_indices();
+        select_range(
+            &mut self.selected_tracks,
+            visible
+                .iter()
+                .map(|&index| self.tracks[self.filtered_tracks[index]].path.clone()),
+            false,
+        );
+        if self.track_anchor.is_none() {
+            self.track_anchor = visible
+                .first()
+                .map(|&index| self.tracks[self.filtered_tracks[index]].path.clone());
+        }
+        self.update_track_selection_order(None);
+    }
+
+    fn move_track_selection(&mut self, down: bool, extend: bool) {
+        let visible = self.visible_music_track_indices();
+        let current = self.track_selection_order.last().and_then(|path| {
+            self.filtered_tracks
+                .iter()
+                .position(|&index| &self.tracks[index].path == path)
+                .and_then(|index| {
+                    visible
+                        .iter()
+                        .position(|&visible_index| visible_index == index)
+                })
+        });
+        let anchor = self
+            .track_anchor
+            .as_ref()
+            .filter(|_| current.is_some())
+            .and_then(|path| {
+                self.filtered_tracks
+                    .iter()
+                    .position(|&index| &self.tracks[index].path == path)
+                    .and_then(|index| {
+                        visible
+                            .iter()
+                            .position(|&visible_index| visible_index == index)
+                    })
+            });
+        let current = list_cursor_index(current, visible.len());
+        let Some((index, anchor)) =
+            list_selection_target(current, anchor, visible.len(), down, extend)
+        else {
+            return;
+        };
+        let filtered_index = visible[index];
+        let anchor_filtered_index = visible[anchor];
+        let path = self.tracks[self.filtered_tracks[filtered_index]]
+            .path
+            .clone();
+        select_range(
+            &mut self.selected_tracks,
+            inclusive_range(anchor, index)
+                .map(|row| self.tracks[self.filtered_tracks[visible[row]]].path.clone()),
+            false,
+        );
+        self.track_anchor = Some(
+            self.tracks[self.filtered_tracks[anchor_filtered_index]]
+                .path
+                .clone(),
+        );
+        self.update_track_selection_order(Some(&path));
+        if let Some(row) = self.music_rows.iter().position(
+            |row| matches!(row, MusicListRow::Track { filtered_index: row_index } if *row_index == filtered_index),
+        ) {
+            self.library_scroll.scroll_to_reveal_item(row);
+        }
+    }
+
+    fn visible_music_track_indices(&self) -> Vec<usize> {
+        visible_music_track_indices(&self.music_rows)
+            .into_iter()
+            .filter(|&index| {
+                self.tracks[self.filtered_tracks[index]]
+                    .path
+                    .parent()
+                    .is_none_or(|directory| !self.collapsed_albums.contains(directory))
+            })
+            .collect()
+    }
+
+    fn update_track_selection_order(&mut self, touched: Option<&PathBuf>) {
+        update_selection_order(
+            &mut self.track_selection_order,
+            &self.selected_tracks,
+            self.filtered_tracks
+                .iter()
+                .map(|&index| self.tracks[index].path.clone()),
+            touched,
+        );
+        self.details_selection = DetailsSelection::Music;
+    }
+
+    fn select_all_queue(&mut self) {
+        select_range(
+            &mut self.selected_queue,
+            0..self.config.playlist.len(),
+            false,
+        );
+        if self.queue_anchor.is_none() && !self.config.playlist.is_empty() {
+            self.queue_anchor = Some(0);
+        }
+        self.update_queue_selection_order(None);
+    }
+
+    fn move_queue_selection(&mut self, down: bool, extend: bool) {
+        let current = self.queue_selection_order.last().copied();
+        let anchor = self.queue_anchor.filter(|_| current.is_some());
+        let current = list_cursor_index(current, self.config.playlist.len());
+        let Some((index, anchor)) =
+            list_selection_target(current, anchor, self.config.playlist.len(), down, extend)
+        else {
+            return;
+        };
+        select_range(
+            &mut self.selected_queue,
+            inclusive_range(anchor, index),
+            false,
+        );
+        self.queue_anchor = Some(anchor);
+        self.update_queue_selection_order(Some(index));
+        self.queue_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
+    fn select_queue_row(&mut self, index: usize) {
+        select_item(&mut self.selected_queue, index, false);
+        self.queue_anchor = Some(index);
+        self.update_queue_selection_order(Some(index));
+        self.queue_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
+    fn delete_queue_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.selected_queue.iter().min().copied() else {
+            return;
+        };
+        self.remove_queue_selection(false, cx);
+        if !self.config.playlist.is_empty() {
+            self.select_queue_row(index.min(self.config.playlist.len() - 1));
+        }
+    }
+
+    fn update_queue_selection_order(&mut self, touched: Option<usize>) {
+        update_selection_order(
+            &mut self.queue_selection_order,
+            &self.selected_queue,
+            0..self.config.playlist.len(),
+            touched.as_ref(),
+        );
+        self.details_selection = DetailsSelection::Playlist;
+    }
     fn update_directory_tree(&mut self) {
         self.visible_directories =
             library::visible_directories(&self.directories, &self.expanded_directories);
@@ -1680,80 +1363,194 @@ impl AppView {
         .detach();
     }
 
-    fn choose_recording_folder(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let selection = cx
-                .background_spawn(async { rfd::FileDialog::new().pick_folder() })
-                .await;
-            if let Some(path) = selection {
-                let _ = this.update(cx, |view, cx| {
-                    view.config.recording.output_directory = Some(path);
-                    view.save();
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+    fn remove_directory(&mut self, root: &PathBuf, cx: &mut Context<Self>) {
+        self.config
+            .directories
+            .retain(|directory| directory != root);
+        self.expanded_directories.remove(root);
+        self.directories.retain(|directory| &directory.root != root);
+        if self
+            .selected_directory
+            .as_ref()
+            .is_some_and(|selected| !self.directories.iter().any(|entry| &entry.path == selected))
+        {
+            self.selected_directory = None;
+            self.config.selected_library_directory = None;
+            self.pending_library_selection = None;
+        }
+        self.update_directory_tree();
+        self.update_filter(cx);
+        self.save();
+        self.scan(ScanOrigin::Background, cx);
     }
 
-    fn choose_ym2608_rhythm_rom(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let selection = cx
-                .background_spawn(async { rfd::FileDialog::new().pick_file() })
-                .await;
-            if let Some(path) = selection {
-                let _ = this.update(cx, |view, cx| match path.canonicalize() {
-                    Ok(path) => {
-                        view.config.general.ym2608_rhythm_rom = Some(path);
-                        view.save();
-                        cx.notify();
-                    }
-                    Err(error) => {
-                        view.pending_errors.push(error_notification(
-                            "Cannot open YM2608 rhythm ROM",
-                            format!("{}: {error}", path.display()),
-                        ));
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
+    fn clear_album_artwork(&mut self, cx: &mut Context<Self>) {
+        self.album_artwork_generation = self.album_artwork_generation.wrapping_add(1);
+        self.album_artwork_loading.clear();
+        self.album_artwork_loaded.clear();
+        for (_, image) in self.album_artwork.drain() {
+            cx.drop_image(image, None);
+        }
     }
 
-    fn choose_mame_home(&mut self, cx: &mut Context<Self>) {
+    fn ensure_album_artwork(
+        &mut self,
+        directory: PathBuf,
+        track_path: PathBuf,
+        size: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (directory.clone(), size);
+        if self.album_artwork_loaded.contains(&key)
+            || !self.album_artwork_loading.insert(key.clone())
+        {
+            return;
+        }
+        let generation = self.album_artwork_generation;
         cx.spawn(async move |this, cx| {
-            let selection = cx
-                .background_spawn(async { rfd::FileDialog::new().pick_folder() })
+            let found = cx
+                .background_spawn(async move { library::find_artwork(&track_path) })
                 .await;
-            if let Some(path) = selection {
-                let _ = this.update(cx, |view, cx| match path.canonicalize() {
-                    Ok(path) => {
-                        if view.mame_server.is_some() {
-                            view.pending_errors.push(error_notification(
-                                "Cannot change MAME HOME",
-                                "Stop the MAME server before changing MAME HOME.",
-                            ));
-                            cx.notify();
-                            return;
+            let result = match found {
+                Ok(None) => Ok(None),
+                Ok(Some(path)) => {
+                    let load = this.update(cx, |view, cx| {
+                        if view.album_artwork_generation != generation {
+                            return None;
                         }
-                        view.config.general.mame_home = Some(path);
-                        view.save();
-                        cx.notify();
+                        let future: std::pin::Pin<
+                            Box<dyn std::future::Future<Output = _> + Send + 'static>,
+                        > = Box::pin(ImgResourceLoader::load(path.into(), cx));
+                        Some(future)
+                    });
+                    match load {
+                        Ok(Some(load)) => match cx.background_spawn(load).await {
+                            Ok(image) => cx
+                                .background_spawn(async move { artwork::resize(image, size) })
+                                .await
+                                .map(Some)
+                                .map_err(|error| error.to_string()),
+                            Err(error) => Err(error.to_string()),
+                        },
+                        _ => return,
                     }
-                    Err(error) => {
-                        view.pending_errors.push(error_notification(
-                            "Cannot open MAME HOME",
-                            format!("{}: {error}", path.display()),
-                        ));
-                        cx.notify();
+                }
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let _ = this.update(cx, |view, cx| {
+                if view.album_artwork_generation != generation {
+                    return;
+                }
+                view.album_artwork_loading.remove(&key);
+                view.album_artwork_loaded.insert(key.clone());
+                match result {
+                    Ok(Some(image)) => {
+                        view.album_artwork.insert(key, image);
                     }
-                });
-            }
+                    Ok(None) => {}
+                    Err(error) => view.pending_errors.push(error_notification(
+                        "Artwork error",
+                        format!("{}: {error}", directory.display()),
+                    )),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
+    fn refresh_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = details_target(
+            self.playing,
+            &self.config.playlist,
+            &self.track_selection_order,
+            &self.queue_selection_order,
+            self.details_selection,
+        )
+        .cloned();
+        let artwork_size = artwork::target_size(window.scale_factor());
+        if target == self.details_path && artwork_size == self.details_artwork_size {
+            return;
+        }
+        self.details_request = self.details_request.wrapping_add(1);
+        let request = self.details_request;
+        if target != self.details_path {
+            if let Some(image) = self.details_artwork.take() {
+                cx.drop_image(image, Some(window));
+            }
+            self.details_path = target.clone();
+        }
+        self.details_artwork_size = artwork_size;
+        self.details_artwork_error = false;
+        self.details_artwork_loading = target.is_some();
+        cx.notify();
+        let Some(path) = target else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let search_path = path.clone();
+            let search = cx
+                .background_spawn(async move { library::find_artwork(&search_path) })
+                .await;
+            let result = match search {
+                Ok(Some(artwork_path)) => {
+                    let load = this.update(cx, |view, cx| {
+                        if view.details_request != request {
+                            return None;
+                        }
+                        let future: std::pin::Pin<
+                            Box<dyn std::future::Future<Output = _> + Send + 'static>,
+                        > = Box::pin(ImgResourceLoader::load(artwork_path.into(), cx));
+                        Some(future)
+                    });
+                    match load {
+                        Ok(Some(load)) => {
+                            let decoded = cx.background_spawn(load).await;
+                            match decoded {
+                                Ok(image) => cx
+                                    .background_spawn(async move {
+                                        artwork::resize(image, artwork_size)
+                                    })
+                                    .await
+                                    .map(Some)
+                                    .map_err(|error| (false, error.to_string())),
+                                Err(error) => Err((false, error.to_string())),
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err((true, format!("{error:#}"))),
+            };
+            let _ = this.update(cx, |view, cx| {
+                if view.details_request != request || view.details_path.as_ref() != Some(&path) {
+                    return;
+                }
+                view.details_artwork_loading = false;
+                match result {
+                    Ok(artwork) => {
+                        if let Some(old) = std::mem::replace(&mut view.details_artwork, artwork) {
+                            cx.drop_image(old, None);
+                        }
+                    }
+                    Err((directory_error, error)) => {
+                        view.details_artwork_error = true;
+                        if directory_error || view.details_artwork.is_some() {
+                            view.pending_errors.push(error_notification(
+                                "Artwork error",
+                                format!("{}: {error}", path.display()),
+                            ));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // Playback and preview.
     fn stop_playback(&mut self, cx: &mut Context<Self>) {
         self.player.stop();
         self.recording_session = None;
@@ -2028,6 +1825,490 @@ impl AppView {
         cx.notify();
     }
 
+    fn now_playing_title(&self) -> String {
+        if let Some(index) = self.playing {
+            self.config
+                .playlist
+                .get(index)
+                .and_then(|path| {
+                    self.track_by_path
+                        .get(path)
+                        .map(|&index| &self.tracks[index])
+                        .or_else(|| self.playlist_tracks.get(path))
+                })
+                .map(|track| track.display_title_for(self.config.general.vgm_metadata_language))
+                .unwrap_or_else(|| self.playing_title.clone())
+        } else {
+            "No track playing".into()
+        }
+    }
+
+    fn piano_title(&self) -> String {
+        if self.playing.is_some() {
+            return self.now_playing_title();
+        }
+        let Some(path) = self.config.playlist.first() else {
+            return "No track playing".into();
+        };
+        self.track_by_path
+            .get(path)
+            .map(|&index| {
+                self.tracks[index].display_title_for(self.config.general.vgm_metadata_language)
+            })
+            .or_else(|| {
+                self.playlist_tracks
+                    .get(path)
+                    .map(|track| track.display_title_for(self.config.general.vgm_metadata_language))
+            })
+            .unwrap_or_else(|| Track::format_display_title(path, &Default::default()))
+    }
+
+    fn piano_artist(&self) -> Option<String> {
+        let path = if let Some(index) = self.playing {
+            self.config.playlist.get(index)
+        } else {
+            self.config.playlist.first()
+        }?;
+        let track = self
+            .track_by_path
+            .get(path)
+            .map(|&index| &self.tracks[index])
+            .or_else(|| self.playlist_tracks.get(path))?;
+        track
+            .metadata_for(self.config.general.vgm_metadata_language)
+            .artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|artist| !artist.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn playback_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let active = self.playing.is_some();
+        let play_label = if active && self.playing_hardware {
+            "Pause unavailable during NanoDrive playback"
+        } else if !active {
+            "Play (F5)"
+        } else if self.paused {
+            "Resume (F5)"
+        } else {
+            "Pause"
+        };
+        let play_icon = if active && !self.paused {
+            assets::IconName::Pause
+        } else {
+            assets::IconName::Play
+        };
+        let accent = ButtonCustomVariant::new(cx)
+            .color(rgb(ACCENT_COLOR).into())
+            .foreground(rgb(0xffffff).into())
+            .hover(rgb(0x269c94).into())
+            .active(rgb(0x208b84).into());
+        let previous = adjacent_track(self.playing, self.config.playlist.len(), false);
+        let next = adjacent_track(self.playing, self.config.playlist.len(), true);
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("transport-previous")
+                    .icon(assets::IconName::SkipBack)
+                    .tooltip("Previous track")
+                    .accessibility_label("Previous track")
+                    .disabled(previous.is_none() || self.mame_server.is_some())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(index) = previous {
+                            view.play(index, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("transport-play")
+                    .icon(play_icon)
+                    .tooltip(play_label)
+                    .accessibility_label(play_label)
+                    .custom(accent)
+                    .disabled(
+                        self.mame_server.is_some()
+                            || (!active && self.config.playlist.is_empty())
+                            || (active && self.playing_hardware),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.playing.is_some() && !view.playing_hardware {
+                            view.paused = !view.paused;
+                            view.player.set_paused(view.paused);
+                            view.status = if view.paused {
+                                "Paused".into()
+                            } else {
+                                "Playing".into()
+                            };
+                            cx.notify();
+                        } else if view.playing.is_none() && !view.config.playlist.is_empty() {
+                            view.play(0, cx);
+                        }
+                    })),
+            )
+            .when(
+                self.config.recording.enabled || self.recording_session.is_some(),
+                |panel| {
+                    panel.child(
+                        Button::new("transport-record")
+                            .icon(assets::IconName::Mic)
+                            .custom(accent)
+                            .tooltip(if self.recording_session.is_some() {
+                                "Recording"
+                            } else {
+                                "Record and play"
+                            })
+                            .accessibility_label("Record and play")
+                            .toggled(self.recording_session.is_some())
+                            .disabled(
+                                self.config.playlist.is_empty()
+                                    || self.recording_session.is_some()
+                                    || self.mame_server.is_some(),
+                            )
+                            .when(self.recording_session.is_some(), |button| {
+                                button.bg(rgb(0x9c3d46)).text_color(rgb(0xffe7e7))
+                            })
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if view.device_status.values().any(|status| {
+                                    matches!(
+                                        status,
+                                        DeviceStatus::Connecting | DeviceStatus::Disconnecting
+                                    )
+                                }) {
+                                    view.play(view.playing.unwrap_or(0), cx);
+                                    return;
+                                }
+                                view.recording_session = Some(view.config.recording.clone());
+                                view.play(view.playing.unwrap_or(0), cx);
+                            })),
+                    )
+                },
+            )
+            .child(
+                Button::new("transport-next")
+                    .icon(assets::IconName::SkipForward)
+                    .tooltip("Next track")
+                    .accessibility_label("Next track")
+                    .disabled(next.is_none() || self.mame_server.is_some())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(index) = next {
+                            view.play(index, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("transport-stop")
+                    .icon(assets::IconName::Square)
+                    .tooltip("Stop (Shift+F5)")
+                    .accessibility_label("Stop")
+                    .custom(accent)
+                    .disabled(!active)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.stop_playback(cx);
+                    })),
+            )
+            .child(
+                Button::new("transport-loop")
+                    .icon(assets::IconName::Repeat2)
+                    .tooltip(if self.looped {
+                        "Loop indefinitely".to_string()
+                    } else {
+                        format!(
+                            "Play {} times, then fade out for {} ms",
+                            self.config.playback.loop_count, self.config.playback.fadeout_millis
+                        )
+                    })
+                    .accessibility_label("Follow song loop points")
+                    .toggled(self.looped)
+                    .when(self.looped, |button| button.custom(accent))
+                    .disabled(active)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.looped = !view.looped;
+                        view.sync_idle_duration(cx);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    // Devices and routing.
+    fn choose_mame_home(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let selection = cx
+                .background_spawn(async { rfd::FileDialog::new().pick_folder() })
+                .await;
+            if let Some(path) = selection {
+                let _ = this.update(cx, |view, cx| match path.canonicalize() {
+                    Ok(path) => {
+                        if view.mame_server.is_some() {
+                            view.pending_errors.push(error_notification(
+                                "Cannot change MAME HOME",
+                                "Stop the MAME server before changing MAME HOME.",
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                        view.config.general.mame_home = Some(path);
+                        view.save();
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        view.pending_errors.push(error_notification(
+                            "Cannot open MAME HOME",
+                            format!("{}: {error}", path.display()),
+                        ));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_ports(&mut self, cx: &mut Context<Self>) {
+        if self.scanning_ports {
+            return;
+        }
+        match self.device_service.scan_ports() {
+            Ok(()) => self.scanning_ports = true,
+            Err(error) => self.pending_errors.push(error_notification(
+                "Serial port scan error",
+                format!("{error:#}"),
+            )),
+        }
+        cx.notify();
+    }
+
+    fn available_devices(&self) -> HashMap<u64, Vec<ndsif::CapabilityEntry>> {
+        self.device_status
+            .iter()
+            .filter_map(|(&id, status)| match status {
+                DeviceStatus::Connected(entries) => Some((id, entries.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn refresh_routing(&mut self, reset: bool) {
+        let available = self.available_devices();
+        if reset {
+            self.routing.reset(&self.config.routing.devices, &available);
+        } else {
+            self.routing
+                .refresh(&self.config.routing.devices, &available);
+        }
+        self.selected_source = None;
+    }
+
+    fn add_empty_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .config
+            .routing
+            .devices
+            .iter()
+            .map(|device| device.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+        else {
+            self.pending_errors.push(error_notification(
+                "Could not add NanoDrive",
+                "No more device IDs are available",
+            ));
+            return;
+        };
+        self.config.routing.devices.push(routing::Device {
+            id,
+            name: String::new(),
+            port: String::new(),
+            baud_rate: device::BAUD_RATE,
+        });
+        self.device_ports
+            .insert(id, device_port(id, "", &self.available_ports, window, cx));
+        self.save();
+    }
+
+    fn connect_device(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.playing.is_some() || self.mame_server.is_some() {
+            self.pending_errors.push(error_notification(
+                "NanoDrive error",
+                "Stop playback or the MAME server before changing devices.",
+            ));
+            cx.notify();
+            return;
+        }
+        let Some(device) = self
+            .config
+            .routing
+            .devices
+            .iter()
+            .find(|device| device.id == id)
+            .cloned()
+        else {
+            self.pending_errors.push(error_notification(
+                "NanoDrive error",
+                "Device no longer exists",
+            ));
+            cx.notify();
+            return;
+        };
+        let result = if matches!(
+            self.device_status.get(&id),
+            Some(DeviceStatus::Connected(_))
+        ) {
+            self.device_service
+                .disconnect(id)
+                .map(|_| DeviceStatus::Disconnecting)
+        } else {
+            let Some(port) = self
+                .device_ports
+                .get(&id)
+                .and_then(|state| state.select.read(cx).selected_value().cloned())
+            else {
+                self.pending_errors.push(error_notification(
+                    "NanoDrive connection error",
+                    "Select a serial port.",
+                ));
+                cx.notify();
+                return;
+            };
+            if self
+                .config
+                .routing
+                .devices
+                .iter()
+                .any(|other| other.id != id && other.port == port)
+            {
+                self.pending_errors.push(error_notification(
+                    "NanoDrive connection error",
+                    "That serial port is already assigned to another box.",
+                ));
+                cx.notify();
+                return;
+            }
+            let mut device = device;
+            device.port = port;
+            if let Some(saved) = self
+                .config
+                .routing
+                .devices
+                .iter_mut()
+                .find(|saved| saved.id == id)
+            {
+                *saved = device.clone();
+            }
+            self.save();
+            self.device_service
+                .connect(device)
+                .map(|_| DeviceStatus::Connecting)
+        };
+        match result {
+            Ok(status) => {
+                self.device_status.insert(id, status);
+                self.suggestion_index = 0;
+                self.update_filter(cx);
+            }
+            Err(error) => self.pending_errors.push(error_notification(
+                "NanoDrive connection error",
+                format!("{error:#}"),
+            )),
+        }
+        cx.notify();
+    }
+
+    fn remove_device(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.device_status.contains_key(&id) {
+            self.pending_errors.push(error_notification(
+                "Cannot remove NanoDrive",
+                "Disconnect the device first.",
+            ));
+        } else if !can_remove_device(id, &self.config.routing.devices, &self.device_status) {
+            self.pending_errors.push(error_notification(
+                "Cannot remove NanoDrive",
+                "The last NanoDrive box must be kept for new connections.",
+            ));
+        } else {
+            self.config.routing.devices.retain(|device| device.id != id);
+            self.device_ports.remove(&id);
+            self.save();
+        }
+        cx.notify();
+    }
+
+    fn assign_source(
+        &mut self,
+        target: Option<(u64, routing::ChipInstance)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((chip, source)) = self.selected_source else {
+            self.pending_errors.push(error_notification(
+                "Routing error",
+                "Select a source first.",
+            ));
+            cx.notify();
+            return;
+        };
+        if let Some((id, instance)) = target {
+            let supported = matches!(self.device_status.get(&id),
+                Some(DeviceStatus::Connected(entries)) if chip.advertised(instance, entries));
+            if !supported {
+                self.pending_errors.push(error_notification(
+                    "Routing error",
+                    "The device is disconnected or does not advertise this chip instance.",
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        let available = self.available_devices();
+        match self.routing.set_route(
+            chip,
+            source,
+            target,
+            &self.config.routing.devices,
+            &available,
+        ) {
+            Ok(()) => self.selected_source = None,
+            Err(error) => self
+                .pending_errors
+                .push(error_notification("Routing error", format!("{error:#}"))),
+        }
+        cx.notify();
+    }
+
+    fn select_preferred_mame_device(&mut self) {
+        if self.mame_server.is_none() {
+            self.mame_device = preferred_mame_device(
+                &self.config.routing.devices,
+                &self.device_status,
+                &self.device_models,
+            );
+        }
+    }
+
+    fn mame_route(&self) -> Option<Result<mame::Plugin, &'static str>> {
+        let id = self.mame_device?;
+        if !self
+            .config
+            .routing
+            .devices
+            .iter()
+            .any(|device| device.id == id)
+        {
+            return None;
+        }
+        let Some(DeviceStatus::Connected(capabilities)) = self.device_status.get(&id) else {
+            return None;
+        };
+        Some(match self.device_models.get(&id) {
+            Some(model) => mame::Plugin::for_device(model, capabilities),
+            None => Err("NanoDrive model information is unavailable."),
+        })
+    }
+
+    // Event polling.
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.poll_window(window, cx);
         self.poll_mame(cx);
@@ -2480,1247 +2761,6 @@ impl AppView {
             }
         }
     }
-
-    fn clear_album_artwork(&mut self, cx: &mut Context<Self>) {
-        self.album_artwork_generation = self.album_artwork_generation.wrapping_add(1);
-        self.album_artwork_loading.clear();
-        self.album_artwork_loaded.clear();
-        for (_, image) in self.album_artwork.drain() {
-            cx.drop_image(image, None);
-        }
-    }
-
-    fn ensure_album_artwork(
-        &mut self,
-        directory: PathBuf,
-        track_path: PathBuf,
-        size: u32,
-        cx: &mut Context<Self>,
-    ) {
-        let key = (directory.clone(), size);
-        if self.album_artwork_loaded.contains(&key)
-            || !self.album_artwork_loading.insert(key.clone())
-        {
-            return;
-        }
-        let generation = self.album_artwork_generation;
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move { library::find_artwork(&track_path) })
-                .await;
-            let result = match found {
-                Ok(None) => Ok(None),
-                Ok(Some(path)) => {
-                    let load = this.update(cx, |view, cx| {
-                        if view.album_artwork_generation != generation {
-                            return None;
-                        }
-                        let future: std::pin::Pin<
-                            Box<dyn std::future::Future<Output = _> + Send + 'static>,
-                        > = Box::pin(ImgResourceLoader::load(path.into(), cx));
-                        Some(future)
-                    });
-                    match load {
-                        Ok(Some(load)) => match cx.background_spawn(load).await {
-                            Ok(image) => cx
-                                .background_spawn(async move { artwork::resize(image, size) })
-                                .await
-                                .map(Some)
-                                .map_err(|error| error.to_string()),
-                            Err(error) => Err(error.to_string()),
-                        },
-                        _ => return,
-                    }
-                }
-                Err(error) => Err(format!("{error:#}")),
-            };
-            let _ = this.update(cx, |view, cx| {
-                if view.album_artwork_generation != generation {
-                    return;
-                }
-                view.album_artwork_loading.remove(&key);
-                view.album_artwork_loaded.insert(key.clone());
-                match result {
-                    Ok(Some(image)) => {
-                        view.album_artwork.insert(key, image);
-                    }
-                    Ok(None) => {}
-                    Err(error) => view.pending_errors.push(error_notification(
-                        "Artwork error",
-                        format!("{}: {error}", directory.display()),
-                    )),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn refresh_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = details_target(
-            self.playing,
-            &self.config.playlist,
-            &self.track_selection_order,
-            &self.queue_selection_order,
-            self.details_selection,
-        )
-        .cloned();
-        let artwork_size = artwork::target_size(window.scale_factor());
-        if target == self.details_path && artwork_size == self.details_artwork_size {
-            return;
-        }
-        self.details_request = self.details_request.wrapping_add(1);
-        let request = self.details_request;
-        if target != self.details_path {
-            if let Some(image) = self.details_artwork.take() {
-                cx.drop_image(image, Some(window));
-            }
-            self.details_path = target.clone();
-        }
-        self.details_artwork_size = artwork_size;
-        self.details_artwork_error = false;
-        self.details_artwork_loading = target.is_some();
-        cx.notify();
-        let Some(path) = target else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let search_path = path.clone();
-            let search = cx
-                .background_spawn(async move { library::find_artwork(&search_path) })
-                .await;
-            let result = match search {
-                Ok(Some(artwork_path)) => {
-                    let load = this.update(cx, |view, cx| {
-                        if view.details_request != request {
-                            return None;
-                        }
-                        let future: std::pin::Pin<
-                            Box<dyn std::future::Future<Output = _> + Send + 'static>,
-                        > = Box::pin(ImgResourceLoader::load(artwork_path.into(), cx));
-                        Some(future)
-                    });
-                    match load {
-                        Ok(Some(load)) => {
-                            let decoded = cx.background_spawn(load).await;
-                            match decoded {
-                                Ok(image) => cx
-                                    .background_spawn(async move {
-                                        artwork::resize(image, artwork_size)
-                                    })
-                                    .await
-                                    .map(Some)
-                                    .map_err(|error| (false, error.to_string())),
-                                Err(error) => Err((false, error.to_string())),
-                            }
-                        }
-                        _ => return,
-                    }
-                }
-                Ok(None) => Ok(None),
-                Err(error) => Err((true, format!("{error:#}"))),
-            };
-            let _ = this.update(cx, |view, cx| {
-                if view.details_request != request || view.details_path.as_ref() != Some(&path) {
-                    return;
-                }
-                view.details_artwork_loading = false;
-                match result {
-                    Ok(artwork) => {
-                        if let Some(old) = std::mem::replace(&mut view.details_artwork, artwork) {
-                            cx.drop_image(old, None);
-                        }
-                    }
-                    Err((directory_error, error)) => {
-                        view.details_artwork_error = true;
-                        if directory_error || view.details_artwork.is_some() {
-                            view.pending_errors.push(error_notification(
-                                "Artwork error",
-                                format!("{}: {error}", path.display()),
-                            ));
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn now_playing_title(&self) -> String {
-        if let Some(index) = self.playing {
-            self.config
-                .playlist
-                .get(index)
-                .and_then(|path| {
-                    self.track_by_path
-                        .get(path)
-                        .map(|&index| &self.tracks[index])
-                        .or_else(|| self.playlist_tracks.get(path))
-                })
-                .map(|track| track.display_title_for(self.config.general.vgm_metadata_language))
-                .unwrap_or_else(|| self.playing_title.clone())
-        } else {
-            "No track playing".into()
-        }
-    }
-
-    fn piano_title(&self) -> String {
-        if self.playing.is_some() {
-            return self.now_playing_title();
-        }
-        let Some(path) = self.config.playlist.first() else {
-            return "No track playing".into();
-        };
-        self.track_by_path
-            .get(path)
-            .map(|&index| {
-                self.tracks[index].display_title_for(self.config.general.vgm_metadata_language)
-            })
-            .or_else(|| {
-                self.playlist_tracks
-                    .get(path)
-                    .map(|track| track.display_title_for(self.config.general.vgm_metadata_language))
-            })
-            .unwrap_or_else(|| Track::format_display_title(path, &Default::default()))
-    }
-
-    fn piano_artist(&self) -> Option<String> {
-        let path = if let Some(index) = self.playing {
-            self.config.playlist.get(index)
-        } else {
-            self.config.playlist.first()
-        }?;
-        let track = self
-            .track_by_path
-            .get(path)
-            .map(|&index| &self.tracks[index])
-            .or_else(|| self.playlist_tracks.get(path))?;
-        track
-            .metadata_for(self.config.general.vgm_metadata_language)
-            .artist
-            .as_deref()
-            .map(str::trim)
-            .filter(|artist| !artist.is_empty())
-            .map(str::to_owned)
-    }
-
-    fn playback_buttons(&self, cx: &mut Context<Self>) -> Div {
-        let active = self.playing.is_some();
-        let play_label = if active && self.playing_hardware {
-            "Pause unavailable during NanoDrive playback"
-        } else if !active {
-            "Play (F5)"
-        } else if self.paused {
-            "Resume (F5)"
-        } else {
-            "Pause"
-        };
-        let play_icon = if active && !self.paused {
-            assets::IconName::Pause
-        } else {
-            assets::IconName::Play
-        };
-        let accent = ButtonCustomVariant::new(cx)
-            .color(rgb(ACCENT_COLOR).into())
-            .foreground(rgb(0xffffff).into())
-            .hover(rgb(0x269c94).into())
-            .active(rgb(0x208b84).into());
-        let previous = adjacent_track(self.playing, self.config.playlist.len(), false);
-        let next = adjacent_track(self.playing, self.config.playlist.len(), true);
-        div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                Button::new("transport-previous")
-                    .icon(assets::IconName::SkipBack)
-                    .tooltip("Previous track")
-                    .accessibility_label("Previous track")
-                    .disabled(previous.is_none() || self.mame_server.is_some())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(index) = previous {
-                            view.play(index, cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("transport-play")
-                    .icon(play_icon)
-                    .tooltip(play_label)
-                    .accessibility_label(play_label)
-                    .custom(accent)
-                    .disabled(
-                        self.mame_server.is_some()
-                            || (!active && self.config.playlist.is_empty())
-                            || (active && self.playing_hardware),
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if view.playing.is_some() && !view.playing_hardware {
-                            view.paused = !view.paused;
-                            view.player.set_paused(view.paused);
-                            view.status = if view.paused {
-                                "Paused".into()
-                            } else {
-                                "Playing".into()
-                            };
-                            cx.notify();
-                        } else if view.playing.is_none() && !view.config.playlist.is_empty() {
-                            view.play(0, cx);
-                        }
-                    })),
-            )
-            .when(
-                self.config.recording.enabled || self.recording_session.is_some(),
-                |panel| {
-                    panel.child(
-                        Button::new("transport-record")
-                            .icon(assets::IconName::Mic)
-                            .custom(accent)
-                            .tooltip(if self.recording_session.is_some() {
-                                "Recording"
-                            } else {
-                                "Record and play"
-                            })
-                            .accessibility_label("Record and play")
-                            .toggled(self.recording_session.is_some())
-                            .disabled(
-                                self.config.playlist.is_empty()
-                                    || self.recording_session.is_some()
-                                    || self.mame_server.is_some(),
-                            )
-                            .when(self.recording_session.is_some(), |button| {
-                                button.bg(rgb(0x9c3d46)).text_color(rgb(0xffe7e7))
-                            })
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if view.device_status.values().any(|status| {
-                                    matches!(
-                                        status,
-                                        DeviceStatus::Connecting | DeviceStatus::Disconnecting
-                                    )
-                                }) {
-                                    view.play(view.playing.unwrap_or(0), cx);
-                                    return;
-                                }
-                                view.recording_session = Some(view.config.recording.clone());
-                                view.play(view.playing.unwrap_or(0), cx);
-                            })),
-                    )
-                },
-            )
-            .child(
-                Button::new("transport-next")
-                    .icon(assets::IconName::SkipForward)
-                    .tooltip("Next track")
-                    .accessibility_label("Next track")
-                    .disabled(next.is_none() || self.mame_server.is_some())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(index) = next {
-                            view.play(index, cx);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("transport-stop")
-                    .icon(assets::IconName::Square)
-                    .tooltip("Stop (Shift+F5)")
-                    .accessibility_label("Stop")
-                    .custom(accent)
-                    .disabled(!active)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.stop_playback(cx);
-                    })),
-            )
-            .child(
-                Button::new("transport-loop")
-                    .icon(assets::IconName::Repeat2)
-                    .tooltip(if self.looped {
-                        "Loop indefinitely".to_string()
-                    } else {
-                        format!(
-                            "Play {} times, then fade out for {} ms",
-                            self.config.playback.loop_count, self.config.playback.fadeout_millis
-                        )
-                    })
-                    .accessibility_label("Follow song loop points")
-                    .toggled(self.looped)
-                    .when(self.looped, |button| button.custom(accent))
-                    .disabled(active)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.looped = !view.looped;
-                        view.sync_idle_duration(cx);
-                        cx.notify();
-                    })),
-            )
-    }
-
-    fn remove_directory(&mut self, root: &PathBuf, cx: &mut Context<Self>) {
-        self.config
-            .directories
-            .retain(|directory| directory != root);
-        self.expanded_directories.remove(root);
-        self.directories.retain(|directory| &directory.root != root);
-        if self
-            .selected_directory
-            .as_ref()
-            .is_some_and(|selected| !self.directories.iter().any(|entry| &entry.path == selected))
-        {
-            self.selected_directory = None;
-            self.config.selected_library_directory = None;
-            self.pending_library_selection = None;
-        }
-        self.update_directory_tree();
-        self.update_filter(cx);
-        self.save();
-        self.scan(ScanOrigin::Background, cx);
-    }
-
-    fn refresh_ports(&mut self, cx: &mut Context<Self>) {
-        if self.scanning_ports {
-            return;
-        }
-        match self.device_service.scan_ports() {
-            Ok(()) => self.scanning_ports = true,
-            Err(error) => self.pending_errors.push(error_notification(
-                "Serial port scan error",
-                format!("{error:#}"),
-            )),
-        }
-        cx.notify();
-    }
-
-    fn available_devices(&self) -> HashMap<u64, Vec<ndsif::CapabilityEntry>> {
-        self.device_status
-            .iter()
-            .filter_map(|(&id, status)| match status {
-                DeviceStatus::Connected(entries) => Some((id, entries.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn refresh_routing(&mut self, reset: bool) {
-        let available = self.available_devices();
-        if reset {
-            self.routing.reset(&self.config.routing.devices, &available);
-        } else {
-            self.routing
-                .refresh(&self.config.routing.devices, &available);
-        }
-        self.selected_source = None;
-    }
-
-    fn add_empty_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .config
-            .routing
-            .devices
-            .iter()
-            .map(|device| device.id)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-        else {
-            self.pending_errors.push(error_notification(
-                "Could not add NanoDrive",
-                "No more device IDs are available",
-            ));
-            return;
-        };
-        self.config.routing.devices.push(routing::Device {
-            id,
-            name: String::new(),
-            port: String::new(),
-            baud_rate: device::BAUD_RATE,
-        });
-        self.device_ports
-            .insert(id, device_port(id, "", &self.available_ports, window, cx));
-        self.save();
-    }
-
-    fn connect_device(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.playing.is_some() || self.mame_server.is_some() {
-            self.pending_errors.push(error_notification(
-                "NanoDrive error",
-                "Stop playback or the MAME server before changing devices.",
-            ));
-            cx.notify();
-            return;
-        }
-        let Some(device) = self
-            .config
-            .routing
-            .devices
-            .iter()
-            .find(|device| device.id == id)
-            .cloned()
-        else {
-            self.pending_errors.push(error_notification(
-                "NanoDrive error",
-                "Device no longer exists",
-            ));
-            cx.notify();
-            return;
-        };
-        let result = if matches!(
-            self.device_status.get(&id),
-            Some(DeviceStatus::Connected(_))
-        ) {
-            self.device_service
-                .disconnect(id)
-                .map(|_| DeviceStatus::Disconnecting)
-        } else {
-            let Some(port) = self
-                .device_ports
-                .get(&id)
-                .and_then(|state| state.select.read(cx).selected_value().cloned())
-            else {
-                self.pending_errors.push(error_notification(
-                    "NanoDrive connection error",
-                    "Select a serial port.",
-                ));
-                cx.notify();
-                return;
-            };
-            if self
-                .config
-                .routing
-                .devices
-                .iter()
-                .any(|other| other.id != id && other.port == port)
-            {
-                self.pending_errors.push(error_notification(
-                    "NanoDrive connection error",
-                    "That serial port is already assigned to another box.",
-                ));
-                cx.notify();
-                return;
-            }
-            let mut device = device;
-            device.port = port;
-            if let Some(saved) = self
-                .config
-                .routing
-                .devices
-                .iter_mut()
-                .find(|saved| saved.id == id)
-            {
-                *saved = device.clone();
-            }
-            self.save();
-            self.device_service
-                .connect(device)
-                .map(|_| DeviceStatus::Connecting)
-        };
-        match result {
-            Ok(status) => {
-                self.device_status.insert(id, status);
-                self.suggestion_index = 0;
-                self.update_filter(cx);
-            }
-            Err(error) => self.pending_errors.push(error_notification(
-                "NanoDrive connection error",
-                format!("{error:#}"),
-            )),
-        }
-        cx.notify();
-    }
-
-    fn remove_device(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.device_status.contains_key(&id) {
-            self.pending_errors.push(error_notification(
-                "Cannot remove NanoDrive",
-                "Disconnect the device first.",
-            ));
-        } else if !can_remove_device(id, &self.config.routing.devices, &self.device_status) {
-            self.pending_errors.push(error_notification(
-                "Cannot remove NanoDrive",
-                "The last NanoDrive box must be kept for new connections.",
-            ));
-        } else {
-            self.config.routing.devices.retain(|device| device.id != id);
-            self.device_ports.remove(&id);
-            self.save();
-        }
-        cx.notify();
-    }
-
-    fn assign_source(
-        &mut self,
-        target: Option<(u64, routing::ChipInstance)>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((chip, source)) = self.selected_source else {
-            self.pending_errors.push(error_notification(
-                "Routing error",
-                "Select a source first.",
-            ));
-            cx.notify();
-            return;
-        };
-        if let Some((id, instance)) = target {
-            let supported = matches!(self.device_status.get(&id),
-                Some(DeviceStatus::Connected(entries)) if chip.advertised(instance, entries));
-            if !supported {
-                self.pending_errors.push(error_notification(
-                    "Routing error",
-                    "The device is disconnected or does not advertise this chip instance.",
-                ));
-                cx.notify();
-                return;
-            }
-        }
-        let available = self.available_devices();
-        match self.routing.set_route(
-            chip,
-            source,
-            target,
-            &self.config.routing.devices,
-            &available,
-        ) {
-            Ok(()) => self.selected_source = None,
-            Err(error) => self
-                .pending_errors
-                .push(error_notification("Routing error", format!("{error:#}"))),
-        }
-        cx.notify();
-    }
-
-    fn select_preferred_mame_device(&mut self) {
-        if self.mame_server.is_none() {
-            self.mame_device = preferred_mame_device(
-                &self.config.routing.devices,
-                &self.device_status,
-                &self.device_models,
-            );
-        }
-    }
-
-    fn mame_route(&self) -> Option<Result<mame::Plugin, &'static str>> {
-        let id = self.mame_device?;
-        if !self
-            .config
-            .routing
-            .devices
-            .iter()
-            .any(|device| device.id == id)
-        {
-            return None;
-        }
-        let Some(DeviceStatus::Connected(capabilities)) = self.device_status.get(&id) else {
-            return None;
-        };
-        Some(match self.device_models.get(&id) {
-            Some(model) => mame::Plugin::for_device(model, capabilities),
-            None => Err("NanoDrive model information is unavailable."),
-        })
-    }
-
-    fn select_all_tracks(&mut self) {
-        let visible = self.visible_music_track_indices();
-        select_range(
-            &mut self.selected_tracks,
-            visible
-                .iter()
-                .map(|&index| self.tracks[self.filtered_tracks[index]].path.clone()),
-            false,
-        );
-        if self.track_anchor.is_none() {
-            self.track_anchor = visible
-                .first()
-                .map(|&index| self.tracks[self.filtered_tracks[index]].path.clone());
-        }
-        self.update_track_selection_order(None);
-    }
-
-    fn move_track_selection(&mut self, down: bool, extend: bool) {
-        let visible = self.visible_music_track_indices();
-        let current = self.track_selection_order.last().and_then(|path| {
-            self.filtered_tracks
-                .iter()
-                .position(|&index| &self.tracks[index].path == path)
-                .and_then(|index| {
-                    visible
-                        .iter()
-                        .position(|&visible_index| visible_index == index)
-                })
-        });
-        let anchor = self
-            .track_anchor
-            .as_ref()
-            .filter(|_| current.is_some())
-            .and_then(|path| {
-                self.filtered_tracks
-                    .iter()
-                    .position(|&index| &self.tracks[index].path == path)
-                    .and_then(|index| {
-                        visible
-                            .iter()
-                            .position(|&visible_index| visible_index == index)
-                    })
-            });
-        let current = list_cursor_index(current, visible.len());
-        let Some((index, anchor)) =
-            list_selection_target(current, anchor, visible.len(), down, extend)
-        else {
-            return;
-        };
-        let filtered_index = visible[index];
-        let anchor_filtered_index = visible[anchor];
-        let path = self.tracks[self.filtered_tracks[filtered_index]]
-            .path
-            .clone();
-        select_range(
-            &mut self.selected_tracks,
-            inclusive_range(anchor, index)
-                .map(|row| self.tracks[self.filtered_tracks[visible[row]]].path.clone()),
-            false,
-        );
-        self.track_anchor = Some(
-            self.tracks[self.filtered_tracks[anchor_filtered_index]]
-                .path
-                .clone(),
-        );
-        self.update_track_selection_order(Some(&path));
-        if let Some(row) = self.music_rows.iter().position(
-            |row| matches!(row, MusicListRow::Track { filtered_index: row_index } if *row_index == filtered_index),
-        ) {
-            self.library_scroll.scroll_to_reveal_item(row);
-        }
-    }
-
-    fn visible_music_track_indices(&self) -> Vec<usize> {
-        visible_music_track_indices(&self.music_rows)
-            .into_iter()
-            .filter(|&index| {
-                self.tracks[self.filtered_tracks[index]]
-                    .path
-                    .parent()
-                    .is_none_or(|directory| !self.collapsed_albums.contains(directory))
-            })
-            .collect()
-    }
-
-    fn update_track_selection_order(&mut self, touched: Option<&PathBuf>) {
-        update_selection_order(
-            &mut self.track_selection_order,
-            &self.selected_tracks,
-            self.filtered_tracks
-                .iter()
-                .map(|&index| self.tracks[index].path.clone()),
-            touched,
-        );
-        self.details_selection = DetailsSelection::Music;
-    }
-
-    fn select_all_queue(&mut self) {
-        select_range(
-            &mut self.selected_queue,
-            0..self.config.playlist.len(),
-            false,
-        );
-        if self.queue_anchor.is_none() && !self.config.playlist.is_empty() {
-            self.queue_anchor = Some(0);
-        }
-        self.update_queue_selection_order(None);
-    }
-
-    fn move_queue_selection(&mut self, down: bool, extend: bool) {
-        let current = self.queue_selection_order.last().copied();
-        let anchor = self.queue_anchor.filter(|_| current.is_some());
-        let current = list_cursor_index(current, self.config.playlist.len());
-        let Some((index, anchor)) =
-            list_selection_target(current, anchor, self.config.playlist.len(), down, extend)
-        else {
-            return;
-        };
-        select_range(
-            &mut self.selected_queue,
-            inclusive_range(anchor, index),
-            false,
-        );
-        self.queue_anchor = Some(anchor);
-        self.update_queue_selection_order(Some(index));
-        self.queue_scroll
-            .scroll_to_item(index, ScrollStrategy::Nearest);
-    }
-
-    fn select_queue_row(&mut self, index: usize) {
-        select_item(&mut self.selected_queue, index, false);
-        self.queue_anchor = Some(index);
-        self.update_queue_selection_order(Some(index));
-        self.queue_scroll
-            .scroll_to_item(index, ScrollStrategy::Nearest);
-    }
-
-    fn delete_queue_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_queue.iter().min().copied() else {
-            return;
-        };
-        self.remove_queue_selection(false, cx);
-        if !self.config.playlist.is_empty() {
-            self.select_queue_row(index.min(self.config.playlist.len() - 1));
-        }
-    }
-
-    fn update_queue_selection_order(&mut self, touched: Option<usize>) {
-        update_selection_order(
-            &mut self.queue_selection_order,
-            &self.selected_queue,
-            0..self.config.playlist.len(),
-            touched.as_ref(),
-        );
-        self.details_selection = DetailsSelection::Playlist;
-    }
-}
-
-fn renumber_connected_devices(
-    devices: &mut [routing::Device],
-    models: &HashMap<u64, String>,
-) -> bool {
-    let mut counts = HashMap::<&str, usize>::new();
-    let mut used = HashSet::new();
-    let mut changed = false;
-    for device in devices {
-        if let Some(model) = models.get(&device.id) {
-            let count = counts.entry(model).or_default();
-            let name = loop {
-                *count += 1;
-                let candidate = if *count == 1 {
-                    model.clone()
-                } else {
-                    format!("{model} #{}", *count)
-                };
-                if !used.contains(&candidate)
-                    && (candidate == *model || !models.values().any(|other| other == &candidate))
-                {
-                    break candidate;
-                }
-            };
-            used.insert(name.clone());
-            if device.name != name {
-                device.name = name;
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
-fn details_target<'a>(
-    playing: Option<usize>,
-    playlist: &'a [PathBuf],
-    selected_music: &'a [PathBuf],
-    selected_queue: &[usize],
-    selection: DetailsSelection,
-) -> Option<&'a PathBuf> {
-    let music = || selected_music.last();
-    let queue = || selected_queue.last().and_then(|index| playlist.get(*index));
-    playing
-        .and_then(|index| playlist.get(index))
-        .or_else(|| match selection {
-            DetailsSelection::Music => music().or_else(queue),
-            DetailsSelection::Playlist => queue().or_else(music),
-        })
-}
-
-#[cfg(test)]
-fn unsupported_chips(
-    chips: &[ChipTag],
-    connections: &[routing::Connection],
-    statuses: &HashMap<u64, DeviceStatus>,
-    ay_emulation: bool,
-) -> Vec<String> {
-    let plan = routing::RoutingPlan::new(
-        connections,
-        library::VgmSettings {
-            ay8910_ym2149: ay_emulation,
-        },
-    );
-    unsupported_chips_with_plan(chips, &plan, statuses)
-}
-
-fn piano_route_label(source: &GainSource) -> Option<(String, String)> {
-    match &source.target {
-        Some(routing::Target::Hardware {
-            device_id,
-            chip,
-            instance,
-        }) if source.hardware => {
-            let name = source
-                .target_device_name
-                .clone()
-                .unwrap_or_else(|| format!("NanoDrive (device {device_id})"));
-            Some((
-                format!("ND #{}", instance.number() + 1),
-                format!("Route: {name} / {} #{}", chip.name(), instance.number() + 1),
-            ))
-        }
-        Some(routing::Target::Software {
-            chip: routing::SoftwareTarget::Ym2149,
-            instance,
-        }) if !source.hardware && !source.visual_only => Some((
-            format!("YM2149 #{}", instance.number() + 1),
-            format!("Output: YM2149 #{} (software)", instance.number() + 1),
-        )),
-        Some(routing::Target::Software {
-            chip: routing::SoftwareTarget::Native(Chip::Ay8910),
-            instance,
-        }) if !source.hardware && !source.visual_only => Some((
-            format!("AY8910 #{}", instance.number() + 1),
-            format!("Output: AY8910 #{} (software)", instance.number() + 1),
-        )),
-        _ if source.hardware => {
-            Some(("ND".into(), "Route: NanoDrive (details unavailable)".into()))
-        }
-        _ => None,
-    }
-}
-
-#[derive(Default)]
-struct RoutingLabels {
-    emulation: bool,
-    devices: Vec<(u64, String)>,
-}
-
-impl RoutingLabels {
-    fn add_device(&mut self, id: u64, name: String) {
-        if !self.devices.iter().any(|(existing, _)| *existing == id) {
-            self.devices.push((id, name));
-        }
-    }
-
-    fn finish(self) -> Option<Vec<String>> {
-        let mut labels = Vec::new();
-        if self.emulation {
-            labels.push("Emulation".to_owned());
-        }
-        labels.extend(self.devices.into_iter().map(|(_, name)| name));
-        (!labels.is_empty()).then_some(labels)
-    }
-}
-
-fn planned_routing_labels(
-    chips: &[ChipTag],
-    plan: &routing::RoutingPlan,
-    devices: &[routing::Device],
-    statuses: &HashMap<u64, DeviceStatus>,
-) -> Option<Vec<String>> {
-    if !unsupported_chips_with_plan(chips, plan, statuses).is_empty() {
-        return None;
-    }
-    let mut labels = RoutingLabels::default();
-    for tag in chips {
-        let instances = routing::ChipInstance::ALL.get(..tag.instances)?;
-        if instances.is_empty() {
-            return None;
-        }
-        for instance in instances {
-            let assignment = plan.assignments().iter().find(|assignment| {
-                Track::chip_name(&assignment.source.chip) == tag.name
-                    && assignment.source.instance == *instance
-            })?;
-            match &assignment.target {
-                routing::Target::Hardware { device_id, .. } => {
-                    if !matches!(statuses.get(device_id), Some(DeviceStatus::Connected(_))) {
-                        return None;
-                    }
-                    let device = devices.iter().find(|device| device.id == *device_id)?;
-                    labels.add_device(*device_id, device.name.clone());
-                }
-                routing::Target::Software { .. } => labels.emulation = true,
-                routing::Target::Silent => return None,
-            }
-        }
-    }
-    labels.finish()
-}
-
-fn playback_routing_labels(sources: &[GainSource]) -> Option<Vec<String>> {
-    let mut labels = RoutingLabels::default();
-    for source in sources.iter().filter(|source| !source.visual_only) {
-        match &source.target {
-            Some(routing::Target::Hardware { device_id, .. }) if source.hardware => {
-                labels.add_device(
-                    *device_id,
-                    source
-                        .target_device_name
-                        .clone()
-                        .unwrap_or_else(|| format!("NanoDrive (device {device_id})")),
-                );
-            }
-            Some(routing::Target::Software { .. }) if !source.hardware => labels.emulation = true,
-            _ => return None,
-        }
-    }
-    labels.finish()
-}
-
-fn piano_gain_panel_height(chip_rows: usize, slider_rows: usize) -> f32 {
-    // Two borders, vertical padding, a 20px heading, and an 8px gap per row.
-    let rows = if chip_rows == 0 && slider_rows == 0 {
-        28.
-    } else {
-        chip_rows as f32 * 28. + slider_rows as f32 * 32.
-    };
-    (46. + rows).min(400.)
-}
-
-fn piano_channel_panel_height(chip_rows: usize, channel_rows: usize) -> f32 {
-    let rows = if chip_rows == 0 && channel_rows == 0 {
-        24.
-    } else {
-        chip_rows as f32 * 24. + channel_rows as f32 * 29.
-    };
-    46. + rows
-}
-
-fn piano_gain_route_label(chip: &Chip, sources: &[GainSource]) -> Option<(String, String)> {
-    let sources: Vec<_> = sources
-        .iter()
-        .filter(|source| source.chip == *chip && !source.visual_only)
-        .collect();
-    if sources.len() == 1 {
-        let source = sources[0];
-        return piano_route_label(source).map(|(label, tooltip)| {
-            if source.hardware {
-                (
-                    format!("{label} fixed"),
-                    format!("{tooltip}\nNanoDrive gain is fixed."),
-                )
-            } else {
-                (label, tooltip)
-            }
-        });
-    }
-
-    let hardware = sources.iter().filter(|source| source.hardware).count();
-    let software = sources.len() - hardware;
-    let has_assignment = sources
-        .iter()
-        .any(|source| piano_route_label(source).is_some());
-    if !has_assignment {
-        return None;
-    }
-    let label = if hardware > 0 && software > 0 {
-        "ND fixed + SW".to_owned()
-    } else if hardware > 0 {
-        format!("ND x{hardware} fixed")
-    } else if sources.iter().all(|source| {
-        matches!(
-            source.target,
-            Some(routing::Target::Software {
-                chip: routing::SoftwareTarget::Ym2149,
-                ..
-            })
-        )
-    }) {
-        format!("YM2149 x{software}")
-    } else if sources.iter().all(|source| {
-        matches!(
-            source.target,
-            Some(routing::Target::Software {
-                chip: routing::SoftwareTarget::Native(Chip::Ay8910),
-                ..
-            })
-        )
-    }) {
-        format!("AY8910 x{software}")
-    } else {
-        "SW mixed".to_owned()
-    };
-    let mut details: Vec<_> = sources
-        .iter()
-        .map(|source| {
-            let detail = piano_route_label(source)
-                .map_or_else(|| "Output: software".to_owned(), |(_, tooltip)| tooltip);
-            format!("#{}: {detail}", source.instance as u8 + 1)
-        })
-        .collect();
-    if hardware > 0 {
-        details.push(if software > 0 {
-            "Chip gain applies only to software; NanoDrive gain is fixed.".to_owned()
-        } else {
-            "NanoDrive gain is fixed.".to_owned()
-        });
-    }
-    Some((label, details.join("\n")))
-}
-
-fn unsupported_chips_with_plan(
-    chips: &[ChipTag],
-    plan: &routing::RoutingPlan,
-    statuses: &HashMap<u64, DeviceStatus>,
-) -> Vec<String> {
-    chips
-        .iter()
-        .filter(|tag| {
-            if tag.software_supported() {
-                return false;
-            }
-            let Some(chip) = routing::HardwareChip::ALL
-                .into_iter()
-                .find(|chip| chip.name() == tag.name)
-            else {
-                return true;
-            };
-            let Some(instances) = routing::ChipInstance::ALL.get(..tag.instances) else {
-                return true;
-            };
-            if instances.is_empty() {
-                return true;
-            }
-            !instances.iter().all(|source| {
-                let assignment = plan.assignment(&routing::Source {
-                    chip: chip.sequencer_chip(),
-                    instance: *source,
-                });
-                match &assignment.target {
-                    routing::Target::Hardware {
-                        device_id,
-                        chip: target_chip,
-                        instance,
-                    } => matches!(
-                        statuses.get(device_id),
-                        Some(DeviceStatus::Connected(entries))
-                            if target_chip.advertised(*instance, entries)
-                    ),
-                    routing::Target::Software {
-                        chip: routing::SoftwareTarget::Ym2149,
-                        ..
-                    } => tag.ym2149_compatible[source.number() as usize],
-                    routing::Target::Software {
-                        chip: routing::SoftwareTarget::Native(Chip::Ay8910),
-                        ..
-                    } => tag.native_ay8910_compatible[source.number() as usize],
-                    routing::Target::Software {
-                        chip: routing::SoftwareTarget::Native(_),
-                        ..
-                    } => tag.software_supported(),
-                    routing::Target::Silent => false,
-                }
-            })
-        })
-        .map(ChipTag::label)
-        .collect()
-}
-
-fn has_connected_nanodrive(statuses: &HashMap<u64, DeviceStatus>) -> bool {
-    statuses
-        .values()
-        .any(|status| matches!(status, DeviceStatus::Connected(_)))
-}
-
-fn nanodrive_chips(statuses: &HashMap<u64, DeviceStatus>) -> HashSet<&'static str> {
-    routing::HardwareChip::ALL
-        .into_iter()
-        .filter(|chip| {
-            statuses.values().any(|status| {
-                if let DeviceStatus::Connected(entries) = status {
-                    routing::ChipInstance::ALL
-                        .into_iter()
-                        .any(|instance| chip.advertised(instance, entries))
-                } else {
-                    false
-                }
-            })
-        })
-        .map(routing::HardwareChip::name)
-        .collect()
-}
-
-fn capability_labels(entries: &[ndsif::CapabilityEntry]) -> Vec<String> {
-    let mut labels: Vec<_> = entries
-        .iter()
-        .map(|entry| {
-            let name = match entry.write_id {
-                0x30 | 0x50 => "SN76489",
-                0x51 => "YM2413",
-                0x52 | 0x53 => "YM2612",
-                0x54 => "YM2151",
-                0x55 | 0xa5 => "YM2203",
-                0x56 => "YM2608",
-                0x58 => "YM2610/B",
-                0x5a => "YM3812",
-                0x5b => "YM3526",
-                0x5c => "Y8950",
-                0x5e | 0x5f => "YMF262",
-                0xa0 => "AY8910",
-                0xd0 => "YMF278B",
-                0xb7 => "OKIM6258",
-                other => {
-                    return format!(
-                        "Unknown target 0x{other:02x} #{}",
-                        u16::from(entry.instance) + 1
-                    );
-                }
-            };
-            format!("{name} #{}", u16::from(entry.instance) + 1)
-        })
-        .collect();
-    labels.sort();
-    labels.dedup();
-    labels
-}
-
-fn scrollbar(id: &'static str, handle: &(impl ScrollbarHandle + Clone)) -> impl IntoElement {
-    div()
-        .id(id)
-        .relative()
-        .w(Scrollbar::width())
-        .h_full()
-        .flex_shrink_0()
-        .child(
-            Scrollbar::vertical(handle)
-                .id(id)
-                .mode(ScrollbarMode::Always)
-                .viewport_from_layout(),
-        )
-}
-
-fn playback_time_parts(elapsed: u64, total: Option<PlaybackDuration>) -> (String, String) {
-    let format_time = |seconds: u64| format!("{}:{:02}", seconds / 60, seconds % 60);
-    let total = match total {
-        Some(PlaybackDuration::Finite(frames)) => {
-            format_time(u64::from(frames) / u64::from(soundlog::vgm::VGM_SAMPLE_RATE))
-        }
-        Some(PlaybackDuration::Unbounded) => "∞".into(),
-        Some(PlaybackDuration::Unknown) => "--:--".into(),
-        None => String::new(),
-    };
-    (format_time(elapsed), total)
-}
-
-fn playback_time_label(elapsed: u64, total: Option<PlaybackDuration>) -> String {
-    let (elapsed, total) = playback_time_parts(elapsed, total);
-    if total.is_empty() {
-        elapsed
-    } else {
-        format!("{elapsed} / {total}")
-    }
-}
-
-fn playback_progress(elapsed: u64, total: Option<PlaybackDuration>) -> Option<f32> {
-    match total {
-        Some(PlaybackDuration::Finite(frames)) if frames > 0 => Some(
-            ((elapsed as f64 * f64::from(soundlog::vgm::VGM_SAMPLE_RATE)) / f64::from(frames))
-                .clamp(0.0, 1.0) as f32,
-        ),
-        _ => None,
-    }
-}
-
-fn playback_state_label(active: bool, paused: bool, waiting: bool) -> &'static str {
-    if !active {
-        "Stopped"
-    } else if paused {
-        "Paused"
-    } else if waiting {
-        "Waiting to play"
-    } else {
-        "Playing"
-    }
 }
 
 impl Render for AppView {
@@ -4027,85 +3067,1054 @@ impl Render for AppView {
     }
 }
 
-fn main() {
-    application().with_assets(assets::AllAssets).run(|cx| {
-        init(cx);
-        #[cfg(target_os = "macos")]
-        configure_app_menu(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        Theme::global_mut(cx).notification.placement = Anchor::BottomRight;
-        let (config_path, config, config_error) = load_app_config();
-        let visible = cx.primary_display().map(|display| display.visible_bounds());
-        let bounds = restored_window_bounds(visible, config.window);
-        let initial_size = bounds.get_bounds().size;
-        let window_settings = config.window.unwrap_or(WindowSettings {
-            width: initial_size.width.as_f32(),
-            height: initial_size.height.as_f32(),
-            maximized: false,
-        });
-        let options = WindowOptions {
-            window_bounds: Some(bounds),
-            window_decorations: Some(WindowDecorations::Client),
-            app_id: Some("nddrv".into()),
-            ..TitleBar::window_options()
+// Configuration and shared presentation helpers.
+fn load_app_config() -> (Option<PathBuf>, Config, Option<String>) {
+    match library::config_path() {
+        Ok(path) => match library::load_config(&path) {
+            Ok(config) => (Some(path), config, None),
+            Err(error) => (None, Config::default(), Some(format!("{error:#}"))),
+        },
+        Err(error) => (None, Config::default(), Some(format!("{error:#}"))),
+    }
+}
+
+fn audio_device_options(
+    devices: &[(String, String)],
+    selected: Option<&str>,
+    filter_linux: bool,
+    input: bool,
+) -> Vec<(SharedString, SharedString)> {
+    let pipewire_available = devices.iter().any(|(id, _)| id.starts_with("pipewire:"));
+    let visible: Vec<_> = devices
+        .iter()
+        .filter(|(id, _)| {
+            if !filter_linux || selected == Some(id.as_str()) {
+                return true;
+            }
+            if pipewire_available {
+                return id.starts_with("pipewire:")
+                    && !matches!(
+                        id.as_str(),
+                        "pipewire:input_default" | "pipewire:output_default"
+                    )
+                    && (input || id != "pipewire:sink_default");
+            }
+            let Some(pcm) = id.strip_prefix("alsa:") else {
+                return true;
+            };
+            if matches!(pcm, "pipewire" | "pulse" | "jack") || pcm.starts_with("plughw:") {
+                return true;
+            }
+            if let Some(device) = pcm.strip_prefix("hw:") {
+                return !devices
+                    .iter()
+                    .any(|(id, _)| id == &format!("alsa:plughw:{device}"));
+            }
+            false
+        })
+        .collect();
+    let mut name_counts = HashMap::new();
+    for (_, name) in &visible {
+        *name_counts.entry(name.as_str()).or_insert(0usize) += 1;
+    }
+    let mut options: Vec<(SharedString, SharedString)> =
+        vec![(SYSTEM_DEFAULT_AUDIO_DEVICE.into(), "System default".into())];
+    for (id, name) in visible {
+        let label = if id == "pipewire:sink_default" {
+            "System output (monitor)".to_owned()
+        } else if name_counts.get(name.as_str()).copied().unwrap_or(0) > 1 {
+            format!("{name} ({id})")
+        } else {
+            name.clone()
         };
-        open_window(options, cx, |window, cx| {
-            window.set_window_title(APP_TITLE);
-            cx.new(|cx| {
-                let mut app = AppView::new(
-                    window,
-                    cx,
-                    config_path,
-                    config,
-                    config_error,
-                    window_settings,
-                );
-                app.focus.focus(window, cx);
-                cx.observe_window_bounds(window, |view, _, _| {
-                    view.window.observation_pending = Some(Instant::now());
-                })
-                .detach();
-                let view = cx.weak_entity();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        view.player.stop_and_wait();
-                        view.recording_session = None;
-                        view.capture_window_settings(window);
-                        view.save_window_settings();
-                        view.save_music_search(cx);
-                    });
-                    true
+        options.push((id.clone().into(), label.into()));
+    }
+    if let Some(selected) = selected
+        && !options.iter().any(|(value, _)| value.as_ref() == selected)
+    {
+        options.push((
+            selected.to_owned().into(),
+            format!("Unavailable ({selected})").into(),
+        ));
+    }
+    options
+}
+
+fn show_all_audio_devices_field(show_all: Rc<Cell<bool>>) -> SettingField<bool> {
+    let get = show_all.clone();
+    SettingField::checkbox(
+        move |_| get.get(),
+        move |value, cx| {
+            show_all.set(value);
+            cx.refresh_windows();
+        },
+    )
+}
+
+fn setting_path_display(
+    id: &'static str,
+    path: Option<&Path>,
+    placeholder: &'static str,
+    placeholder_tooltip: &'static str,
+    cx: &App,
+) -> Stateful<Div> {
+    let text = path.map_or_else(|| placeholder.to_owned(), |path| path.display().to_string());
+    let tooltip = if path.is_some() {
+        text.clone()
+    } else {
+        placeholder_tooltip.to_owned()
+    };
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .h(px(32.))
+        .px_3()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().input)
+        .bg(cx.theme().input_background())
+        .text_sm()
+        .when(path.is_none(), |this| {
+            this.text_color(cx.theme().muted_foreground)
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis_start()
+                .whitespace_nowrap()
+                .child(text),
+        )
+}
+
+fn audio_sample_rate_options(
+    rates: &[u32],
+    selected: Option<u32>,
+) -> Vec<(SharedString, SharedString)> {
+    let mut options = vec![(DEVICE_DEFAULT_SAMPLE_RATE.into(), "Device default".into())];
+    options.extend(
+        rates
+            .iter()
+            .map(|rate| (rate.to_string().into(), format!("{rate} Hz").into())),
+    );
+    if let Some(rate) = selected
+        && !rates.contains(&rate)
+    {
+        options.push((
+            rate.to_string().into(),
+            format!("Unavailable ({rate} Hz)").into(),
+        ));
+    }
+    options
+}
+
+fn chip_colors(ymfm: bool) -> (u32, u32) {
+    if ymfm {
+        (ACCENT_COLOR, 0x102e2d)
+    } else {
+        (0x71418e, 0xffedff)
+    }
+}
+
+fn chip_tag(chip: &ChipTag, dimmed: bool) -> Div {
+    let (background, foreground) = if dimmed {
+        if chip.ymfm {
+            (0x244744, 0x9abdb8)
+        } else {
+            (0x403047, 0xc1adca)
+        }
+    } else {
+        chip_colors(chip.ymfm)
+    };
+    div()
+        .flex_shrink_0()
+        .px_2()
+        .rounded_md()
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
+        .text_xs()
+        .whitespace_nowrap()
+        .child(chip.label())
+}
+
+fn system_tag(system: String) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_2()
+        .py(px(2.))
+        .rounded_md()
+        .bg(rgb(0x3e2f24))
+        .text_xs()
+        .text_color(rgb(0xe0c3a0))
+        .whitespace_nowrap()
+        .child(system)
+}
+
+fn scrollbar(id: &'static str, handle: &(impl ScrollbarHandle + Clone)) -> impl IntoElement {
+    div()
+        .id(id)
+        .relative()
+        .w(Scrollbar::width())
+        .h_full()
+        .flex_shrink_0()
+        .child(
+            Scrollbar::vertical(handle)
+                .id(id)
+                .mode(ScrollbarMode::Always)
+                .viewport_from_layout(),
+        )
+}
+
+// Library and playlist helpers.
+fn clipboard_track_path(path: &Path) -> Result<&str, &'static str> {
+    if !path.is_absolute() {
+        return Err("The track path is not absolute.");
+    }
+    path.to_str()
+        .ok_or("The track path cannot be represented as text.")
+}
+
+fn copy_path_menu_item(path: PathBuf, view: WeakEntity<AppView>) -> PopupMenuItem {
+    PopupMenuItem::new("Copy full path").on_click(move |_, window, cx| {
+        match clipboard_track_path(&path) {
+            Ok(path) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+                let _ = view.update(cx, |view, cx| {
+                    view.status = "Copied full path".into();
+                    cx.notify();
                 });
-                let handle = window.window_handle();
-                cx.on_app_quit(move |view, cx| {
-                    view.player.stop_and_wait();
-                    if let Ok(Some(bounds)) = handle.update(cx, |_, window, _| {
-                        window.is_visible().then(|| window.window_bounds())
-                    }) {
-                        view.record_window_bounds(bounds);
-                    }
-                    view.save_window_settings();
-                    view.save_music_search(cx);
-                    async {}
-                })
-                .detach();
-                cx.on_release(|view, cx| {
-                    view.player.stop_and_wait();
-                    view.save_window_settings();
-                    view.save_music_search(cx);
-                })
-                .detach();
-                app.check_for_updates(cx);
-                if !app.config.directories.is_empty() {
-                    app.scan(ScanOrigin::Startup, cx);
-                } else {
-                    app.load_playlist_metadata(ScanOrigin::Background, cx);
-                }
-                app
+            }
+            Err(error) => {
+                window.push_notification(error_notification("Cannot copy path", error), cx);
+            }
+        }
+    })
+}
+
+fn music_format(path: &Path) -> &'static str {
+    library::track_format(path)
+}
+
+fn build_music_list_rows<'a>(
+    track_paths: impl IntoIterator<Item = &'a Path>,
+    filtered_tracks: &[usize],
+    collapsed_albums: &HashSet<PathBuf>,
+) -> Vec<MusicListRow> {
+    let track_paths = track_paths.into_iter().collect::<Vec<_>>();
+    let mut total_counts = HashMap::<PathBuf, usize>::new();
+    for path in &track_paths {
+        if let Some(directory) = path.parent() {
+            *total_counts.entry(directory.to_path_buf()).or_default() += 1;
+        }
+    }
+    let mut visible_counts = HashMap::<PathBuf, usize>::new();
+    for &track_index in filtered_tracks {
+        if let Some(directory) = track_paths[track_index].parent() {
+            *visible_counts.entry(directory.to_path_buf()).or_default() += 1;
+        }
+    }
+
+    let mut rows = Vec::with_capacity(filtered_tracks.len());
+    let mut previous_directory: Option<PathBuf> = None;
+    for (filtered_index, &track_index) in filtered_tracks.iter().enumerate() {
+        let path = track_paths[track_index];
+        let mut collapsed = false;
+        if let Some(directory) = path.parent() {
+            if previous_directory.as_deref() != Some(directory) {
+                rows.push(MusicListRow::Album {
+                    directory: directory.to_path_buf(),
+                    artwork_track: path.to_path_buf(),
+                    visible_track_count: visible_counts[directory],
+                    total_track_count: total_counts[directory],
+                });
+                previous_directory = Some(directory.to_path_buf());
+            }
+            collapsed = collapsed_albums.contains(directory);
+        }
+        if !collapsed {
+            rows.push(MusicListRow::Track { filtered_index });
+        }
+    }
+    rows
+}
+
+fn visible_music_track_indices(rows: &[MusicListRow]) -> Vec<usize> {
+    rows.iter()
+        .filter_map(|row| match row {
+            MusicListRow::Track { filtered_index } => Some(*filtered_index),
+            MusicListRow::Album { .. } => None,
+        })
+        .collect()
+}
+
+fn selection_status(selection: DetailsSelection, music: usize, playlist: usize) -> Option<String> {
+    let (label, count) = match selection {
+        DetailsSelection::Music => ("Music", music),
+        DetailsSelection::Playlist => ("Playlist", playlist),
+    };
+    (count > 1).then(|| format!("{label}: {count} selected"))
+}
+
+fn details_target<'a>(
+    playing: Option<usize>,
+    playlist: &'a [PathBuf],
+    selected_music: &'a [PathBuf],
+    selected_queue: &[usize],
+    selection: DetailsSelection,
+) -> Option<&'a PathBuf> {
+    let music = || selected_music.last();
+    let queue = || selected_queue.last().and_then(|index| playlist.get(*index));
+    playing
+        .and_then(|index| playlist.get(index))
+        .or_else(|| match selection {
+            DetailsSelection::Music => music().or_else(queue),
+            DetailsSelection::Playlist => queue().or_else(music),
+        })
+}
+
+fn track_title(
+    id: SharedString,
+    path: &Path,
+    metadata: &TrackMetadata,
+    dimmed: bool,
+    tooltip: String,
+    show_game: bool,
+) -> Stateful<Div> {
+    let (game, title) = Track::display_title_parts(path, metadata);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .min_w_0()
+        .overflow_hidden()
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(dimmed, |label| label.text_color(rgb(0x82919b)))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .when(show_game, |row| {
+            row.when_some(game, |row, game| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .max_w(relative(1.0))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(game.to_owned()),
+                )
+                .child(div().flex_shrink_0().child(" / "))
             })
         })
-        .expect("failed to open nddrv window");
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(title),
+        )
+}
+
+fn playback_level_meter(list: &'static str, index: usize, animated: bool) -> impl IntoElement {
+    div()
+        .id(SharedString::from(format!("{list}-level-meter-{index}")))
+        .flex()
+        .flex_shrink_0()
+        .items_end()
+        .gap(px(2.))
+        .w(px(14.))
+        .h(px(14.))
+        .children((0..4).map(move |bar_index| {
+            let phase = bar_index as f32 * 1.5;
+            let bar = div()
+                .id(SharedString::from(format!(
+                    "{list}-level-meter-{index}-bar-{bar_index}"
+                )))
+                .w(px(2.))
+                .h(px([4., 8., 5., 10.][bar_index]))
+                .rounded_sm()
+                .bg(rgb(ACCENT_COLOR));
+            if animated {
+                bar.with_animation(
+                    SharedString::from(format!("{list}-level-meter-{index}-{bar_index}")),
+                    Animation::new(Duration::from_millis(900)).repeat(),
+                    move |bar, progress| {
+                        let level = (progress * std::f32::consts::TAU + phase).sin().abs();
+                        bar.h(px(3. + level * 8.))
+                    },
+                )
+                .into_any_element()
+            } else {
+                bar.into_any_element()
+            }
+        }))
+}
+
+fn reported_scan_errors(origin: ScanOrigin, errors: Vec<String>) -> Vec<String> {
+    if origin.reports_errors() {
+        errors
+    } else {
+        Vec::new()
+    }
+}
+
+fn scan_progress_text(origin: ScanOrigin, progress: ScanProgress) -> String {
+    if origin.reports_errors() {
+        format!(
+            "{} files scanned; {} errors",
+            progress.files, progress.errors
+        )
+    } else {
+        format!("{} files scanned", progress.files)
+    }
+}
+
+fn load_or_scan_library(
+    origin: ScanOrigin,
+    dirs: &[PathBuf],
+    cache_path: Option<&Path>,
+    cache_generation: &Mutex<u64>,
+    scan_id: u64,
+    report: impl FnMut(ScanProgress),
+) -> (library::ScanResult, Vec<String>) {
+    let mut cache_errors = Vec::new();
+    let cached = if matches!(origin, ScanOrigin::Startup) {
+        cache_path.and_then(|path| match library::load_library_cache(path, dirs) {
+            Ok(result) => result,
+            Err(error) => {
+                cache_errors.push(format!("Failed to load library cache: {error:#}"));
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let result = cached.unwrap_or_else(|| {
+        let result = library::scan_with_progress(dirs, report);
+        if let Some(path) = cache_path {
+            if result.cacheable {
+                let saved = library::prepare_library_cache(path, dirs, &result).and_then(|temporary| {
+                    let generation = cache_generation.lock().expect("cache generation mutex poisoned");
+                    if *generation == scan_id {
+                        library::publish_library_cache(temporary, path)?;
+                    }
+                    Ok(())
+                });
+                if let Err(error) = saved {
+                    cache_errors.push(format!("Failed to save library cache: {error:#}"));
+                }
+            } else {
+                cache_errors.push(
+                    "Library cache was not saved because the scan could not access some files or folders. Use Rescan for details.".into(),
+                );
+            }
+        }
+        result
     });
+    (result, cache_errors)
+}
+
+fn scan_progress_action(
+    shown: bool,
+    previous: Option<ScanProgress>,
+    current: ScanProgress,
+    elapsed: Option<Duration>,
+) -> ScanProgressAction {
+    if !shown {
+        ScanProgressAction::Show
+    } else if previous != Some(current)
+        && elapsed.is_none_or(|elapsed| elapsed >= Duration::from_secs(1))
+    {
+        ScanProgressAction::Update
+    } else {
+        ScanProgressAction::None
+    }
+}
+
+// Device and routing helpers.
+fn device_port(
+    id: u64,
+    port: &str,
+    ports: &[String],
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> DevicePort {
+    let mut items = ports.to_vec();
+    if !port.is_empty() && !items.iter().any(|item| item == port) {
+        items.push(port.to_owned());
+    }
+    let selected = items.iter().position(|item| item == port);
+    let select = cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(items),
+            selected.map(IndexPath::new),
+            window,
+            cx,
+        )
+        .searchable(true)
+    });
+    let subscription = cx.subscribe_in(
+        &select,
+        window,
+        move |view: &mut AppView, select, event, window, cx| {
+            if let SelectEvent::Confirm(Some(port)) = event {
+                let previous = view
+                    .config
+                    .routing
+                    .devices
+                    .iter()
+                    .find(|device| device.id == id)
+                    .map(|device| device.port.clone());
+                if view
+                    .config
+                    .routing
+                    .devices
+                    .iter()
+                    .any(|device| device.id != id && device.port == *port)
+                {
+                    view.pending_errors.push(error_notification(
+                        "NanoDrive port error",
+                        "That serial port is already assigned to another box.",
+                    ));
+                    select.update(cx, |state, cx| match previous {
+                        Some(previous) if !previous.is_empty() => {
+                            state.set_selected_value(&previous, window, cx)
+                        }
+                        _ => state.set_selected_index(None, window, cx),
+                    });
+                } else if let Some(device) = view
+                    .config
+                    .routing
+                    .devices
+                    .iter_mut()
+                    .find(|device| device.id == id)
+                    && device.port != *port
+                {
+                    device.port = port.clone();
+                    view.save();
+                }
+            }
+            cx.notify();
+        },
+    );
+    DevicePort {
+        select,
+        _subscription: subscription,
+    }
+}
+
+fn renumber_connected_devices(
+    devices: &mut [routing::Device],
+    models: &HashMap<u64, String>,
+) -> bool {
+    let mut counts = HashMap::<&str, usize>::new();
+    let mut used = HashSet::new();
+    let mut changed = false;
+    for device in devices {
+        if let Some(model) = models.get(&device.id) {
+            let count = counts.entry(model).or_default();
+            let name = loop {
+                *count += 1;
+                let candidate = if *count == 1 {
+                    model.clone()
+                } else {
+                    format!("{model} #{}", *count)
+                };
+                if !used.contains(&candidate)
+                    && (candidate == *model || !models.values().any(|other| other == &candidate))
+                {
+                    break candidate;
+                }
+            };
+            used.insert(name.clone());
+            if device.name != name {
+                device.name = name;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn connection_action(status: Option<&DeviceStatus>) -> (assets::IconName, &'static str) {
+    match status {
+        Some(DeviceStatus::Connecting) => (assets::IconName::Plug, "Connecting..."),
+        Some(DeviceStatus::Connected(_)) => (assets::IconName::Unplug, "Disconnect"),
+        Some(DeviceStatus::Disconnecting) => (assets::IconName::Unplug, "Disconnecting..."),
+        None => (assets::IconName::Plug, "Connect"),
+    }
+}
+
+fn preferred_mame_device(
+    devices: &[routing::Device],
+    statuses: &HashMap<u64, DeviceStatus>,
+    models: &HashMap<u64, String>,
+) -> Option<u64> {
+    let connected = devices
+        .iter()
+        .filter_map(|device| match statuses.get(&device.id) {
+            Some(DeviceStatus::Connected(capabilities)) => Some((device.id, capabilities)),
+            _ => None,
+        });
+    connected
+        .clone()
+        .find(|(id, capabilities)| {
+            models
+                .get(id)
+                .is_some_and(|model| mame::Plugin::for_device(model, capabilities).is_ok())
+        })
+        .or_else(|| connected.into_iter().next())
+        .map(|(id, _)| id)
+}
+
+fn can_remove_device(
+    id: u64,
+    devices: &[routing::Device],
+    statuses: &HashMap<u64, DeviceStatus>,
+) -> bool {
+    devices.len() > 1
+        && devices.last().is_some_and(|device| device.id != id)
+        && devices.iter().any(|device| device.id == id)
+        && !statuses.contains_key(&id)
+}
+
+fn mame_system_row(system: &str) -> Div {
+    div()
+        .w_full()
+        .h(px(patchbay::ROW))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .ml_4()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(rgb(0xe4edf2))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(system.to_owned()),
+        )
+}
+
+fn has_connected_nanodrive(statuses: &HashMap<u64, DeviceStatus>) -> bool {
+    statuses
+        .values()
+        .any(|status| matches!(status, DeviceStatus::Connected(_)))
+}
+
+fn nanodrive_chips(statuses: &HashMap<u64, DeviceStatus>) -> HashSet<&'static str> {
+    routing::HardwareChip::ALL
+        .into_iter()
+        .filter(|chip| {
+            statuses.values().any(|status| {
+                if let DeviceStatus::Connected(entries) = status {
+                    routing::ChipInstance::ALL
+                        .into_iter()
+                        .any(|instance| chip.advertised(instance, entries))
+                } else {
+                    false
+                }
+            })
+        })
+        .map(routing::HardwareChip::name)
+        .collect()
+}
+
+fn capability_labels(entries: &[ndsif::CapabilityEntry]) -> Vec<String> {
+    let mut labels: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let name = match entry.write_id {
+                0x30 | 0x50 => "SN76489",
+                0x51 => "YM2413",
+                0x52 | 0x53 => "YM2612",
+                0x54 => "YM2151",
+                0x55 | 0xa5 => "YM2203",
+                0x56 => "YM2608",
+                0x58 => "YM2610/B",
+                0x5a => "YM3812",
+                0x5b => "YM3526",
+                0x5c => "Y8950",
+                0x5e | 0x5f => "YMF262",
+                0xa0 => "AY8910",
+                0xd0 => "YMF278B",
+                0xb7 => "OKIM6258",
+                other => {
+                    return format!(
+                        "Unknown target 0x{other:02x} #{}",
+                        u16::from(entry.instance) + 1
+                    );
+                }
+            };
+            format!("{name} #{}", u16::from(entry.instance) + 1)
+        })
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
+
+#[cfg(test)]
+fn unsupported_chips(
+    chips: &[ChipTag],
+    connections: &[routing::Connection],
+    statuses: &HashMap<u64, DeviceStatus>,
+    ay_emulation: bool,
+) -> Vec<String> {
+    let plan = routing::RoutingPlan::new(
+        connections,
+        library::VgmSettings {
+            ay8910_ym2149: ay_emulation,
+        },
+    );
+    unsupported_chips_with_plan(chips, &plan, statuses)
+}
+
+fn unsupported_chips_with_plan(
+    chips: &[ChipTag],
+    plan: &routing::RoutingPlan,
+    statuses: &HashMap<u64, DeviceStatus>,
+) -> Vec<String> {
+    chips
+        .iter()
+        .filter(|tag| {
+            if tag.software_supported() {
+                return false;
+            }
+            let Some(chip) = routing::HardwareChip::ALL
+                .into_iter()
+                .find(|chip| chip.name() == tag.name)
+            else {
+                return true;
+            };
+            let Some(instances) = routing::ChipInstance::ALL.get(..tag.instances) else {
+                return true;
+            };
+            if instances.is_empty() {
+                return true;
+            }
+            !instances.iter().all(|source| {
+                let assignment = plan.assignment(&routing::Source {
+                    chip: chip.sequencer_chip(),
+                    instance: *source,
+                });
+                match &assignment.target {
+                    routing::Target::Hardware {
+                        device_id,
+                        chip: target_chip,
+                        instance,
+                    } => matches!(
+                        statuses.get(device_id),
+                        Some(DeviceStatus::Connected(entries))
+                            if target_chip.advertised(*instance, entries)
+                    ),
+                    routing::Target::Software {
+                        chip: routing::SoftwareTarget::Ym2149,
+                        ..
+                    } => tag.ym2149_compatible[source.number() as usize],
+                    routing::Target::Software {
+                        chip: routing::SoftwareTarget::Native(Chip::Ay8910),
+                        ..
+                    } => tag.native_ay8910_compatible[source.number() as usize],
+                    routing::Target::Software {
+                        chip: routing::SoftwareTarget::Native(_),
+                        ..
+                    } => tag.software_supported(),
+                    routing::Target::Silent => false,
+                }
+            })
+        })
+        .map(ChipTag::label)
+        .collect()
+}
+
+#[derive(Default)]
+struct RoutingLabels {
+    emulation: bool,
+    devices: Vec<(u64, String)>,
+}
+
+impl RoutingLabels {
+    fn add_device(&mut self, id: u64, name: String) {
+        if !self.devices.iter().any(|(existing, _)| *existing == id) {
+            self.devices.push((id, name));
+        }
+    }
+
+    fn finish(self) -> Option<Vec<String>> {
+        let mut labels = Vec::new();
+        if self.emulation {
+            labels.push("Emulation".to_owned());
+        }
+        labels.extend(self.devices.into_iter().map(|(_, name)| name));
+        (!labels.is_empty()).then_some(labels)
+    }
+}
+
+fn planned_routing_labels(
+    chips: &[ChipTag],
+    plan: &routing::RoutingPlan,
+    devices: &[routing::Device],
+    statuses: &HashMap<u64, DeviceStatus>,
+) -> Option<Vec<String>> {
+    if !unsupported_chips_with_plan(chips, plan, statuses).is_empty() {
+        return None;
+    }
+    let mut labels = RoutingLabels::default();
+    for tag in chips {
+        let instances = routing::ChipInstance::ALL.get(..tag.instances)?;
+        if instances.is_empty() {
+            return None;
+        }
+        for instance in instances {
+            let assignment = plan.assignments().iter().find(|assignment| {
+                Track::chip_name(&assignment.source.chip) == tag.name
+                    && assignment.source.instance == *instance
+            })?;
+            match &assignment.target {
+                routing::Target::Hardware { device_id, .. } => {
+                    if !matches!(statuses.get(device_id), Some(DeviceStatus::Connected(_))) {
+                        return None;
+                    }
+                    let device = devices.iter().find(|device| device.id == *device_id)?;
+                    labels.add_device(*device_id, device.name.clone());
+                }
+                routing::Target::Software { .. } => labels.emulation = true,
+                routing::Target::Silent => return None,
+            }
+        }
+    }
+    labels.finish()
+}
+
+fn playback_routing_labels(sources: &[GainSource]) -> Option<Vec<String>> {
+    let mut labels = RoutingLabels::default();
+    for source in sources.iter().filter(|source| !source.visual_only) {
+        match &source.target {
+            Some(routing::Target::Hardware { device_id, .. }) if source.hardware => {
+                labels.add_device(
+                    *device_id,
+                    source
+                        .target_device_name
+                        .clone()
+                        .unwrap_or_else(|| format!("NanoDrive (device {device_id})")),
+                );
+            }
+            Some(routing::Target::Software { .. }) if !source.hardware => labels.emulation = true,
+            _ => return None,
+        }
+    }
+    labels.finish()
+}
+
+// Playback and piano roll helpers.
+fn keep_preview_sources(
+    playing: bool,
+    transitioning: bool,
+    current: Option<&[GainSource]>,
+    playback: Option<&[GainSource]>,
+) -> bool {
+    playing && transitioning && current.is_some() && playback.is_none()
+}
+
+fn piano_transition_ready(
+    snapshot: Result<&visualizer::Snapshot, ()>,
+    mode: visualizer::RollMode,
+    sources_ready: bool,
+    title_pending: bool,
+) -> bool {
+    match snapshot {
+        Err(()) => true,
+        Ok(snapshot) => {
+            !title_pending
+                && sources_ready
+                && snapshot.rate != 0
+                && (mode == visualizer::RollMode::Trail
+                    || !snapshot.scanning
+                    || (!snapshot.preparing
+                        && snapshot.scanned.saturating_sub(snapshot.leading_silence)
+                            >= u64::from(snapshot.rate) * visualizer::WINDOW_SECONDS))
+        }
+    }
+}
+
+fn piano_route_label(source: &GainSource) -> Option<(String, String)> {
+    match &source.target {
+        Some(routing::Target::Hardware {
+            device_id,
+            chip,
+            instance,
+        }) if source.hardware => {
+            let name = source
+                .target_device_name
+                .clone()
+                .unwrap_or_else(|| format!("NanoDrive (device {device_id})"));
+            Some((
+                format!("ND #{}", instance.number() + 1),
+                format!("Route: {name} / {} #{}", chip.name(), instance.number() + 1),
+            ))
+        }
+        Some(routing::Target::Software {
+            chip: routing::SoftwareTarget::Ym2149,
+            instance,
+        }) if !source.hardware && !source.visual_only => Some((
+            format!("YM2149 #{}", instance.number() + 1),
+            format!("Output: YM2149 #{} (software)", instance.number() + 1),
+        )),
+        Some(routing::Target::Software {
+            chip: routing::SoftwareTarget::Native(Chip::Ay8910),
+            instance,
+        }) if !source.hardware && !source.visual_only => Some((
+            format!("AY8910 #{}", instance.number() + 1),
+            format!("Output: AY8910 #{} (software)", instance.number() + 1),
+        )),
+        _ if source.hardware => {
+            Some(("ND".into(), "Route: NanoDrive (details unavailable)".into()))
+        }
+        _ => None,
+    }
+}
+
+fn piano_gain_panel_height(chip_rows: usize, slider_rows: usize) -> f32 {
+    // Two borders, vertical padding, a 20px heading, and an 8px gap per row.
+    let rows = if chip_rows == 0 && slider_rows == 0 {
+        28.
+    } else {
+        chip_rows as f32 * 28. + slider_rows as f32 * 32.
+    };
+    (46. + rows).min(400.)
+}
+
+fn piano_channel_panel_height(chip_rows: usize, channel_rows: usize) -> f32 {
+    let rows = if chip_rows == 0 && channel_rows == 0 {
+        24.
+    } else {
+        chip_rows as f32 * 24. + channel_rows as f32 * 29.
+    };
+    46. + rows
+}
+
+fn piano_gain_route_label(chip: &Chip, sources: &[GainSource]) -> Option<(String, String)> {
+    let sources: Vec<_> = sources
+        .iter()
+        .filter(|source| source.chip == *chip && !source.visual_only)
+        .collect();
+    if sources.len() == 1 {
+        let source = sources[0];
+        return piano_route_label(source).map(|(label, tooltip)| {
+            if source.hardware {
+                (
+                    format!("{label} fixed"),
+                    format!("{tooltip}\nNanoDrive gain is fixed."),
+                )
+            } else {
+                (label, tooltip)
+            }
+        });
+    }
+
+    let hardware = sources.iter().filter(|source| source.hardware).count();
+    let software = sources.len() - hardware;
+    let has_assignment = sources
+        .iter()
+        .any(|source| piano_route_label(source).is_some());
+    if !has_assignment {
+        return None;
+    }
+    let label = if hardware > 0 && software > 0 {
+        "ND fixed + SW".to_owned()
+    } else if hardware > 0 {
+        format!("ND x{hardware} fixed")
+    } else if sources.iter().all(|source| {
+        matches!(
+            source.target,
+            Some(routing::Target::Software {
+                chip: routing::SoftwareTarget::Ym2149,
+                ..
+            })
+        )
+    }) {
+        format!("YM2149 x{software}")
+    } else if sources.iter().all(|source| {
+        matches!(
+            source.target,
+            Some(routing::Target::Software {
+                chip: routing::SoftwareTarget::Native(Chip::Ay8910),
+                ..
+            })
+        )
+    }) {
+        format!("AY8910 x{software}")
+    } else {
+        "SW mixed".to_owned()
+    };
+    let mut details: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            let detail = piano_route_label(source)
+                .map_or_else(|| "Output: software".to_owned(), |(_, tooltip)| tooltip);
+            format!("#{}: {detail}", source.instance as u8 + 1)
+        })
+        .collect();
+    if hardware > 0 {
+        details.push(if software > 0 {
+            "Chip gain applies only to software; NanoDrive gain is fixed.".to_owned()
+        } else {
+            "NanoDrive gain is fixed.".to_owned()
+        });
+    }
+    Some((label, details.join("\n")))
+}
+
+fn playback_time_parts(elapsed: u64, total: Option<PlaybackDuration>) -> (String, String) {
+    let format_time = |seconds: u64| format!("{}:{:02}", seconds / 60, seconds % 60);
+    let total = match total {
+        Some(PlaybackDuration::Finite(frames)) => {
+            format_time(u64::from(frames) / u64::from(soundlog::vgm::VGM_SAMPLE_RATE))
+        }
+        Some(PlaybackDuration::Unbounded) => "∞".into(),
+        Some(PlaybackDuration::Unknown) => "--:--".into(),
+        None => String::new(),
+    };
+    (format_time(elapsed), total)
+}
+
+fn playback_time_label(elapsed: u64, total: Option<PlaybackDuration>) -> String {
+    let (elapsed, total) = playback_time_parts(elapsed, total);
+    if total.is_empty() {
+        elapsed
+    } else {
+        format!("{elapsed} / {total}")
+    }
+}
+
+fn playback_progress(elapsed: u64, total: Option<PlaybackDuration>) -> Option<f32> {
+    match total {
+        Some(PlaybackDuration::Finite(frames)) if frames > 0 => Some(
+            ((elapsed as f64 * f64::from(soundlog::vgm::VGM_SAMPLE_RATE)) / f64::from(frames))
+                .clamp(0.0, 1.0) as f32,
+        ),
+        _ => None,
+    }
+}
+
+fn playback_state_label(active: bool, paused: bool, waiting: bool) -> &'static str {
+    if !active {
+        "Stopped"
+    } else if paused {
+        "Paused"
+    } else if waiting {
+        "Waiting to play"
+    } else {
+        "Playing"
+    }
 }
 
 #[cfg(test)]
