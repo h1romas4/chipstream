@@ -2,11 +2,45 @@
 
 use std::collections::HashMap;
 
-use crate::DeviceStatus;
+use crate::device::DeviceStatus;
 use crate::routing::{
     ChipInstance, Device, HardwareChip, RoutingPlan, SOFTWARE_CHIPS, SoftwareTarget, Target,
     software_instances,
 };
+
+fn capability_labels(entries: &[ndsif::CapabilityEntry]) -> Vec<String> {
+    let mut labels: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let name = match entry.write_id {
+                0x30 | 0x50 => "SN76489",
+                0x51 => "YM2413",
+                0x52 | 0x53 => "YM2612",
+                0x54 => "YM2151",
+                0x55 | 0xa5 => "YM2203",
+                0x56 => "YM2608",
+                0x58 => "YM2610/B",
+                0x5a => "YM3812",
+                0x5b => "YM3526",
+                0x5c => "Y8950",
+                0x5e | 0x5f => "YMF262",
+                0xa0 => "AY8910",
+                0xd0 => "YMF278B",
+                0xb7 => "OKIM6258",
+                other => {
+                    return format!(
+                        "Unknown target 0x{other:02x} #{}",
+                        u16::from(entry.instance) + 1
+                    );
+                }
+            };
+            format!("{name} #{}", u16::from(entry.instance) + 1)
+        })
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
 
 pub const WIDTH: f32 = DEVICE_X + DEVICE_WIDTH + 16.;
 pub const SOURCE_X: f32 = 336.;
@@ -267,7 +301,7 @@ pub fn build(
                 available,
             })
             .collect();
-        let mut extra_labels: Vec<_> = crate::capability_labels(entries)
+        let mut extra_labels: Vec<_> = capability_labels(entries)
             .into_iter()
             .filter(|label| {
                 !endpoints.iter().any(|endpoint| {
@@ -365,6 +399,35 @@ pub fn build(
 mod tests {
     use super::*;
     use crate::routing::{Connection, SessionRouting};
+
+    #[test]
+    fn capability_labels_deduplicate_pages_and_keep_unknown_targets() {
+        let entry = ndsif::CapabilityEntry {
+            write_id: 0x54,
+            instance: 0,
+            page: 0,
+            features: 0,
+            clock_mode: ndsif::ClockMode::Unknown,
+            fixed_clock_hz: 0,
+        };
+        let entries = [
+            entry,
+            ndsif::CapabilityEntry { page: 1, ..entry },
+            ndsif::CapabilityEntry {
+                instance: 1,
+                ..entry
+            },
+            ndsif::CapabilityEntry {
+                write_id: 0xff,
+                instance: 255,
+                ..entry
+            },
+        ];
+        assert_eq!(
+            capability_labels(&entries),
+            ["Unknown target 0xff #256", "YM2151 #1", "YM2151 #2"]
+        );
+    }
 
     fn build(
         devices: &[Device],

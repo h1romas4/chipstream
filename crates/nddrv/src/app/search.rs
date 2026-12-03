@@ -349,9 +349,9 @@ mod tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.json");
-        let config = crate::Config {
+        let config = crate::library::Config {
             music_search: Some(super::snapshot_music_search(&content)),
-            ..crate::Config::default()
+            ..crate::library::Config::default()
         };
         crate::library::save_config(&path, &config).unwrap();
         let loaded = crate::library::load_config(&path).unwrap();

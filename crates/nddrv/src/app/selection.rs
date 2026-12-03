@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::Keystroke;
 
-use crate::{DetailsSelection, Page};
+use super::{DetailsSelection, Page};
 
 pub(super) fn update_selection_order<T: Clone + Eq + Hash>(
     order: &mut Vec<T>,

@@ -11,6 +11,12 @@ use ndsif_transport::{NdsifSerialConfig, NdsifSerialTransport};
 
 use crate::routing::Device;
 
+pub(crate) enum DeviceStatus {
+    Connecting,
+    Connected(Vec<CapabilityEntry>),
+    Disconnecting,
+}
+
 enum Command<T> {
     Connect(Device),
     Disconnect(u64),

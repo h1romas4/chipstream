@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui_kit::*;
 
 #[cfg(target_os = "macos")]
-use crate::APP_TITLE;
+use super::APP_TITLE;
 use crate::library::WindowSettings;
 
 const INITIAL_WINDOW_SIZE: Size<Pixels> = size(px(1600.), px(900.));
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn window_observation_waits_for_bounds_and_state_to_settle() {
-        use crate::window_observation_ready;
+        use super::window_observation_ready;
         use std::time::Duration;
 
         assert!(!window_observation_ready(
