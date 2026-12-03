@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 
 use chipstream::audio::{
     AudioError, Gain, GainRamp, StereoBalance, StereoBlock, StereoEffect, StereoMixer,
-    StereoResampler,
+    StereoResampler, TimelineMixer, TimelineMixerError,
 };
 #[cfg(feature = "okim6258")]
 use chipstream::audio::{ChipCapture, StereoMatrix};
@@ -279,6 +279,133 @@ fn gain_ramp_handles_long_timelines_and_large_gains_with_f32_precision() {
     assert_eq!(extreme.gain_at(u32::MAX), f32::MAX);
     let descending = GainRamp::new(0, 4, f32::MAX, 0.0).unwrap();
     assert_eq!(descending.gain_at(2), f32::MAX * 0.5);
+}
+
+#[test]
+fn timeline_mixer_keeps_multiple_automations_aligned_across_chunks() {
+    let render = |chunk: usize| {
+        let mut mixer = TimelineMixer::new(SampleRate::from_hz(48_000)).unwrap();
+        let a = mixer.add_channel(1.0).unwrap();
+        let b = mixer.add_channel(0.0).unwrap();
+        mixer.schedule_gain(a, 2, 4, 0.0).unwrap();
+        mixer.schedule_gain(b, 2, 4, 1.0).unwrap();
+        mixer.schedule_gain(b, 4, 2, 0.0).unwrap();
+        let mut result = Vec::new();
+        for start in (0..8).step_by(chunk) {
+            let length = chunk.min(8 - start);
+            let a_block = block(48_000, vec![[1.0, 0.0]; length]);
+            let b_block = block(48_000, vec![[0.0, 1.0]; length]);
+            let output = mixer
+                .render(length, &[(a, &a_block), (b, &b_block)])
+                .unwrap();
+            result.extend_from_slice(output.frames());
+        }
+        assert_eq!(mixer.position_frames(), 8);
+        result
+    };
+    let expected = vec![
+        [1.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 0.0],
+        [0.75, 0.25],
+        [0.5, 0.5],
+        [0.25, 0.25],
+        [0.0, 0.0],
+        [0.0, 0.0],
+    ];
+    for chunk in [1, 3, 8] {
+        assert_eq!(render(chunk), expected);
+    }
+}
+
+#[test]
+fn timeline_mixer_rejects_bad_inputs_without_advancing() {
+    let mut mixer = TimelineMixer::new(SampleRate::from_hz(48_000)).unwrap();
+    let a = mixer.add_channel(1.0).unwrap();
+    let removed = mixer.add_channel(1.0).unwrap();
+    mixer.remove_channel(removed).unwrap();
+    let valid = block(48_000, vec![[1.0; 2]; 2]);
+    assert!(matches!(
+        mixer.render(2, &[(a, &valid), (a, &valid)]),
+        Err(TimelineMixerError::DuplicateChannel(_))
+    ));
+    assert!(matches!(
+        mixer.render(2, &[(removed, &valid)]),
+        Err(TimelineMixerError::UnknownChannel(_))
+    ));
+    assert!(matches!(
+        mixer.render(2, &[(a, &block(44_100, vec![[1.0; 2]; 2]))]),
+        Err(TimelineMixerError::Audio(AudioError::RateMismatch { .. }))
+    ));
+    assert!(matches!(
+        mixer.render(3, &[(a, &valid)]),
+        Err(TimelineMixerError::Audio(AudioError::FrameMismatch { .. }))
+    ));
+    assert_eq!(mixer.position_frames(), 0);
+    mixer.schedule_gain(a, 2, 4, 0.0).unwrap();
+    assert!(matches!(
+        mixer.schedule_gain(a, 1, 0, 1.0),
+        Err(TimelineMixerError::OutOfOrder { .. })
+    ));
+    assert!(matches!(
+        mixer.schedule_gain(a, u32::MAX, 1, 0.0),
+        Err(TimelineMixerError::Audio(AudioError::TimelineOverflow))
+    ));
+    assert_eq!(mixer.render(2, &[]).unwrap().frames(), &[[0.0; 2]; 2]);
+    assert!(matches!(
+        mixer.schedule_gain(a, 1, 0, 1.0),
+        Err(TimelineMixerError::PastFrame { .. })
+    ));
+    assert_eq!(
+        mixer.render(2, &[(a, &valid)]).unwrap().frames(),
+        &[[1.0; 2], [0.75; 2]]
+    );
+}
+
+#[test]
+fn timeline_mixer_rebases_active_and_future_gain_changes() {
+    let mut mixer = TimelineMixer::new(SampleRate::from_hz(48_000)).unwrap();
+    let a = mixer.add_channel(1.0).unwrap();
+    mixer.schedule_gain(a, 0, 8, 0.0).unwrap();
+    mixer.schedule_gain(a, 6, 2, 1.0).unwrap();
+    let block4 = block(48_000, vec![[1.0; 2]; 4]);
+    assert_eq!(
+        mixer.render(4, &[(a, &block4)]).unwrap().frames(),
+        &[[1.0; 2], [0.875; 2], [0.75; 2], [0.625; 2]]
+    );
+    assert_eq!(mixer.rebase(), 4);
+    assert_eq!(mixer.position_frames(), 0);
+    assert_eq!(
+        mixer.render(4, &[(a, &block4)]).unwrap().frames(),
+        &[[0.5; 2], [0.375; 2], [0.25; 2], [0.625; 2]]
+    );
+    assert_eq!(
+        mixer
+            .render(1, &[(a, &block(48_000, vec![[1.0; 2]]))])
+            .unwrap()
+            .frames(),
+        &[[1.0; 2]]
+    );
+}
+
+#[test]
+fn timeline_mixer_can_cancel_future_changes_and_interrupt_active_gain() {
+    let mut mixer = TimelineMixer::new(SampleRate::from_hz(48_000)).unwrap();
+    let a = mixer.add_channel(1.0).unwrap();
+    mixer.schedule_gain(a, 0, 4, 0.0).unwrap();
+    mixer.schedule_gain(a, 8, 2, 1.0).unwrap();
+    let input = block(48_000, vec![[1.0; 2]; 2]);
+    mixer.render(2, &[(a, &input)]).unwrap();
+    assert_eq!(mixer.cancel_pending_gains(a).unwrap(), 1);
+    mixer.schedule_gain(a, 2, 2, 1.0).unwrap();
+    assert_eq!(
+        mixer.render(2, &[(a, &input)]).unwrap().frames(),
+        &[[0.5; 2], [0.75; 2]]
+    );
+    assert_eq!(
+        mixer.render(2, &[(a, &input)]).unwrap().frames(),
+        &[[1.0; 2], [1.0; 2]]
+    );
 }
 
 #[test]

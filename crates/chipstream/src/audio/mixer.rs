@@ -55,6 +55,21 @@ impl GainRamp {
             (frame - self.start_frame) as f32 / (self.end_frame - self.start_frame) as f32;
         interpolate_gain(self.start_gain, self.end_gain, progress)
     }
+
+    pub(super) fn rebase(&mut self, origin: u32) {
+        if self.end_frame <= origin {
+            self.start_frame = 0;
+            self.end_frame = 0;
+            self.start_gain = self.end_gain;
+        } else if self.start_frame < origin {
+            self.start_gain = self.gain_at(origin);
+            self.start_frame = 0;
+            self.end_frame -= origin;
+        } else {
+            self.start_frame -= origin;
+            self.end_frame -= origin;
+        }
+    }
 }
 
 fn interpolate_gain(start: f32, end: f32, progress: f32) -> f32 {
@@ -125,7 +140,7 @@ impl StereoMixer {
         })
     }
 
-    fn mix_with(
+    pub(super) fn mix_with(
         destination: &mut StereoBlock,
         input: &StereoBlock,
         gain: impl Fn(usize) -> f32,
