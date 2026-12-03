@@ -1,29 +1,4 @@
-//! Bevy integration for chipstream.
-//!
-//! Add [`ChipstreamPlugin`] after Bevy's asset and audio plugins. Load VGM
-//! files as [`ChipSong`] assets, or register VGM/MDX bytes directly. Use
-//! [`Chipstream`] to start multiple songs, change gains and crossfade; poll
-//! [`PlaybackEvent`] for initialization, completion and errors.
-//!
-//! MDX assets resolve their named PDX beside the MDX in the same asset source.
-//! The worker renders ahead, so control and lifecycle events describe rendered
-//! audio rather than device playback. Underruns insert silence. Independent
-//! YM2151 effect chips can receive timed register writes. [`PlaybackClock`]
-//! observes decoder progress against virtual time and offers opt-in
-//! experimental speed correction; it does not observe the device clock.
-//! [`Chipstream::play_configured`] and [`Chipstream::with_sequencer`] run
-//! sequencer operations on the render worker, including typed write filters.
-//!
-//! The `vgm_offline_crossfade` example mixes two VGM files offline.
-//! `vgm_streaming` uses the plugin, while `--render-only` renders without an
-//! audio device. `vgm_ym2151_effects` plays a VGM with independent effects.
-//! `vgm_live_crossfade` demonstrates song controls, YM2151 effects, clock
-//! observations and optional speed correction through the plugin.
-//! `mdx_asset_loading` loads an MDX and its PDX through Bevy's asset server.
-//! `vgm_channel_mute` filters a YM2151 channel's key-on writes.
-//! `vgm_native_effects` configures native-output and stereo group effects.
-//! A device-free test of Rodio's player construction showed an initial stereo
-//! channel mismatch; its effect on real devices has not been verified.
+#![doc = include_str!("../README.md")]
 
 mod clock;
 mod effect;

@@ -3,6 +3,7 @@ name = "chipstream-bevy"
 version = "0.1.0"
 edition = "2024"
 description = "Bevy integration for chipstream."
+readme = "README.md"
 license = "BSD-3-Clause"
 repository = "https://github.com/h1romas4/chipstream"
 
