@@ -6,4 +6,6 @@
 //! device. Streaming currently inserts silence on underrun and does not
 //! synchronize with game time. It is a PoC, not a real-time-safe audio path.
 //! The `live_crossfade` example adds worker-side track controls and a live
-//! crossfade; its controls apply after already-rendered audio.
+//! crossfade; its controls apply after already-rendered audio. It logs progress
+//! relative to game time, but decoder consumption is not device playback and
+//! drift correction is not implemented.

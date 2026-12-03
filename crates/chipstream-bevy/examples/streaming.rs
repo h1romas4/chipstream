@@ -20,7 +20,7 @@ use bevy::reflect::TypePath;
 use chipstream::sequencer::VgmSequencer;
 
 #[path = "support/decoder.rs"]
-mod decoder;
+pub mod decoder;
 use decoder::{RATE, RenderResult, StreamingDecoder};
 
 const CHUNK: usize = 256;
@@ -64,7 +64,7 @@ impl Decodable for StreamingAudio {
     fn decoder(&self) -> Self::Decoder {
         let (receiver, _) =
             spawn_worker(Arc::clone(&self.0)).expect("failed to spawn VGM render worker");
-        StreamingDecoder::new(receiver)
+        StreamingDecoder::new(receiver, None)
     }
 }
 
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn decoder_keeps_silent_underruns_and_blocks_stereo_aligned() {
         let (sender, receiver) = mpsc::sync_channel(1);
-        let mut decoder = StreamingDecoder::new(receiver);
+        let mut decoder = StreamingDecoder::new(receiver, None);
         assert_eq!(decoder.next(), Some(0.0));
         let block =
             StereoBlock::new(ChipSampleRate::from_hz(RATE), vec![[1.0, 2.0], [3.0, 4.0]]).unwrap();
@@ -150,11 +150,33 @@ mod tests {
         let block = StereoBlock::new(ChipSampleRate::from_hz(RATE), vec![[0.5, 0.25]]).unwrap();
         sender.send(Ok(block)).unwrap();
         sender.send(Err("test error".into())).unwrap();
-        let mut decoder = StreamingDecoder::new(receiver);
+        let mut decoder = StreamingDecoder::new(receiver, None);
         assert_eq!(decoder.next(), Some(0.5));
         assert_eq!(decoder.next(), Some(0.25));
         assert_eq!(decoder.next(), None);
         assert_eq!(decoder.next(), None);
+    }
+
+    #[test]
+    fn metrics_count_only_complete_stereo_frames_and_separate_underruns() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let metrics = Arc::new(decoder::StreamMetrics::default());
+        let mut decoder = StreamingDecoder::new(receiver, Some(Arc::clone(&metrics)));
+        assert_eq!(decoder.next(), Some(0.0));
+        assert_eq!(metrics.snapshot().underruns, 0);
+        assert_eq!(decoder.next(), Some(0.0));
+        assert_eq!(metrics.snapshot().underruns, 1);
+        let block = StereoBlock::new(ChipSampleRate::from_hz(RATE), vec![[1.0, 2.0]]).unwrap();
+        metrics.generated(1);
+        sender.send(Ok(block)).unwrap();
+        assert_eq!(decoder.next(), Some(1.0));
+        assert!(!metrics.snapshot().started);
+        assert_eq!(decoder.next(), Some(2.0));
+        let snapshot = metrics.snapshot();
+        assert!(snapshot.started);
+        assert_eq!(snapshot.generated, 1);
+        assert_eq!(snapshot.consumed, 1);
+        assert_eq!(snapshot.underruns, 1);
     }
 
     #[test]

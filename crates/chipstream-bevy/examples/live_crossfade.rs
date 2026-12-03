@@ -6,8 +6,9 @@
 //! stops it after five seconds. The outgoing song stops when its fade completes
 //! on the output timeline. Already rendered PCM cannot be changed: commands
 //! take effect at the next unrendered block, after any queued audio. The
-//! standard channels and decoder are not real-time safe, and game-clock
-//! synchronization is not implemented.
+//! standard channels and decoder are not real-time safe. Game-clock and
+//! decoder progress are logged, but automatic correction is not implemented;
+//! decoder progress is not a device playback timestamp.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -24,9 +25,12 @@ use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::SampleRate;
 use chipstream::sequencer::VgmSequencer;
 
+#[path = "support/clock.rs"]
+mod clock;
 #[path = "support/decoder.rs"]
 mod decoder;
-use decoder::{RATE, RenderResult, StreamingDecoder};
+use clock::ClockObserver;
+use decoder::{RATE, RenderResult, StreamMetrics, StreamingDecoder};
 
 const CHUNK: usize = 256;
 const QUEUE_BLOCKS: usize = 4;
@@ -140,6 +144,7 @@ fn run_worker(
     first: Arc<[u8]>,
     controls: Receiver<Control>,
     output: SyncSender<RenderResult>,
+    metrics: Arc<StreamMetrics>,
 ) -> ResultAny<()> {
     let mut playback = Playback::new()?;
     playback.start(0, first, 0.25)?;
@@ -174,26 +179,31 @@ fn run_worker(
                 }
             }
         }
-        if output.send(Ok(playback.render()?)).is_err() {
+        let block = playback.render()?;
+        metrics.generated(u32::try_from(block.frames().len())?);
+        if output.send(Ok(block)).is_err() {
             return Ok(());
         }
     }
 }
 
 #[derive(Asset, TypePath)]
-struct LiveAudio(Mutex<Option<Receiver<RenderResult>>>);
+struct LiveAudio {
+    receiver: Mutex<Option<Receiver<RenderResult>>>,
+    metrics: Arc<StreamMetrics>,
+}
 
 impl Decodable for LiveAudio {
     type Decoder = StreamingDecoder;
 
     fn decoder(&self) -> Self::Decoder {
         let receiver = self
-            .0
+            .receiver
             .lock()
             .expect("audio receiver mutex poisoned")
             .take()
             .expect("this PoC supports one decoder");
-        StreamingDecoder::new(receiver)
+        StreamingDecoder::new(receiver, Some(Arc::clone(&self.metrics)))
     }
 }
 
@@ -209,6 +219,7 @@ fn setup(
     mut commands: Commands,
     mut assets: ResMut<Assets<LiveAudio>>,
     source: ResMut<SourceData>,
+    telemetry: Res<Telemetry>,
 ) {
     let receiver = source
         .0
@@ -217,13 +228,49 @@ fn setup(
         .take()
         .expect("audio source already used");
     commands.spawn((
-        AudioPlayer(assets.add(LiveAudio(Mutex::new(Some(receiver))))),
+        AudioPlayer(assets.add(LiveAudio {
+            receiver: Mutex::new(Some(receiver)),
+            metrics: Arc::clone(&telemetry.metrics),
+        })),
         PlaybackSettings::DESPAWN,
     ));
 }
 
 #[derive(Resource)]
 struct SourceData(Mutex<Option<Receiver<RenderResult>>>);
+
+#[derive(Resource)]
+struct Telemetry {
+    metrics: Arc<StreamMetrics>,
+    observer: ClockObserver,
+    last_report: Duration,
+}
+
+fn observe_clock(time: Res<Time>, mut telemetry: ResMut<Telemetry>) {
+    let elapsed = time.elapsed();
+    let snapshot = telemetry.metrics.snapshot();
+    match telemetry.observer.observe(elapsed, snapshot) {
+        Ok(Some(observation))
+            if elapsed.saturating_sub(telemetry.last_report) >= Duration::from_secs(1) =>
+        {
+            println!(
+                "game={} source={} drift={:+} frames, rendered-ahead={} frames, underrun={} frames",
+                observation.game_frames,
+                observation.source_frames,
+                observation.drift_frames,
+                observation.rendered_ahead,
+                observation.underrun_frames
+            );
+            telemetry.last_report = elapsed;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("clock observation failed: {error}");
+            telemetry.observer = ClockObserver::default();
+            telemetry.last_report = elapsed;
+        }
+    }
+}
 
 fn control_demo(time: Res<Time>, mut demo: ResMut<Demo>) {
     if !demo.faded && time.elapsed() >= Duration::from_millis(100) {
@@ -262,10 +309,12 @@ fn main() -> ResultAny<()> {
     let second: Arc<[u8]> = fs::read(second)?.into();
     let (control_tx, control_rx) = mpsc::sync_channel(16);
     let (output_tx, output_rx) = mpsc::sync_channel(QUEUE_BLOCKS);
+    let metrics = Arc::new(StreamMetrics::default());
+    let worker_metrics = Arc::clone(&metrics);
     thread::Builder::new()
         .name("vgm-mixer".into())
         .spawn(move || {
-            if let Err(error) = run_worker(first, control_rx, output_tx.clone()) {
+            if let Err(error) = run_worker(first, control_rx, output_tx.clone(), worker_metrics) {
                 let message = error.to_string();
                 eprintln!("VGM mixer failed: {message}");
                 let _ = output_tx.send(Err(message));
@@ -280,6 +329,11 @@ fn main() -> ResultAny<()> {
         ))
         .add_audio_source::<LiveAudio>()
         .insert_resource(SourceData(Mutex::new(Some(output_rx))))
+        .insert_resource(Telemetry {
+            metrics,
+            observer: ClockObserver::default(),
+            last_report: Duration::ZERO,
+        })
         .insert_resource(Demo {
             sender: control_tx,
             second,
@@ -287,7 +341,7 @@ fn main() -> ResultAny<()> {
             stopped: false,
         })
         .add_systems(Startup, setup)
-        .add_systems(Update, control_demo)
+        .add_systems(Update, (control_demo, observe_clock))
         .run();
     Ok(())
 }
@@ -298,6 +352,37 @@ mod tests {
 
     const FIRST: &[u8] = include_bytes!("../../chipstream/assets/vgm/ym2151_a4.vgm");
     const SECOND: &[u8] = include_bytes!("../../chipstream/assets/vgm/ym2612_a4.vgm");
+
+    #[test]
+    fn observation_tracks_decoder_underrun_against_game_time() {
+        let metrics = Arc::new(StreamMetrics::default());
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let block = StereoBlock::new(SampleRate::from_hz(RATE), vec![[0.5; 2]; CHUNK]).unwrap();
+        metrics.generated(CHUNK as u32);
+        sender.send(Ok(block)).unwrap();
+        let mut decoder = StreamingDecoder::new(receiver, Some(Arc::clone(&metrics)));
+        assert_eq!(decoder.next(), Some(0.5));
+        assert_eq!(decoder.next(), Some(0.5));
+        let mut clock = ClockObserver::default();
+        assert!(
+            clock
+                .observe(Duration::ZERO, metrics.snapshot())
+                .unwrap()
+                .is_none()
+        );
+        for _ in 0..960 {
+            assert!(decoder.next().is_some());
+        }
+        let observed = clock
+            .observe(Duration::from_millis(10), metrics.snapshot())
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.game_frames, 480);
+        assert_eq!(observed.source_frames, 255);
+        assert_eq!(observed.drift_frames, 225);
+        assert_eq!(observed.underrun_frames, 225);
+        assert_eq!(observed.rendered_ahead, 0);
+    }
 
     #[test]
     fn controls_crossfade_and_stop_independent_tracks() {
@@ -353,8 +438,15 @@ mod tests {
     fn worker_handles_control_while_audio_is_queued_and_stops_on_disconnect() {
         let (control_tx, control_rx) = mpsc::sync_channel(4);
         let (output_tx, output_rx) = mpsc::sync_channel(1);
-        let worker =
-            thread::spawn(move || run_worker(Arc::from(FIRST), control_rx, output_tx).unwrap());
+        let worker = thread::spawn(move || {
+            run_worker(
+                Arc::from(FIRST),
+                control_rx,
+                output_tx,
+                Arc::new(StreamMetrics::default()),
+            )
+            .unwrap()
+        });
         let first = output_rx
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
