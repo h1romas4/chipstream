@@ -13,7 +13,7 @@ use std::{error::Error, fs};
 use bevy::audio::{AddAudioSource, AudioPlugin, ChannelCount, SampleRate, Source};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use chipstream::audio::{StereoBlock, StereoMixer};
+use chipstream::audio::{GainRamp, StereoBlock, StereoMixer};
 use chipstream::chip::SampleRate as ChipSampleRate;
 use chipstream::sequencer::VgmSequencer;
 
@@ -55,8 +55,8 @@ impl Source for MixedDecoder {
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        Some(Duration::from_secs_f64(
-            self.samples.len() as f64 / (f64::from(RATE) * 2.0),
+        Some(Duration::from_secs_f32(
+            self.samples.len() as f32 / (RATE as f32 * 2.0),
         ))
     }
 }
@@ -92,16 +92,18 @@ fn crossfade(first: &[u8], second: &[u8]) -> Result<Vec<f32>, Box<dyn Error>> {
     second.resize(length, [0.0; 2]);
 
     let rate = ChipSampleRate::from_hz(RATE);
+    let fade_start = u32::try_from(length / 4)?;
+    let fade_duration = u32::try_from(length / 2)?;
+    let outgoing = GainRamp::new(fade_start, fade_duration, 0.25, 0.0)?;
+    let incoming = GainRamp::new(fade_start, fade_duration, 0.0, 0.25)?;
     let mut samples = Vec::with_capacity(length * 2);
     for start in (0..length).step_by(CHUNK) {
         let end = (start + CHUNK).min(length);
-        let from = start as f32 / length as f32;
-        let to = end as f32 / length as f32;
         let mut output = StereoBlock::silence(rate, end - start)?;
         let a = StereoBlock::new(rate, first[start..end].to_vec())?;
         let b = StereoBlock::new(rate, second[start..end].to_vec())?;
-        StereoMixer::mix_ramp(&mut output, &a, 0.25 * (1.0 - from), 0.25 * (1.0 - to))?;
-        StereoMixer::mix_ramp(&mut output, &b, 0.25 * from, 0.25 * to)?;
+        StereoMixer::mix_timed(&mut output, &a, u32::try_from(start)?, &outgoing)?;
+        StereoMixer::mix_timed(&mut output, &b, u32::try_from(start)?, &incoming)?;
         samples.extend(output.frames().iter().flatten().copied());
     }
     Ok(samples)
