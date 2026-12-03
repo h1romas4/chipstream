@@ -1,6 +1,6 @@
 //! Stream one VGM through the plugin.
 //!
-//! `cargo run -p chipstream-bevy --example streaming -- song.vgm [--render-only]`
+//! `cargo run -p chipstream-bevy --example vgm_streaming -- song.vgm [--render-only]`
 //!
 //! `--render-only` renders directly without an audio device.
 

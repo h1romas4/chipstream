@@ -12,11 +12,12 @@
 //! observes decoder progress against virtual time and offers opt-in
 //! experimental speed correction; it does not observe the device clock.
 //!
-//! The `crossfade` example mixes two VGM files offline. The `streaming` example
-//! uses the plugin, while `--render-only` renders without an audio device.
-//! The `live_crossfade` example demonstrates song controls, YM2151 effects,
-//! clock observations and optional speed correction through the plugin.
-//! The `mdx` example loads an MDX and its PDX through Bevy's asset server.
+//! The `vgm_offline_crossfade` example mixes two VGM files offline.
+//! `vgm_streaming` uses the plugin, while `--render-only` renders without an
+//! audio device. `vgm_ym2151_effects` plays a VGM with independent effects.
+//! `vgm_live_crossfade` demonstrates song controls, YM2151 effects, clock
+//! observations and optional speed correction through the plugin.
+//! `mdx_asset_loading` loads an MDX and its PDX through Bevy's asset server.
 //! A device-free test of Rodio's player construction showed an initial stereo
 //! channel mismatch; its effect on real devices has not been verified.
 
