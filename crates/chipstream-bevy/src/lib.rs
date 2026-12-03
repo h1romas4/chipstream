@@ -21,6 +21,7 @@
 //! observations and optional speed correction through the plugin.
 //! `mdx_asset_loading` loads an MDX and its PDX through Bevy's asset server.
 //! `vgm_channel_mute` filters a YM2151 channel's key-on writes.
+//! `vgm_native_effects` configures native-output and stereo group effects.
 //! A device-free test of Rodio's player construction showed an initial stereo
 //! channel mismatch; its effect on real devices has not been verified.
 
@@ -41,7 +42,11 @@ use bevy::prelude::*;
 use output::{MixerSource, PendingOutput, setup_output};
 use song::{MdxLoader, VgmLoader};
 
-pub use chipstream::sequencer::{Chip, Instance, NativeOutput};
+pub use chipstream::audio::{
+    AudioError, Gain, NativeEffect, StereoBalance, StereoBlock, StereoEffect,
+};
+pub use chipstream::chip::SampleRate;
+pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
 pub use clock::{ClockObservation, PlaybackClock};
 pub use playback::{
     Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
