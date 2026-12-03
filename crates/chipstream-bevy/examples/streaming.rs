@@ -180,6 +180,32 @@ mod tests {
     }
 
     #[test]
+    fn finite_decoder_preserves_frames_with_preinitialized_player() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let frames = vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
+        sender
+            .send(Ok(StereoBlock::new(
+                ChipSampleRate::from_hz(RATE),
+                frames.clone(),
+            )
+            .unwrap()))
+            .unwrap();
+        drop(sender);
+        let (mixer, mut output) = rodio::mixer::mixer(
+            bevy::audio::ChannelCount::new(2).unwrap(),
+            bevy::audio::SampleRate::new(RATE).unwrap(),
+        );
+        let (player, source) = rodio::Player::new();
+        player.append(StreamingDecoder::new(receiver, None));
+        mixer.add(source);
+        for expected in frames.into_iter().flatten() {
+            assert_eq!(output.next(), Some(expected));
+        }
+
+        assert_eq!(output.next(), Some(0.0));
+    }
+
+    #[test]
     fn worker_stream_matches_direct_render_and_stops_when_dropped() {
         let (receiver, worker) = spawn_worker(Arc::from(VGM)).unwrap();
         let mut sequencer = VgmSequencer::from_vgm(VGM, RATE, CHUNK, Default::default()).unwrap();

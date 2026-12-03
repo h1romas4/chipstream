@@ -7,6 +7,9 @@ use bevy::audio::{ChannelCount, SampleRate, Source};
 use chipstream::audio::StereoBlock;
 
 pub const RATE: u32 = 48_000;
+// Rodio rechecks changed playback speed at span boundaries. Very short spans
+// quantize small rate corrections and restart its converter too frequently.
+const SPAN_SAMPLES: usize = 4096;
 pub type RenderResult = Result<StereoBlock, String>;
 
 #[derive(Default)]
@@ -116,7 +119,7 @@ impl Iterator for StreamingDecoder {
 
 impl Source for StreamingDecoder {
     fn current_span_len(&self) -> Option<usize> {
-        None
+        Some(if self.finished { 0 } else { SPAN_SAMPLES })
     }
 
     fn channels(&self) -> ChannelCount {
