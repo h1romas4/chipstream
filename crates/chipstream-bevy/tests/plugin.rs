@@ -1,7 +1,7 @@
 use bevy::asset::AssetPlugin;
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, PlaybackClock};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -18,6 +18,7 @@ fn plugin_registers_vgm_loader_and_audio_controls() {
     .add_plugins(ChipstreamPlugin);
     app.finish();
     app.cleanup();
+    assert!(!app.world().resource::<PlaybackClock>().sync_enabled());
     let handle: Handle<ChipSong> = app
         .world()
         .resource::<AssetServer>()

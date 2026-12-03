@@ -3,8 +3,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-#[path = "../../examples/support/beep.rs"]
-mod beep;
+use crate::effect::tests as beep;
 
 const VGM: &[u8] = include_bytes!("../../../chipstream/assets/vgm/ym2151_a4.vgm");
 const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.mdx");
@@ -108,7 +107,7 @@ fn crossfade_changes_both_gains_at_the_same_frame() {
         .apply(Command::Start(a, ChipSong::vgm(VGM).0, 0.25))
         .unwrap();
     assert!(matches!(
-        crossfade.apply(Command::Crossfade(a, b, 0.25, 2 * CHUNK as u32)),
+        crossfade.apply(Command::Crossfade(a, b, 0.25, 2 * CHUNK as u32, false)),
         Ok(PlaybackEvent::CrossfadeStarted { outgoing, incoming }) if outgoing == a && incoming == b
     ));
     for _ in 0..3 {
@@ -119,6 +118,30 @@ fn crossfade_changes_both_gains_at_the_same_frame() {
             assert!((a[1] - b[1]).abs() < 1e-6);
         }
     }
+}
+
+#[test]
+fn crossfade_can_stop_outgoing_after_rounded_fade_duration() {
+    let mut mixer = Mixer::new().unwrap();
+    let a = SongChannel(0);
+    let b = SongChannel(1);
+    mixer
+        .apply(Command::Start(a, ChipSong::vgm(VGM).0, 0.25))
+        .unwrap();
+    mixer
+        .apply(Command::Start(b, ChipSong::vgm(VGM).0, 0.0))
+        .unwrap();
+    mixer
+        .apply(Command::Crossfade(a, b, 0.25, 2 * CHUNK as u32 + 1, true))
+        .unwrap();
+    for _ in 0..2 {
+        assert!(mixer.render().unwrap().1.is_empty());
+        assert!(mixer.tracks.contains_key(&a));
+    }
+    let events = mixer.render().unwrap().1;
+    assert!(matches!(events.as_slice(), [PlaybackEvent::Stopped(id)] if *id == a));
+    assert!(!mixer.tracks.contains_key(&a));
+    assert!(mixer.tracks.contains_key(&b));
 }
 
 #[test]
@@ -229,6 +252,62 @@ fn effect_commands_report_results_and_unknown_channels_without_stopping_worker()
     );
     assert!(
         matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == other)
+    );
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn worker_populates_metrics_consumed_by_the_output_decoder() {
+    use crate::output::MixerDecoder;
+    use std::time::Instant;
+
+    let (mut control, worker) = Chipstream::new();
+    control.play(&ChipSong::vgm(VGM), 0.25).unwrap();
+    let metrics = worker.metrics();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let mut decoder = MixerDecoder::new(rx, Arc::clone(&metrics));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !metrics.snapshot().started {
+        assert!(
+            Instant::now() < deadline,
+            "decoder did not receive worker PCM"
+        );
+        assert!(decoder.next().is_some());
+        assert!(decoder.next().is_some());
+        thread::sleep(Duration::from_millis(1));
+    }
+    let snapshot = metrics.snapshot();
+    assert!(snapshot.consumed > 0);
+    assert!(snapshot.generated.wrapping_sub(snapshot.consumed) <= 3 * CHUNK as u32);
+    drop(decoder);
+    handle.join().unwrap();
+}
+
+#[test]
+fn crossfade_and_stop_is_queued_and_reports_completion() {
+    let (mut control, worker) = Chipstream::new();
+    let outgoing = control.play(&ChipSong::vgm(VGM), 0.25).unwrap();
+    let incoming = control.play(&ChipSong::vgm(VGM), 0.0).unwrap();
+    control
+        .crossfade_and_stop(outgoing, incoming, 0.25, CHUNK as u32 + 1)
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == outgoing)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == incoming)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::CrossfadeStarted { outgoing: a, incoming: b }) if a == outgoing && b == incoming)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Stopped(id)) if id == outgoing)
     );
     drop(rx);
     handle.join().unwrap();

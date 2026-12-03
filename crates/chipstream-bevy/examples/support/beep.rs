@@ -1,4 +1,4 @@
-use soundlog::chip::Ym2151Spec;
+use chipstream_bevy::Ym2151Spec;
 
 /// A short four-operator sound on channel zero.
 pub fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
