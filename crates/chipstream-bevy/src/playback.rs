@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::Resource;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
@@ -11,6 +11,7 @@ use chipstream::sequencer::{MdxSequencer, VgmSequencer};
 use soundlog::chip::Ym2151Spec;
 
 use crate::effect::EffectVoice;
+use crate::output::StreamMetrics;
 use crate::song::{ChipSong, SongData};
 use crate::{CHUNK, RATE};
 
@@ -95,7 +96,7 @@ enum Command {
     Start(SongChannel, SongData, f32),
     Gain(SongChannel, f32, u32),
     Stop(SongChannel),
-    Crossfade(SongChannel, SongChannel, f32, u32),
+    Crossfade(SongChannel, SongChannel, f32, u32, bool),
     StartEffect(EffectChannel, f32),
     EffectWrites(EffectChannel, Vec<(u32, Ym2151Spec)>),
     ReplaceEffectWrites(EffectChannel, Vec<(u32, Ym2151Spec)>),
@@ -136,6 +137,7 @@ impl Chipstream {
             Worker {
                 commands: command_rx,
                 events,
+                metrics: Arc::new(StreamMetrics::default()),
             },
         )
     }
@@ -195,6 +197,31 @@ impl Chipstream {
         incoming_gain: f32,
         duration_frames: u32,
     ) -> Result<(), ControlError> {
+        self.crossfade_command(outgoing, incoming, incoming_gain, duration_frames, false)
+    }
+
+    /// Crossfade and stop the outgoing song after the fade's render block.
+    ///
+    /// The stop is rounded up to the end of a render block and remains
+    /// scheduled even if a later gain command changes the fade.
+    pub fn crossfade_and_stop(
+        &self,
+        outgoing: SongChannel,
+        incoming: SongChannel,
+        incoming_gain: f32,
+        duration_frames: u32,
+    ) -> Result<(), ControlError> {
+        self.crossfade_command(outgoing, incoming, incoming_gain, duration_frames, true)
+    }
+
+    fn crossfade_command(
+        &self,
+        outgoing: SongChannel,
+        incoming: SongChannel,
+        incoming_gain: f32,
+        duration_frames: u32,
+        stop_outgoing: bool,
+    ) -> Result<(), ControlError> {
         if outgoing == incoming {
             return Err(ControlError::SameChannel);
         }
@@ -206,6 +233,7 @@ impl Chipstream {
             incoming,
             incoming_gain,
             duration_frames,
+            stop_outgoing,
         ))
     }
 
@@ -322,6 +350,7 @@ impl Sequencer {
 struct Track {
     channel: MixerChannelId,
     sequencer: Sequencer,
+    stop_after: Option<u32>,
 }
 
 struct Effect {
@@ -364,7 +393,14 @@ impl Mixer {
                     }
                     let sequencer = Sequencer::new(data)?;
                     let channel = self.mixer.add_channel(gain).map_err(|e| e.to_string())?;
-                    self.tracks.insert(id, Track { channel, sequencer });
+                    self.tracks.insert(
+                        id,
+                        Track {
+                            channel,
+                            sequencer,
+                            stop_after: None,
+                        },
+                    );
                     Ok(PlaybackEvent::Started(id))
                 }
                 Command::Gain(id, gain, duration) => {
@@ -382,7 +418,7 @@ impl Mixer {
                         .map_err(|e| e.to_string())?;
                     Ok(PlaybackEvent::Stopped(id))
                 }
-                Command::Crossfade(outgoing, incoming, gain, duration) => {
+                Command::Crossfade(outgoing, incoming, gain, duration, stop_outgoing) => {
                     if outgoing == incoming {
                         return Err("crossfade channels must be distinct".into());
                     }
@@ -412,6 +448,12 @@ impl Mixer {
                     self.mixer
                         .schedule_gain(b, start, duration, gain)
                         .map_err(|e| e.to_string())?;
+                    if stop_outgoing {
+                        self.tracks
+                            .get_mut(&outgoing)
+                            .expect("outgoing track was checked")
+                            .stop_after = Some(duration);
+                    }
                     Ok(PlaybackEvent::CrossfadeStarted { outgoing, incoming })
                 }
                 Command::StartEffect(id, gain) => {
@@ -486,6 +528,7 @@ impl Mixer {
         let mut blocks = Vec::new();
         let mut ended = Vec::new();
         for (&id, track) in &mut self.tracks {
+            let mut did_end = false;
             match track.sequencer.render() {
                 Ok(Some(block)) => {
                     let block = if block.frames().len() == CHUNK {
@@ -498,14 +541,26 @@ impl Mixer {
                     };
                     blocks.push((track.channel, block));
                 }
-                Ok(None) => ended.push((id, PlaybackEvent::Finished(id))),
-                Err(message) => ended.push((
-                    id,
-                    PlaybackEvent::Error {
-                        channel: Some(id),
-                        message,
-                    },
-                )),
+                Ok(None) => {
+                    did_end = true;
+                    ended.push((id, PlaybackEvent::Finished(id)));
+                }
+                Err(message) => {
+                    did_end = true;
+                    ended.push((
+                        id,
+                        PlaybackEvent::Error {
+                            channel: Some(id),
+                            message,
+                        },
+                    ));
+                }
+            }
+            if let Some(remaining) = &mut track.stop_after {
+                *remaining = remaining.saturating_sub(CHUNK as u32);
+                if *remaining == 0 && !did_end {
+                    ended.push((id, PlaybackEvent::Stopped(id)));
+                }
             }
         }
         let mut failed_effects = Vec::new();
@@ -551,9 +606,14 @@ impl Mixer {
 pub(crate) struct Worker {
     commands: Receiver<Command>,
     events: mpsc::Sender<PlaybackEvent>,
+    metrics: Arc<StreamMetrics>,
 }
 
 impl Worker {
+    pub(crate) fn metrics(&self) -> Arc<StreamMetrics> {
+        Arc::clone(&self.metrics)
+    }
+
     pub(crate) fn run(self, output: SyncSender<Result<StereoBlock, String>>) {
         if let Err(message) = self.run_inner(&output) {
             eprintln!("chipstream worker failed: {message}");
@@ -590,6 +650,7 @@ impl Worker {
                     return Ok(());
                 }
             }
+            self.metrics.generated(CHUNK as u32);
             if output.send(Ok(block)).is_err() {
                 return Ok(());
             }

@@ -74,10 +74,10 @@ impl EffectVoice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
+    pub(crate) fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
         let mut writes = Vec::new();
         let mut write =
             |offset, register, value| writes.push((offset, Ym2151Spec { register, value }));
