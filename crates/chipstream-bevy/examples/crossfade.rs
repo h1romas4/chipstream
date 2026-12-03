@@ -13,7 +13,7 @@ use std::{error::Error, fs};
 use bevy::audio::{AddAudioSource, AudioPlugin, ChannelCount, SampleRate, Source};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use chipstream::audio::{GainRamp, StereoBlock, StereoMixer};
+use chipstream::audio::{StereoBlock, TimelineMixer};
 use chipstream::chip::SampleRate as ChipSampleRate;
 use chipstream::sequencer::VgmSequencer;
 
@@ -94,16 +94,17 @@ fn crossfade(first: &[u8], second: &[u8]) -> Result<Vec<f32>, Box<dyn Error>> {
     let rate = ChipSampleRate::from_hz(RATE);
     let fade_start = u32::try_from(length / 4)?;
     let fade_duration = u32::try_from(length / 2)?;
-    let outgoing = GainRamp::new(fade_start, fade_duration, 0.25, 0.0)?;
-    let incoming = GainRamp::new(fade_start, fade_duration, 0.0, 0.25)?;
+    let mut mixer = TimelineMixer::new(rate)?;
+    let outgoing = mixer.add_channel(0.25)?;
+    let incoming = mixer.add_channel(0.0)?;
+    mixer.schedule_gain(outgoing, fade_start, fade_duration, 0.0)?;
+    mixer.schedule_gain(incoming, fade_start, fade_duration, 0.25)?;
     let mut samples = Vec::with_capacity(length * 2);
     for start in (0..length).step_by(CHUNK) {
         let end = (start + CHUNK).min(length);
-        let mut output = StereoBlock::silence(rate, end - start)?;
         let a = StereoBlock::new(rate, first[start..end].to_vec())?;
         let b = StereoBlock::new(rate, second[start..end].to_vec())?;
-        StereoMixer::mix_timed(&mut output, &a, u32::try_from(start)?, &outgoing)?;
-        StereoMixer::mix_timed(&mut output, &b, u32::try_from(start)?, &incoming)?;
+        let output = mixer.render(end - start, &[(outgoing, &a), (incoming, &b)])?;
         samples.extend(output.frames().iter().flatten().copied());
     }
     Ok(samples)

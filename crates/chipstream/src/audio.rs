@@ -19,6 +19,7 @@ mod effect;
 mod mixer;
 mod resampler;
 mod route;
+mod timeline;
 
 pub use buffer::{AudioError, StereoBlock, StereoMatrix};
 pub use dc_blocker::DcBlocker;
@@ -27,3 +28,4 @@ pub use mixer::{GainRamp, StereoMixer};
 pub use resampler::StereoResampler;
 pub(crate) use resampler::StereoResamplerState;
 pub use route::{ChipCapture, NativeBlock, RouteError};
+pub use timeline::{MixerChannelId, TimelineMixer, TimelineMixerError};
