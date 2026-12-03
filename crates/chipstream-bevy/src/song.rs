@@ -176,3 +176,6 @@ impl AssetLoader for VgmLoader {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod processed_tests;

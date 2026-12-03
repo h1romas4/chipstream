@@ -44,7 +44,7 @@ impl AssetReader for TestReader {
     }
 }
 
-fn mdx(name: Option<&str>, compressed: bool) -> Vec<u8> {
+pub(super) fn mdx(name: Option<&str>, compressed: bool) -> Vec<u8> {
     let mut builder = MdxBuilder::new();
     builder
         .set_pdx_name(name)
@@ -89,7 +89,7 @@ fn app_with_sources() -> (App, Dir, Dir) {
     (app, default, named)
 }
 
-fn load(app: &mut App, path: &'static str) -> Result<ChipSong, String> {
+pub(super) fn load(app: &mut App, path: &'static str) -> Result<ChipSong, String> {
     let handle: Handle<ChipSong> = app.world().resource::<AssetServer>().load(path);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -167,9 +167,7 @@ fn loads_mdx_and_pdx_from_the_same_asset_source() {
     handle.join().unwrap();
 }
 
-#[test]
-fn loaded_mdx_plays_pcm_from_its_named_pdx() {
-    let (mut app, _, named) = app_with_sources();
+pub(super) fn pcm_test_inputs() -> (Vec<u8>, Vec<u8>) {
     let mut mdx = MdxBuilder::new();
     mdx.set_pdx_name(Some("pcm.pdx"))
         .add_mdx_command(8, MdxAdpcmOrNoiseFrequency { value: 4 })
@@ -183,14 +181,15 @@ fn loaded_mdx_plays_pcm_from_its_named_pdx() {
         );
     let mut pdx = PdxBuilder::new();
     pdx.set_sample(0, 0, vec![0x71; 300]).unwrap();
-    named.insert_asset(
-        Path::new("music/pcm.mdx"),
+    (
         mdx.finalize().unwrap().to_bytes().unwrap(),
-    );
-    named.insert_asset(Path::new("music/pcm.pdx"), pdx.finalize().to_bytes());
-    let song = load(&mut app, "named://music/pcm.mdx").unwrap();
+        pdx.finalize().to_bytes(),
+    )
+}
+
+pub(super) fn assert_pcm_output(song: &ChipSong) {
     let (mut control, worker) = crate::Chipstream::new();
-    let channel = control.play(&song, 0.25).unwrap();
+    let channel = control.play(song, 0.25).unwrap();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let handle = std::thread::spawn(move || worker.run(sender));
     let mut peak = 0.0_f32;
@@ -209,6 +208,16 @@ fn loaded_mdx_plays_pcm_from_its_named_pdx() {
     assert!(peak > 0.001, "PCM output was silent");
     drop(receiver);
     handle.join().unwrap();
+}
+
+#[test]
+fn loaded_mdx_plays_pcm_from_its_named_pdx() {
+    let (mut app, _, named) = app_with_sources();
+    let (mdx, pdx) = pcm_test_inputs();
+    named.insert_asset(Path::new("music/pcm.mdx"), mdx);
+    named.insert_asset(Path::new("music/pcm.pdx"), pdx);
+    let song = load(&mut app, "named://music/pcm.mdx").unwrap();
+    assert_pcm_output(&song);
 }
 
 #[test]
