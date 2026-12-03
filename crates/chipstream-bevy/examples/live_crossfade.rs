@@ -3,8 +3,9 @@
 //! `cargo run -p chipstream-bevy --example live_crossfade -- first.vgm second.vgm [--sync]`
 //!
 //! A Bevy system starts the second song and crossfades after 100 ms, then
-//! stops it after five seconds. The outgoing song stops when its fade completes
-//! on the output timeline. Already rendered PCM cannot be changed: commands
+//! stops it after five seconds. It also triggers two independent YM2151 sound
+//! effects. The outgoing song stops when its fade completes on the output
+//! timeline. Already rendered PCM cannot be changed: commands
 //! take effect at the next unrendered block, after any queued audio. The
 //! standard channels and decoder are not real-time safe. Game-clock and
 //! decoder progress are logged. `--sync` enables experimental speed
@@ -13,6 +14,8 @@
 //! In a device-free 48 kHz stereo test, Rodio's `Player::connect_new` initially
 //! treated stereo samples as mono for 512 output frames. Bevy uses that player
 //! construction path; this PoC does not correct the startup issue.
+//! The effects use a 3.072 MHz YM2151 clock to match the 48 kHz output rate;
+//! arbitrary chip clocks and resampling are not implemented here.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -28,13 +31,17 @@ use bevy::reflect::TypePath;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::SampleRate;
 use chipstream::sequencer::VgmSequencer;
+use soundlog::chip::Ym2151Spec;
 
 #[path = "support/clock.rs"]
 mod clock;
 #[path = "support/decoder.rs"]
 mod decoder;
+#[path = "support/effect.rs"]
+mod effect;
 use clock::{ClockObserver, DriftCorrection};
 use decoder::{RATE, RenderResult, StreamMetrics, StreamingDecoder};
+use effect::EffectVoice;
 
 const CHUNK: usize = 256;
 const QUEUE_BLOCKS: usize = 4;
@@ -51,14 +58,27 @@ struct Track {
 struct Playback {
     mixer: TimelineMixer,
     tracks: BTreeMap<u8, Track>,
+    effects: BTreeMap<u8, (MixerChannelId, EffectVoice)>,
 }
 
 impl Playback {
     fn new() -> ResultAny<Self> {
+        let mut mixer = TimelineMixer::new(SampleRate::from_hz(RATE))?;
+        let mut effects = BTreeMap::new();
+        for id in 0..2 {
+            effects.insert(id, (mixer.add_channel(0.25)?, EffectVoice::new()?));
+        }
         Ok(Self {
-            mixer: TimelineMixer::new(SampleRate::from_hz(RATE))?,
+            mixer,
             tracks: BTreeMap::new(),
+            effects,
         })
+    }
+
+    fn write_effect(&mut self, id: u8, writes: Vec<(u32, Ym2151Spec)>) -> ResultAny<()> {
+        let (_, voice) = self.effects.get_mut(&id).ok_or("unknown effect channel")?;
+        voice.schedule(writes);
+        Ok(())
     }
 
     fn start(&mut self, id: u8, data: Arc<[u8]>, gain: f32) -> ResultAny<()> {
@@ -124,6 +144,9 @@ impl Playback {
                 }
             }
         }
+        for (channel, voice) in self.effects.values_mut() {
+            blocks.push((*channel, voice.render(CHUNK)?));
+        }
         let inputs: Vec<_> = blocks.iter().map(|(id, block)| (*id, block)).collect();
         let output = self.mixer.render(CHUNK, &inputs)?;
         for id in finished {
@@ -142,6 +165,10 @@ enum Control {
         duration: u32,
     },
     Stop(u8),
+    EffectWrites {
+        id: u8,
+        writes: Vec<(u32, Ym2151Spec)>,
+    },
 }
 
 fn run_worker(
@@ -181,6 +208,7 @@ fn run_worker(
                         eprintln!("track {id} has already ended");
                     }
                 }
+                Control::EffectWrites { id, writes } => playback.write_effect(id, writes)?,
             }
         }
         let block = playback.render()?;
@@ -217,6 +245,7 @@ struct Demo {
     second: Arc<[u8]>,
     faded: bool,
     stopped: bool,
+    effects_sent: [bool; 2],
 }
 
 #[derive(Component)]
@@ -344,6 +373,18 @@ fn control_demo(time: Res<Time>, mut demo: ResMut<Demo>) {
         }
         demo.stopped = true;
     }
+    for (index, at_ms, key_code) in [(0, 220, 0x4a), (1, 270, 0x51)] {
+        if !demo.effects_sent[index] && time.elapsed() >= Duration::from_millis(at_ms) {
+            let control = Control::EffectWrites {
+                id: index as u8,
+                writes: effect::beep(key_code),
+            };
+            if let Err(error) = demo.sender.try_send(control) {
+                eprintln!("could not send sound effect: {error}");
+            }
+            demo.effects_sent[index] = true;
+        }
+    }
 }
 
 fn main() -> ResultAny<()> {
@@ -395,6 +436,7 @@ fn main() -> ResultAny<()> {
             second,
             faded: false,
             stopped: false,
+            effects_sent: [false; 2],
         })
         .add_systems(Startup, setup)
         .add_systems(Update, (control_demo, observe_clock))
@@ -629,6 +671,98 @@ mod tests {
                 .iter()
                 .all(|f| *f == [0.0; 2])
         );
+    }
+
+    #[test]
+    fn music_and_two_independent_effects_mix_on_the_same_timeline() {
+        let mut all = Playback::new().unwrap();
+        let mut music = Playback::new().unwrap();
+        let mut first = Playback::new().unwrap();
+        let mut second = Playback::new().unwrap();
+        all.start(0, Arc::from(FIRST), 0.25).unwrap();
+        music.start(0, Arc::from(FIRST), 0.25).unwrap();
+        all.write_effect(0, effect::beep(0x4a)).unwrap();
+        first.write_effect(0, effect::beep(0x4a)).unwrap();
+        let delayed: Vec<_> = effect::beep(0x51)
+            .into_iter()
+            .map(|(offset, write)| (offset + 64, write))
+            .collect();
+        all.write_effect(1, delayed.clone()).unwrap();
+        second.write_effect(1, delayed).unwrap();
+        let mut first_peak = 0.0_f32;
+        let mut second_peak = 0.0_f32;
+        for block_index in 0..12 {
+            let mixed = all.render().unwrap();
+            let music_block = music.render().unwrap();
+            let first_block = first.render().unwrap();
+            let second_block = second.render().unwrap();
+            if block_index == 0 {
+                assert!(second_block.frames()[..64].iter().all(|f| *f == [0.0; 2]));
+            }
+            for (((mixed, music), a), b) in mixed
+                .frames()
+                .iter()
+                .zip(music_block.frames())
+                .zip(first_block.frames())
+                .zip(second_block.frames())
+            {
+                for side in 0..2 {
+                    first_peak = first_peak.max(a[side].abs());
+                    second_peak = second_peak.max(b[side].abs());
+                    assert!((mixed[side] - music[side] - a[side] - b[side]).abs() < 1e-6);
+                }
+            }
+        }
+        assert!(first_peak > 0.001);
+        assert!(second_peak > 0.001);
+        assert!(all.write_effect(2, Vec::new()).is_err());
+    }
+
+    #[test]
+    fn effect_command_changes_worker_output_while_music_plays() {
+        let (control_tx, control_rx) = mpsc::sync_channel(4);
+        let (output_tx, output_rx) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            run_worker(
+                Arc::from(FIRST),
+                control_rx,
+                output_tx,
+                Arc::new(StreamMetrics::default()),
+            )
+            .unwrap()
+        });
+        let mut baseline = Playback::new().unwrap();
+        baseline.start(0, Arc::from(FIRST), 0.25).unwrap();
+        let first = output_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, baseline.render().unwrap());
+        control_tx
+            .send(Control::EffectWrites {
+                id: 0,
+                writes: effect::beep(0x4a),
+            })
+            .unwrap();
+        let mut difference = 0.0_f32;
+        for _ in 0..16 {
+            let actual = output_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            let expected = baseline.render().unwrap();
+            for (a, b) in actual.frames().iter().zip(expected.frames()) {
+                for side in 0..2 {
+                    difference = difference.max((a[side] - b[side]).abs());
+                }
+            }
+        }
+        assert!(
+            difference > 0.001,
+            "effect was not mixed into worker output"
+        );
+        drop(output_rx);
+        worker.join().unwrap();
     }
 
     #[test]

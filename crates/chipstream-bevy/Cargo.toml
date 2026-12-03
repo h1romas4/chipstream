@@ -12,6 +12,7 @@ chipstream = { path = "../chipstream", version = "0.2.0" }
 
 [dev-dependencies]
 rodio = { version = "0.22.2", default-features = false }
+soundlog = { workspace = true }
 
 [lints]
 workspace = true

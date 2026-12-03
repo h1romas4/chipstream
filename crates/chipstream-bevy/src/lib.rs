@@ -9,3 +9,4 @@
 //! crossfade; its controls apply after already-rendered audio. It logs progress
 //! relative to game time, but decoder consumption is not device playback and
 //! its opt-in `--sync` speed correction cannot guarantee screen sync.
+//! It also demonstrates timed YM2151 sound effects on independent chips.
