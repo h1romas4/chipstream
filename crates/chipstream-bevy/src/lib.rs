@@ -5,7 +5,7 @@
 //! [`Chipstream`] to start multiple songs, change gains and crossfade; poll
 //! [`PlaybackEvent`] for initialization, completion and errors.
 //!
-//! MDX/PDX pairing is explicit and MDX files do not yet have an asset loader.
+//! MDX assets resolve their named PDX beside the MDX in the same asset source.
 //! The worker renders ahead, so control and lifecycle events describe rendered
 //! audio rather than device playback. Underruns insert silence. Independent
 //! YM2151 effect chips can receive timed register writes. [`PlaybackClock`]
@@ -16,6 +16,7 @@
 //! uses the plugin, while `--render-only` renders without an audio device.
 //! The `live_crossfade` example demonstrates song controls, YM2151 effects,
 //! clock observations and optional speed correction through the plugin.
+//! The `mdx` example loads an MDX and its PDX through Bevy's asset server.
 //! A device-free test of Rodio's player construction showed an initial stereo
 //! channel mismatch; its effect on real devices has not been verified.
 
@@ -33,7 +34,7 @@ use bevy::audio::{AddAudioSource, AudioPlugin};
 use bevy::prelude::*;
 
 use output::{MixerSource, PendingOutput, setup_output};
-use song::VgmLoader;
+use song::{MdxLoader, VgmLoader};
 
 pub use clock::{ClockObservation, PlaybackClock};
 pub use playback::{Chipstream, ControlError, EffectChannel, PlaybackEvent, SongChannel};
@@ -46,8 +47,14 @@ const CHUNK: usize = 256;
 /// Registers song assets and a worker-backed Bevy audio source.
 ///
 /// Add Bevy's asset and audio plugins before this plugin. This first version
-/// supports VGM and MDX playback and gain control; only VGM has an asset
-/// loader so far. YM2151 effects use a fixed 3.072 MHz clock (48 kHz native
+/// supports VGM and MDX playback and gain control. MDX PDX references use the
+/// final path component, in the same directory and asset source. The exact
+/// spelling is tried first; when no extension is present, `.pdx` then `.PDX`
+/// are tried. Case matching depends on the asset source; no directory-wide
+/// case-insensitive search is performed. Missing or invalid PDX data fails
+/// the MDX asset load. PDX is tracked as a loader dependency; existing song
+/// instances retain the bytes they started with.
+/// YM2151 effects use a fixed 3.072 MHz clock (48 kHz native
 /// output). Optional experimental speed correction changes pitch and does not
 /// guarantee device synchronization. The output path allocates and uses
 /// standard channels, so is not real-time safe.
@@ -61,6 +68,7 @@ impl Plugin for ChipstreamPlugin {
         );
         app.init_asset::<ChipSong>()
             .init_asset_loader::<VgmLoader>()
+            .init_asset_loader::<MdxLoader>()
             .add_audio_source::<MixerSource>();
         let (control, worker) = Chipstream::new();
         let metrics = worker.metrics();
