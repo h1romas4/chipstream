@@ -1,0 +1,14 @@
+[package]
+name = "chipstream-bevy"
+version = "0.1.0"
+edition = "2024"
+description = "Bevy integration for chipstream."
+license = "BSD-3-Clause"
+repository = "https://github.com/h1romas4/chipstream"
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_audio"] }
+chipstream = { path = "../chipstream", version = "0.2.0" }
+
+[lints]
+workspace = true

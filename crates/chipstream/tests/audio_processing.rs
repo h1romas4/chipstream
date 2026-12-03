@@ -170,6 +170,42 @@ fn mixer_accepts_equivalent_fractional_rates_and_rejects_overflow() {
 }
 
 #[test]
+fn mixer_ramps_crossfade_across_block_boundaries() {
+    let input_a = block(48_000, vec![[1.0, 0.0]; 4]);
+    let input_b = block(48_000, vec![[0.0, 1.0]; 4]);
+    let mut output = block(48_000, vec![[0.0; 2]; 4]);
+    StereoMixer::mix_ramp(&mut output, &input_a, 1.0, 0.5).unwrap();
+    StereoMixer::mix_ramp(&mut output, &input_b, 0.0, 0.5).unwrap();
+    assert_eq!(
+        output.frames(),
+        &[[1.0, 0.0], [0.875, 0.125], [0.75, 0.25], [0.625, 0.375]]
+    );
+
+    let mut next = block(48_000, vec![[0.0; 2]; 1]);
+    StereoMixer::mix_ramp(&mut next, &block(48_000, vec![[1.0, 0.0]]), 0.5, 0.0).unwrap();
+    StereoMixer::mix_ramp(&mut next, &block(48_000, vec![[0.0, 1.0]]), 0.5, 1.0).unwrap();
+    assert_eq!(next.frames(), &[[0.5, 0.5]]);
+}
+
+#[test]
+fn mixer_ramp_rejects_errors_without_changing_destination() {
+    let mut output = block(48_000, vec![[f32::MAX, 0.0]; 2]);
+    let input = block(48_000, vec![[f32::MAX, 1.0]; 2]);
+    let before = output.clone();
+    assert!(matches!(
+        StereoMixer::mix_ramp(&mut output, &input, 0.0, f32::NAN),
+        Err(AudioError::InvalidGain)
+    ));
+    assert!(matches!(
+        StereoMixer::mix_ramp(&mut output, &input, 0.0, 2.0),
+        Err(AudioError::NonFiniteSample)
+    ));
+    assert_eq!(output, before);
+    let mut empty = block(48_000, vec![]);
+    StereoMixer::mix_ramp(&mut empty, &block(48_000, vec![]), 0.0, 1.0).unwrap();
+}
+
+#[test]
 fn equivalent_rates_at_u32_limit_work_without_cross_product_overflow() {
     let rate = SampleRate::from_ratio(u32::MAX, NonZeroU32::new(u32::MAX).unwrap());
     let mut bus = StereoBlock::new(rate, vec![[0.0; 2]; 300]).unwrap();

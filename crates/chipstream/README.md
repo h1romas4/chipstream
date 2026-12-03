@@ -35,6 +35,10 @@ stereo and resampled before aligned sources are mixed into the output block.
 
 ![Chip audio flow from VGM, MDX, or XGM v1 input to stereo PCM](https://raw.githubusercontent.com/h1romas4/chipstream/main/crates/chipstream/assets/audio-flow.svg)
 
+`StereoMixer::mix_ramp` applies a per-frame linear gain ramp when combining
+aligned blocks, for example to crossfade independent sources. Its end gain
+is reached at the next block boundary.
+
 The factory selects or creates a `SoundChip`; it is not part of the audio
 signal path. Resampling can downsample or upsample. The final mix is not clipped.
 Backends with addressable sample memory accept ROM and RAM writes separately
