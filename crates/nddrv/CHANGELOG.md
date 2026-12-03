@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Refactor GUI modules for improved maintainability.
+
 ## v0.19.0
 
 - Animate album track expansion and collapse.
