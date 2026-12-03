@@ -11,6 +11,8 @@
 //! YM2151 effect chips can receive timed register writes. [`PlaybackClock`]
 //! observes decoder progress against virtual time and offers opt-in
 //! experimental speed correction; it does not observe the device clock.
+//! [`Chipstream::play_configured`] and [`Chipstream::with_sequencer`] run
+//! sequencer operations on the render worker, including typed write filters.
 //!
 //! The `vgm_offline_crossfade` example mixes two VGM files offline.
 //! `vgm_streaming` uses the plugin, while `--render-only` renders without an
@@ -18,6 +20,7 @@
 //! `vgm_live_crossfade` demonstrates song controls, YM2151 effects, clock
 //! observations and optional speed correction through the plugin.
 //! `mdx_asset_loading` loads an MDX and its PDX through Bevy's asset server.
+//! `vgm_channel_mute` filters a YM2151 channel's key-on writes.
 //! A device-free test of Rodio's player construction showed an initial stereo
 //! channel mismatch; its effect on real devices has not been verified.
 
@@ -25,6 +28,7 @@ mod clock;
 mod effect;
 mod output;
 mod playback;
+mod sequencer;
 mod song;
 
 use std::sync::{Mutex, mpsc};
@@ -37,8 +41,12 @@ use bevy::prelude::*;
 use output::{MixerSource, PendingOutput, setup_output};
 use song::{MdxLoader, VgmLoader};
 
+pub use chipstream::sequencer::{Chip, Instance, NativeOutput};
 pub use clock::{ClockObservation, PlaybackClock};
-pub use playback::{Chipstream, ControlError, EffectChannel, PlaybackEvent, SongChannel};
+pub use playback::{
+    Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
+};
+pub use sequencer::{SequencerAccess, SequencerAlreadyStarted, SequencerOperationResult};
 pub use song::ChipSong;
 pub use soundlog::chip::Ym2151Spec;
 

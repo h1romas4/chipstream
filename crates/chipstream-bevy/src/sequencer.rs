@@ -1,0 +1,194 @@
+use chipstream::sequencer::{
+    Chip, Instance, NativeOutput, VgmStateTracker, VgmWriteCallbackTarget,
+};
+use soundlog::chip::event::StateEvent;
+use std::error::Error;
+use std::fmt;
+
+use crate::playback::Sequencer;
+
+/// Result returned by a worker-side sequencer operation.
+pub type SequencerOperationResult = Result<(), Box<dyn Error>>;
+
+/// Access to a song's sequencer on the render worker.
+///
+/// The exposed methods mirror the corresponding VGM and MDX sequencer
+/// methods. Rendering and seeking remain under the plugin's control. Filters
+/// and callbacks also run on the shared worker; they must not block or panic.
+pub struct SequencerAccess<'a> {
+    pub(crate) sequencer: &'a mut Sequencer,
+    pub(crate) started: bool,
+}
+
+/// A sequencer operation cannot be performed at the current playback stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SequencerAlreadyStarted;
+
+impl fmt::Display for SequencerAlreadyStarted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("state tracking and callbacks must be configured before rendering")
+    }
+}
+
+impl Error for SequencerAlreadyStarted {}
+
+impl SequencerAccess<'_> {
+    /// Return the song's playable chip instances.
+    pub fn chip_instances(&self) -> Vec<(Chip, Instance)> {
+        match &*self.sequencer {
+            Sequencer::Vgm(player) => player.chip_instances().collect(),
+            Sequencer::Mdx(player) => player.chip_instances().collect(),
+        }
+    }
+
+    /// Set the post-resampling gain of a chip instance.
+    pub fn set_chip_gain(
+        &mut self,
+        chip: Chip,
+        instance: Instance,
+        gain: f32,
+    ) -> SequencerOperationResult {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.set_chip_gain(chip, instance, gain)?,
+            Sequencer::Mdx(player) => player.set_chip_gain(chip, instance, gain)?,
+        }
+        Ok(())
+    }
+
+    /// Return the native output layout of a chip instance.
+    pub fn output_layout(
+        &self,
+        chip: Chip,
+        instance: Instance,
+    ) -> Result<&'static [NativeOutput], Box<dyn Error>> {
+        Ok(match &*self.sequencer {
+            Sequencer::Vgm(player) => player.output_layout(chip, instance)?,
+            Sequencer::Mdx(player) => player.output_layout(chip, instance)?,
+        })
+    }
+
+    /// Set gains for the native outputs in [`Self::output_layout`] order.
+    pub fn set_output_gains(
+        &mut self,
+        chip: Chip,
+        instance: Instance,
+        gains: &[f32],
+    ) -> SequencerOperationResult {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.set_output_gains(chip, instance, gains)?,
+            Sequencer::Mdx(player) => player.set_output_gains(chip, instance, gains)?,
+        }
+        Ok(())
+    }
+
+    /// Set or clear a native output's pan.
+    pub fn set_output_pan(
+        &mut self,
+        chip: Chip,
+        instance: Instance,
+        output: usize,
+        pan: Option<f32>,
+    ) -> SequencerOperationResult {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.set_output_pan(chip, instance, output, pan)?,
+            Sequencer::Mdx(player) => player.set_output_pan(chip, instance, output, pan)?,
+        }
+        Ok(())
+    }
+
+    /// Register a typed write filter, replacing the existing filter for its type.
+    ///
+    /// Filters run on the render worker, may run ahead of output, and do not
+    /// change already rendered PCM. Observers see the original writes.
+    /// See [`VgmSequencer::filter_write`](chipstream::sequencer::VgmSequencer::filter_write)
+    /// and [`MdxSequencer::filter_write`](chipstream::sequencer::MdxSequencer::filter_write).
+    pub fn filter_write<C, F>(&mut self, filter: F)
+    where
+        C: VgmWriteCallbackTarget,
+        F: FnMut(Instance, C, usize) -> C + 'static,
+    {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.filter_write(filter),
+            Sequencer::Mdx(player) => player.filter_write(filter),
+        }
+    }
+
+    /// Register an output-aligned write callback before rendering starts.
+    ///
+    /// A callback replaces the existing callback for the same write type.
+    pub fn on_write<C, F>(&mut self, callback: F) -> Result<(), SequencerAlreadyStarted>
+    where
+        C: VgmWriteCallbackTarget,
+        F: FnMut(Instance, C, usize, Option<Vec<StateEvent>>) + 'static,
+    {
+        if self.started {
+            return Err(SequencerAlreadyStarted);
+        }
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.on_write(callback),
+            Sequencer::Mdx(player) => player.on_write(callback),
+        }
+        Ok(())
+    }
+
+    /// Register a state-change callback before rendering starts.
+    pub fn on_state_change<C, F>(&mut self, callback: F) -> Result<(), SequencerAlreadyStarted>
+    where
+        C: VgmWriteCallbackTarget,
+        F: FnMut(Instance, usize, Vec<StateEvent>) + 'static,
+    {
+        if self.started {
+            return Err(SequencerAlreadyStarted);
+        }
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.on_state_change::<C, F>(callback),
+            Sequencer::Mdx(player) => player.on_state_change::<C, F>(callback),
+        }
+        Ok(())
+    }
+
+    /// Enable a state tracker for an existing chip instance before rendering.
+    pub fn track_state<S: VgmStateTracker>(
+        &mut self,
+        instance: Instance,
+        clock: f32,
+    ) -> SequencerOperationResult {
+        if self.started {
+            return Err(SequencerAlreadyStarted.into());
+        }
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.track_state::<S>(instance, clock)?,
+            Sequencer::Mdx(player) => player.track_state::<S>(instance, clock)?,
+        }
+        Ok(())
+    }
+
+    /// Enable trackers using each matching chip's effective clock before rendering.
+    pub fn track_state_with_voice_clocks<S: VgmStateTracker>(
+        &mut self,
+    ) -> Result<usize, SequencerAlreadyStarted> {
+        if self.started {
+            return Err(SequencerAlreadyStarted);
+        }
+        Ok(match self.sequencer {
+            Sequencer::Vgm(player) => player.track_state_with_voice_clocks::<S>(),
+            Sequencer::Mdx(player) => player.track_state_with_voice_clocks::<S>(),
+        })
+    }
+
+    /// Report and clear whether state-only callbacks were dropped.
+    pub fn take_state_event_overflow(&mut self) -> bool {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.take_state_event_overflow(),
+            Sequencer::Mdx(player) => player.take_state_event_overflow(),
+        }
+    }
+
+    /// Return the sequencer output position, not the device playback position.
+    pub fn position_frames(&self) -> usize {
+        match &*self.sequencer {
+            Sequencer::Vgm(player) => player.position_frames(),
+            Sequencer::Mdx(player) => player.position_frames(),
+        }
+    }
+}
