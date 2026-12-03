@@ -6,16 +6,19 @@ mod device;
 mod hardware;
 mod library;
 mod mame;
+mod notification;
 mod patchbay;
 mod playback;
 mod recording;
 mod routing;
+mod search;
+mod selection;
 mod update;
 mod visualizer;
+mod window;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,7 +33,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::bubble::{Bubble, BubbleContent};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{
-    InlineToken, InlineTokenSpan, Input, InputContent, InputEvent, InputState, InputToken,
+    InlineToken, Input, InputContent, InputEvent, InputState, InputToken,
 };
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
@@ -51,87 +54,30 @@ use gpui_kit::*;
 use library::{
     ChipTag, Config, DirectoryEntry, MetadataLanguage, ScanProgress, Track, WindowSettings,
 };
+use notification::{
+    error_details_notification, error_notification, notification_copy_row, notification_copy_text,
+};
 use playback::{Event, GainPart, GainSource, IdlePreview, Playback, VolumeMode};
+use search::{
+    chip_suggestions, restore_music_search, search_suggestion_kind, search_suggestion_label,
+    search_terms, snapshot_music_search,
+};
+use selection::{
+    ListKey, adjacent_track, global_music_album_shortcut, inclusive_range, is_play_shortcut,
+    is_search_shortcut, is_stop_shortcut, list_cursor_index, list_key, list_selection_target,
+    remove_playlist_entries, select_for_context, select_item, select_range, single_queue_selection,
+    update_selection_order,
+};
+#[cfg(target_os = "macos")]
+use window::configure_app_menu;
+use window::{restored_window_bounds, update_window_settings, window_observation_ready};
 
 const ACCENT_COLOR: u32 = 0x2fb3aa;
 const ARTWORK_BACKGROUND_COLOR: u32 = 0x181818;
 const APP_TITLE: &str = "NDDRV";
-const INITIAL_WINDOW_SIZE: Size<Pixels> = size(px(1600.), px(900.));
 const SYSTEM_DEFAULT_AUDIO_DEVICE: &str = "system-default";
 const DEVICE_DEFAULT_SAMPLE_RATE: &str = "device-default";
 const LIBRARY_SCAN_NOTIFICATION_DURATION: Duration = Duration::from_millis(2_500);
-
-#[cfg(target_os = "macos")]
-actions!(nddrv, [Quit]);
-
-#[cfg(target_os = "macos")]
-fn configure_app_menu(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    cx.set_menus([Menu::new(APP_TITLE).items([MenuItem::action("Quit NDDRV", Quit)])]);
-}
-
-fn initial_window_bounds(visible: Bounds<Pixels>, requested: Size<Pixels>) -> Bounds<Pixels> {
-    let window_size = requested.min(&visible.size);
-    let origin = point(
-        visible.origin.x + (visible.size.width - window_size.width) / 2.,
-        visible.origin.y + (visible.size.height - window_size.height) / 2.,
-    );
-    Bounds::new(origin, window_size)
-}
-
-fn restored_window_bounds(
-    visible: Option<Bounds<Pixels>>,
-    settings: Option<WindowSettings>,
-) -> WindowBounds {
-    let requested = settings.map_or(INITIAL_WINDOW_SIZE, |settings| {
-        size(px(settings.width), px(settings.height))
-    });
-    let bounds = visible.map_or_else(
-        || Bounds::new(point(px(0.), px(0.)), requested),
-        |visible| initial_window_bounds(visible, requested),
-    );
-    if settings.is_some_and(|settings| settings.maximized) {
-        WindowBounds::Maximized(bounds)
-    } else {
-        WindowBounds::Windowed(bounds)
-    }
-}
-
-fn update_window_settings(settings: &mut WindowSettings, bounds: WindowBounds) -> bool {
-    let previous = *settings;
-    match bounds {
-        WindowBounds::Windowed(bounds) => {
-            let width = bounds.size.width.as_f32();
-            let height = bounds.size.height.as_f32();
-            if !width.is_finite()
-                || !height.is_finite()
-                || !(1.0..=65_536.0).contains(&width)
-                || !(1.0..=65_536.0).contains(&height)
-            {
-                return false;
-            }
-            settings.width = width;
-            settings.height = height;
-            settings.maximized = false;
-        }
-        WindowBounds::Maximized(_) => settings.maximized = true,
-        WindowBounds::Fullscreen(_) => return false,
-    }
-    *settings != previous
-}
-
-fn window_observation_ready(
-    visible: bool,
-    elapsed: Option<Duration>,
-    maximized_changed: bool,
-) -> bool {
-    visible
-        && match elapsed {
-            Some(elapsed) => elapsed >= Duration::from_millis(100),
-            None => maximized_changed,
-        }
-}
 
 fn load_app_config() -> (Option<PathBuf>, Config, Option<String>) {
     match library::config_path() {
@@ -700,71 +646,6 @@ fn scan_progress_action(
 struct GainControl {
     slider: Entity<SliderState>,
     _subscription: Subscription,
-}
-
-fn error_notification(title: &'static str, message: impl Into<SharedString>) -> Notification {
-    error_notification_with_details(title, message.into(), None)
-}
-
-fn error_details_notification(
-    title: &'static str,
-    message: impl Into<SharedString>,
-    errors: Vec<String>,
-) -> Notification {
-    error_notification_with_details(title, message.into(), Some(errors.join("\n")))
-}
-
-fn notification_copy_text(title: &str, message: &str, details: Option<&str>) -> String {
-    let mut text = format!("{title}\n{message}");
-    if let Some(details) = details.filter(|details| !details.is_empty()) {
-        text.push('\n');
-        text.push_str(details);
-    }
-    text
-}
-
-fn notification_copy_row(text: SharedString) -> Div {
-    div().flex().justify_end().child(
-        Button::new("copy-notification")
-            .icon(assets::IconName::Copy)
-            .ghost()
-            .xsmall()
-            .tooltip("Copy notification")
-            .accessibility_label("Copy notification")
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-            }),
-    )
-}
-
-fn error_notification_with_details(
-    title: &'static str,
-    message: SharedString,
-    details: Option<String>,
-) -> Notification {
-    let copy_text: SharedString =
-        notification_copy_text(title, &message, details.as_deref()).into();
-    let details: Option<SharedString> = details.map(Into::into);
-    Notification::error(message)
-        .title(title)
-        .autohide(false)
-        .content(move |_, _, _| {
-            div()
-                .flex()
-                .flex_col()
-                .when_some(details.clone(), |content, details| {
-                    content.child(
-                        div()
-                            .id("error-details")
-                            .max_h(px(180.))
-                            .overflow_y_scrollbar()
-                            .child(div().text_sm().child(details)),
-                    )
-                })
-                .child(notification_copy_row(copy_text.clone()))
-                .into_any_element()
-        })
 }
 
 struct AppView {
@@ -6519,34 +6400,6 @@ fn details_target<'a>(
         })
 }
 
-fn update_selection_order<T: Clone + Eq + Hash>(
-    order: &mut Vec<T>,
-    selected: &HashSet<T>,
-    visible: impl IntoIterator<Item = T>,
-    touched: Option<&T>,
-) {
-    order.retain(|path| selected.contains(path));
-    let mut seen: HashSet<_> = order.iter().cloned().collect();
-    if seen.len() != selected.len() {
-        if selected.len() == seen.len() + 1
-            && let Some(path) = touched.filter(|path| selected.contains(*path))
-            && seen.insert(path.clone())
-        {
-            order.push(path.clone());
-        } else {
-            for path in visible {
-                if selected.contains(&path) && seen.insert(path.clone()) {
-                    order.push(path);
-                }
-            }
-        }
-    }
-    if let Some(path) = touched.filter(|path| selected.contains(*path)) {
-        order.retain(|entry| entry != path);
-        order.push(path.clone());
-    }
-}
-
 #[cfg(test)]
 fn unsupported_chips(
     chips: &[ChipTag],
@@ -6886,297 +6739,6 @@ fn capability_labels(entries: &[ndsif::CapabilityEntry]) -> Vec<String> {
     labels
 }
 
-fn search_terms(text: &str, tokens: &[InlineTokenSpan]) -> (String, Vec<String>) {
-    if tokens.is_empty() {
-        return (text.to_owned(), Vec::new());
-    }
-    let mut plain = String::new();
-    let mut chips = Vec::new();
-    let mut start = 0;
-    for token in tokens {
-        let range = token.range();
-        plain.push_str(&text[start..range.start]);
-        plain.push(' ');
-        chips.push(token.token().id().to_string());
-        start = range.end;
-    }
-    plain.push_str(&text[start..]);
-    (
-        plain.split_whitespace().collect::<Vec<_>>().join(" "),
-        chips,
-    )
-}
-
-fn snapshot_music_search(content: &InputContent) -> serde_json::Value {
-    let tokens: Vec<_> = content
-        .tokens()
-        .iter()
-        .map(|span| {
-            let range = span.range();
-            serde_json::json!({
-                "start": range.start,
-                "end": range.end,
-                "id": span.token().id().as_ref(),
-            })
-        })
-        .collect();
-    serde_json::json!({ "text": content.text().as_ref(), "tokens": tokens })
-}
-
-fn restore_music_search(value: &serde_json::Value) -> Result<InputContent, String> {
-    #[derive(serde::Deserialize)]
-    struct SavedSearch {
-        text: String,
-        tokens: Vec<SavedToken>,
-    }
-    #[derive(serde::Deserialize)]
-    struct SavedToken {
-        start: usize,
-        end: usize,
-        id: String,
-    }
-    let saved: SavedSearch =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    if saved
-        .text
-        .chars()
-        .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-    {
-        return Err("search text contains control characters".into());
-    }
-    let text = saved.text;
-    let mut content = InputContent::new(text.clone());
-    for token in saved.tokens {
-        let token_text = text
-            .get(token.start..token.end)
-            .ok_or_else(|| "invalid search token range".to_owned())?;
-        let label = search_suggestion_label(&token.id);
-        if token_text != label && token_text != token.id {
-            return Err("search token text does not match its tag".into());
-        }
-        content = content
-            .with_token(
-                token.start..token.end,
-                InlineToken::new(token.id.clone(), token_text.to_owned()).with_label(label),
-            )
-            .map_err(|error| format!("invalid search token: {error:?}"))?;
-    }
-    Ok(content)
-}
-
-fn chip_suggestions(
-    text: &str,
-    cursor: usize,
-    tokens: &[InlineTokenSpan],
-    chips: &[&'static str],
-    systems: &[String],
-    nanodrive_connected: bool,
-) -> Option<(Range<usize>, Vec<String>)> {
-    if cursor > text.len() || !text.is_char_boundary(cursor) {
-        return None;
-    }
-    let mut start = 0;
-    for token in tokens {
-        let range = token.range();
-        if range.start < cursor && cursor < range.end {
-            return None;
-        }
-        if range.end <= cursor {
-            start = range.end;
-        }
-    }
-    let segment = &text[start..cursor];
-    let starts = std::iter::once(0).chain(
-        segment
-            .char_indices()
-            .filter_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8())),
-    );
-    for offset in starts {
-        let fragment = &segment[offset..];
-        if fragment.is_empty() || fragment.chars().last().is_some_and(char::is_whitespace) {
-            continue;
-        }
-        let fragment = fragment.to_lowercase();
-        let matches: Vec<_> = ["MDX", "VGM", "XGM", "S98"]
-            .into_iter()
-            .chain(nanodrive_connected.then_some("NanoDrive"))
-            .chain(chips.iter().copied())
-            .map(str::to_owned)
-            .chain(
-                systems
-                    .iter()
-                    .map(|system| format!("{}{system}", library::SYSTEM_SEARCH_TAG_PREFIX)),
-            )
-            .filter(|tag| {
-                (search_suggestion_label(tag)
-                    .to_lowercase()
-                    .starts_with(&fragment)
-                    || tag.to_lowercase().starts_with(&fragment))
-                    && !tokens
-                        .iter()
-                        .any(|token| token.token().id().as_ref() == tag)
-            })
-            .take(8)
-            .collect();
-        if !matches.is_empty() {
-            let end = text[cursor..]
-                .char_indices()
-                .find_map(|(index, ch)| ch.is_whitespace().then_some(cursor + index))
-                .unwrap_or(text.len());
-            let end = tokens
-                .iter()
-                .map(InlineTokenSpan::range)
-                .filter(|range| range.start >= cursor)
-                .map(|range| range.start)
-                .fold(end, usize::min);
-            return Some((start + offset..end, matches));
-        }
-    }
-    None
-}
-
-fn search_suggestion_label(tag: &str) -> &str {
-    tag.strip_prefix(library::SYSTEM_SEARCH_TAG_PREFIX)
-        .unwrap_or(tag)
-}
-
-fn search_suggestion_kind(tag: &str) -> &'static str {
-    if tag.starts_with(library::SYSTEM_SEARCH_TAG_PREFIX) {
-        "System"
-    } else if matches!(tag, "MDX" | "VGM" | "XGM" | "S98") {
-        "Format"
-    } else if tag == "NanoDrive" {
-        "Device"
-    } else {
-        "Chip"
-    }
-}
-
-fn select_item<T: Eq + Hash>(selection: &mut HashSet<T>, item: T, toggle: bool) {
-    if toggle {
-        if !selection.remove(&item) {
-            selection.insert(item);
-        }
-    } else {
-        selection.clear();
-        selection.insert(item);
-    }
-}
-
-fn select_for_context<T: Eq + Hash>(selection: &mut HashSet<T>, item: T) -> (bool, bool) {
-    let changed = if !selection.contains(&item) {
-        select_item(selection, item, false);
-        true
-    } else {
-        false
-    };
-    (changed, selection.len() == 1)
-}
-
-fn inclusive_range(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
-    a.min(b)..=a.max(b)
-}
-
-fn is_select_all(keystroke: &Keystroke) -> bool {
-    let modifiers = keystroke.modifiers;
-    keystroke.key == "a"
-        && (modifiers.control || modifiers.platform)
-        && !modifiers.alt
-        && !modifiers.shift
-        && !modifiers.function
-}
-
-fn is_search_shortcut(keystroke: &Keystroke, page: Page) -> bool {
-    let modifiers = keystroke.modifiers;
-    page == Page::Library
-        && keystroke.key == "f"
-        && (modifiers.control || modifiers.platform)
-        && !modifiers.alt
-        && !modifiers.shift
-        && !modifiers.function
-}
-
-fn is_play_shortcut(keystroke: &Keystroke, page: Page, has_tracks: bool) -> bool {
-    let modifiers = keystroke.modifiers;
-    has_tracks
-        && matches!(page, Page::Library | Page::Piano)
-        && keystroke.key == "f5"
-        && !modifiers.control
-        && !modifiers.platform
-        && !modifiers.alt
-        && !modifiers.shift
-        && !modifiers.function
-}
-
-fn is_stop_shortcut(keystroke: &Keystroke, page: Page, active: bool) -> bool {
-    let modifiers = keystroke.modifiers;
-    active
-        && matches!(page, Page::Library | Page::Piano)
-        && keystroke.key == "f5"
-        && modifiers.shift
-        && !modifiers.control
-        && !modifiers.platform
-        && !modifiers.alt
-        && !modifiers.function
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ListKey {
-    SelectAll,
-    CollapseAllAlbums,
-    ExpandAllAlbums,
-    Up,
-    Down,
-    ExtendUp,
-    ExtendDown,
-    Add,
-    Play,
-    Delete,
-}
-
-fn list_key(keystroke: &Keystroke, list: DetailsSelection) -> Option<ListKey> {
-    if is_select_all(keystroke) {
-        return Some(ListKey::SelectAll);
-    }
-    let modifiers = keystroke.modifiers;
-    if matches!(list, DetailsSelection::Music)
-        && (modifiers.control || modifiers.platform)
-        && modifiers.shift
-        && !modifiers.alt
-        && !modifiers.function
-    {
-        return match keystroke.key.as_str() {
-            "left" => Some(ListKey::CollapseAllAlbums),
-            "right" => Some(ListKey::ExpandAllAlbums),
-            _ => None,
-        };
-    }
-    if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
-        return None;
-    }
-    match (keystroke.key.as_str(), list) {
-        ("up", _) if modifiers.shift => Some(ListKey::ExtendUp),
-        ("down", _) if modifiers.shift => Some(ListKey::ExtendDown),
-        ("up", _) => Some(ListKey::Up),
-        ("down", _) => Some(ListKey::Down),
-        ("enter", DetailsSelection::Music) if !modifiers.shift => Some(ListKey::Add),
-        ("enter", DetailsSelection::Playlist) if !modifiers.shift => Some(ListKey::Play),
-        ("delete", DetailsSelection::Playlist) if !modifiers.shift => Some(ListKey::Delete),
-        _ => None,
-    }
-}
-
-fn global_music_album_shortcut(keystroke: &Keystroke, page: Page) -> Option<ListKey> {
-    if page != Page::Library {
-        return None;
-    }
-    match list_key(keystroke, DetailsSelection::Music) {
-        Some(ListKey::CollapseAllAlbums) => Some(ListKey::CollapseAllAlbums),
-        Some(ListKey::ExpandAllAlbums) => Some(ListKey::ExpandAllAlbums),
-        _ => None,
-    }
-}
-
 fn shortcut_section(title: &'static str, rows: &[(&'static str, &'static str)]) -> Div {
     div()
         .flex()
@@ -7212,92 +6774,6 @@ fn shortcut_section(title: &'static str, rows: &[(&'static str, &'static str)]) 
                         .child(*description),
                 )
         }))
-}
-
-fn single_queue_selection(selection: &HashSet<usize>, len: usize) -> Option<usize> {
-    if selection.len() != 1 {
-        return None;
-    }
-    selection
-        .iter()
-        .copied()
-        .next()
-        .filter(|&index| index < len)
-}
-
-fn list_cursor_index(current: Option<usize>, len: usize) -> Option<usize> {
-    current
-        .filter(|&index| index < len)
-        .or((len > 0).then_some(0))
-}
-
-fn list_selection_step(current: Option<usize>, len: usize, down: bool) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    match current.filter(|&index| index < len) {
-        Some(index) if down => Some(index.saturating_add(1).min(len - 1)),
-        Some(index) => Some(index.saturating_sub(1)),
-        None if down => Some(0),
-        None => Some(len - 1),
-    }
-}
-
-fn list_selection_target(
-    current: Option<usize>,
-    anchor: Option<usize>,
-    len: usize,
-    down: bool,
-    extend: bool,
-) -> Option<(usize, usize)> {
-    let current = current.filter(|&index| index < len);
-    let index = list_selection_step(current, len, down)?;
-    let anchor = if extend {
-        current
-            .map(|current| anchor.filter(|&anchor| anchor < len).unwrap_or(current))
-            .unwrap_or(index)
-    } else {
-        index
-    };
-    Some((index, anchor))
-}
-
-fn select_range<T: Eq + Hash>(
-    selection: &mut HashSet<T>,
-    items: impl IntoIterator<Item = T>,
-    additive: bool,
-) {
-    if !additive {
-        selection.clear();
-    }
-    selection.extend(items);
-}
-
-fn remove_playlist_entries(
-    playlist: &mut Vec<PathBuf>,
-    removed: &HashSet<usize>,
-    playing: Option<usize>,
-) -> (Option<usize>, bool) {
-    let stopped = playing.is_some_and(|index| removed.contains(&index));
-    let playing = playing
-        .filter(|_| !stopped)
-        .map(|index| index - removed.iter().filter(|&&removed| removed < index).count());
-    let mut index = 0;
-    playlist.retain(|_| {
-        let keep = !removed.contains(&index);
-        index += 1;
-        keep
-    });
-    (playing, stopped)
-}
-
-fn adjacent_track(current: Option<usize>, len: usize, forward: bool) -> Option<usize> {
-    let current = current.filter(|&index| index < len)?;
-    if forward {
-        current.checked_add(1).filter(|&index| index < len)
-    } else {
-        current.checked_sub(1)
-    }
 }
 
 fn scrollbar(id: &'static str, handle: &(impl ScrollbarHandle + Clone)) -> impl IntoElement {
@@ -8321,23 +7797,15 @@ mod tests {
     }
     use std::path::PathBuf;
 
-    use gpui_kit::Keystroke;
-    use gpui_kit::component::input::{InlineToken, InputContent};
-
     use super::{
-        ACCENT_COLOR, DetailsSelection, DeviceStatus, DurationEstimate, DurationTarget, ListKey,
-        MusicListRow, Page, ScanOrigin, adjacent_track, build_music_list_rows, can_remove_device,
-        capability_labels, chip_colors, chip_suggestions, clipboard_track_path, connection_action,
-        details_target, global_music_album_shortcut, inclusive_range, initial_window_bounds,
-        is_play_shortcut, is_search_shortcut, is_select_all, is_stop_shortcut,
-        keep_preview_sources, list_cursor_index, list_key, list_selection_step,
-        list_selection_target, music_format, notification_copy_text, piano_channel_panel_height,
-        piano_gain_panel_height, piano_transition_ready, playback_progress, playback_state_label,
-        playback_time_label, playback_time_parts, preferred_mame_device, remove_playlist_entries,
-        renumber_connected_devices, reported_scan_errors, restored_window_bounds,
-        scan_progress_text, search_terms, select_for_context, select_item, select_range,
-        selection_status, single_queue_selection, unsupported_chips, update_selection_order,
-        update_window_settings, visible_music_track_indices,
+        ACCENT_COLOR, DetailsSelection, DeviceStatus, DurationEstimate, DurationTarget,
+        MusicListRow, ScanOrigin, build_music_list_rows, can_remove_device, capability_labels,
+        chip_colors, clipboard_track_path, connection_action, details_target, keep_preview_sources,
+        music_format, piano_channel_panel_height, piano_gain_panel_height, piano_transition_ready,
+        playback_progress, playback_state_label, playback_time_label, playback_time_parts,
+        preferred_mame_device, renumber_connected_devices, reported_scan_errors,
+        scan_progress_text, select_item, select_range, selection_status, unsupported_chips,
+        update_selection_order, visible_music_track_indices,
     };
 
     #[test]
@@ -8830,69 +8298,6 @@ mod tests {
     }
 
     #[test]
-    fn search_shortcut_accepts_control_and_platform_modifiers_only_in_library() {
-        for key in ["ctrl-f", "cmd-f"] {
-            let shortcut = Keystroke::parse(key).unwrap();
-            assert!(is_search_shortcut(&shortcut, Page::Library));
-            assert!(!is_search_shortcut(&shortcut, Page::Piano));
-            assert!(!is_search_shortcut(&shortcut, Page::Devices));
-        }
-        for key in [
-            "f",
-            "ctrl-shift-f",
-            "ctrl-alt-f",
-            "cmd-shift-f",
-            "cmd-alt-f",
-            "ctrl-g",
-            "cmd-g",
-        ] {
-            assert!(!is_search_shortcut(
-                &Keystroke::parse(key).unwrap(),
-                Page::Library
-            ));
-        }
-    }
-
-    #[test]
-    fn play_shortcut_is_limited_to_library_and_piano() {
-        let f5 = Keystroke::parse("f5").unwrap();
-        assert!(is_play_shortcut(&f5, Page::Library, true));
-        assert!(is_play_shortcut(&f5, Page::Piano, true));
-        assert!(!is_play_shortcut(&f5, Page::Devices, true));
-        assert!(!is_play_shortcut(&f5, Page::Library, false));
-        assert!(!is_play_shortcut(&f5, Page::Piano, false));
-        assert!(!is_play_shortcut(
-            &Keystroke::parse("shift-f5").unwrap(),
-            Page::Library,
-            true
-        ));
-        assert!(!is_play_shortcut(
-            &Keystroke::parse("f6").unwrap(),
-            Page::Piano,
-            true
-        ));
-    }
-
-    #[test]
-    fn stop_shortcut_requires_active_playback_and_shift_f5() {
-        let shift_f5 = Keystroke::parse("shift-f5").unwrap();
-        assert!(is_stop_shortcut(&shift_f5, Page::Library, true));
-        assert!(is_stop_shortcut(&shift_f5, Page::Piano, true));
-        assert!(!is_stop_shortcut(&shift_f5, Page::Devices, true));
-        assert!(!is_stop_shortcut(&shift_f5, Page::Library, false));
-        assert!(!is_stop_shortcut(
-            &Keystroke::parse("f5").unwrap(),
-            Page::Piano,
-            true
-        ));
-        assert!(!is_stop_shortcut(
-            &Keystroke::parse("ctrl-shift-f5").unwrap(),
-            Page::Piano,
-            true
-        ));
-    }
-
-    #[test]
     fn playback_state_displays_waiting_and_paused() {
         assert_eq!(playback_state_label(false, false, true), "Stopped");
         assert_eq!(playback_state_label(true, true, true), "Paused");
@@ -8977,26 +8382,6 @@ mod tests {
             false,
             true
         ));
-    }
-
-    #[test]
-    fn notification_copy_text_includes_full_message_and_details() {
-        assert_eq!(
-            notification_copy_text(
-                "Playback error",
-                "NanoDrive device 1: error\n原因",
-                Some("first path\nsecond path")
-            ),
-            "Playback error\nNanoDrive device 1: error\n原因\nfirst path\nsecond path"
-        );
-        assert_eq!(
-            notification_copy_text("Library scan complete", "12 tracks found", None),
-            "Library scan complete\n12 tracks found"
-        );
-        assert_eq!(
-            notification_copy_text("Error", "message", Some("")),
-            "Error\nmessage"
-        );
     }
 
     #[test]
@@ -9309,152 +8694,6 @@ mod tests {
     }
 
     #[test]
-    fn list_shortcuts_are_scoped_to_the_focused_list_and_ignore_modifiers() {
-        let key = |value: &'static str, list| list_key(&Keystroke::parse(value).unwrap(), list);
-        for key_name in ["ctrl-shift-left", "cmd-shift-left"] {
-            assert_eq!(
-                key(key_name, DetailsSelection::Music),
-                Some(ListKey::CollapseAllAlbums)
-            );
-            assert_eq!(key(key_name, DetailsSelection::Playlist), None);
-        }
-        for key_name in ["ctrl-shift-right", "cmd-shift-right"] {
-            assert_eq!(
-                key(key_name, DetailsSelection::Music),
-                Some(ListKey::ExpandAllAlbums)
-            );
-            assert_eq!(key(key_name, DetailsSelection::Playlist), None);
-        }
-        for list in [DetailsSelection::Music, DetailsSelection::Playlist] {
-            assert_eq!(key("up", list), Some(ListKey::Up));
-            assert_eq!(key("down", list), Some(ListKey::Down));
-            assert_eq!(key("shift-up", list), Some(ListKey::ExtendUp));
-            assert_eq!(key("shift-down", list), Some(ListKey::ExtendDown));
-            assert_eq!(key("ctrl-a", list), Some(ListKey::SelectAll));
-            for modified in [
-                "ctrl-down",
-                "ctrl-shift-up",
-                "shift-enter",
-                "shift-delete",
-                "alt-enter",
-                "cmd-delete",
-            ] {
-                assert_eq!(key(modified, list), None);
-            }
-        }
-        assert_eq!(key("enter", DetailsSelection::Music), Some(ListKey::Add));
-        assert_eq!(key("delete", DetailsSelection::Music), None);
-        assert_eq!(
-            key("enter", DetailsSelection::Playlist),
-            Some(ListKey::Play)
-        );
-        assert_eq!(
-            key("delete", DetailsSelection::Playlist),
-            Some(ListKey::Delete)
-        );
-    }
-
-    #[test]
-    fn music_album_shortcuts_work_anywhere_on_library_page() {
-        for (key, action) in [
-            ("ctrl-shift-left", ListKey::CollapseAllAlbums),
-            ("cmd-shift-left", ListKey::CollapseAllAlbums),
-            ("ctrl-shift-right", ListKey::ExpandAllAlbums),
-            ("cmd-shift-right", ListKey::ExpandAllAlbums),
-        ] {
-            let keystroke = Keystroke::parse(key).unwrap();
-            assert_eq!(
-                global_music_album_shortcut(&keystroke, Page::Library),
-                Some(action)
-            );
-            assert_eq!(global_music_album_shortcut(&keystroke, Page::Piano), None);
-            assert_eq!(global_music_album_shortcut(&keystroke, Page::Devices), None);
-        }
-    }
-
-    #[test]
-    fn playlist_enter_requires_one_valid_selected_row() {
-        assert_eq!(single_queue_selection(&HashSet::new(), 3), None);
-        assert_eq!(single_queue_selection(&HashSet::from([1]), 3), Some(1));
-        assert_eq!(single_queue_selection(&HashSet::from([0, 1]), 3), None);
-        assert_eq!(single_queue_selection(&HashSet::from([3]), 3), None);
-    }
-
-    #[test]
-    fn list_selection_navigation_handles_empty_and_boundaries() {
-        assert_eq!(list_cursor_index(None, 0), None);
-        assert_eq!(list_cursor_index(None, 3), Some(0));
-        assert_eq!(list_cursor_index(Some(2), 3), Some(2));
-        assert_eq!(list_cursor_index(Some(3), 3), Some(0));
-        assert_eq!(
-            list_selection_target(list_cursor_index(None, 3), None, 3, true, true),
-            Some((1, 0))
-        );
-        assert_eq!(list_selection_step(None, 0, true), None);
-        assert_eq!(list_selection_step(None, 3, true), Some(0));
-        assert_eq!(list_selection_step(None, 3, false), Some(2));
-        assert_eq!(list_selection_step(Some(1), 3, true), Some(2));
-        assert_eq!(list_selection_step(Some(1), 3, false), Some(0));
-        assert_eq!(list_selection_step(Some(2), 3, true), Some(2));
-        assert_eq!(list_selection_step(Some(0), 3, false), Some(0));
-        assert_eq!(list_selection_step(Some(3), 3, true), Some(0));
-    }
-
-    #[test]
-    fn extended_list_selection_keeps_anchor_and_moves_endpoint() {
-        assert_eq!(list_selection_target(None, None, 0, true, true), None);
-        assert_eq!(
-            list_selection_target(None, Some(2), 5, true, true),
-            Some((0, 0))
-        );
-        assert_eq!(
-            list_selection_target(Some(2), None, 5, true, true),
-            Some((3, 2))
-        );
-        assert_eq!(
-            list_selection_target(Some(3), Some(2), 5, true, true),
-            Some((4, 2))
-        );
-        assert_eq!(
-            list_selection_target(Some(4), Some(2), 5, false, true),
-            Some((3, 2))
-        );
-        assert_eq!(
-            list_selection_target(Some(2), Some(2), 5, false, true),
-            Some((1, 2))
-        );
-        assert_eq!(
-            list_selection_target(Some(4), Some(2), 5, false, false),
-            Some((3, 3))
-        );
-        assert_eq!(
-            list_selection_target(Some(2), Some(9), 5, true, true),
-            Some((3, 2))
-        );
-    }
-
-    #[test]
-    fn extended_list_selection_expands_and_shrinks_across_anchor() {
-        let mut selected = HashSet::from([2]);
-        let mut order = vec![2];
-        let anchor = Some(2);
-        for (down, expected) in [
-            (true, vec![2, 3]),
-            (true, vec![2, 3, 4]),
-            (false, vec![2, 3]),
-            (false, vec![2]),
-            (false, vec![1, 2]),
-        ] {
-            let (index, anchor) =
-                list_selection_target(order.last().copied(), anchor, 5, down, true).unwrap();
-            select_range(&mut selected, inclusive_range(anchor, index), false);
-            update_selection_order(&mut order, &selected, 0..5, Some(&index));
-            assert_eq!(selected, expected.into_iter().collect());
-            assert_eq!(order.last(), Some(&index));
-        }
-    }
-
-    #[test]
     fn music_list_rows_group_only_tracks_remaining_after_filtering() {
         let paths = [
             PathBuf::from("/music/game/a.vgm"),
@@ -9521,158 +8760,6 @@ mod tests {
         ] {
             assert_eq!(music_format(&PathBuf::from(file)), expected);
         }
-    }
-
-    #[test]
-    fn initial_window_fits_and_centers_in_visible_area() {
-        use crate::library::WindowSettings;
-        use gpui_kit::{Bounds, WindowBounds, point, px, size};
-
-        let visible = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1040.)));
-        let bounds = initial_window_bounds(visible, size(px(1600.), px(900.)));
-        assert_eq!(bounds.size, size(px(1600.), px(900.)));
-        assert_eq!(bounds.origin, point(px(160.), px(70.)));
-
-        let visible = Bounds::new(point(px(10.), px(20.)), size(px(1100.), px(680.)));
-        let bounds = initial_window_bounds(visible, size(px(1600.), px(900.)));
-        assert_eq!(bounds, visible);
-        let settings = WindowSettings {
-            width: 1400.,
-            height: 800.,
-            maximized: true,
-        };
-        assert_eq!(
-            restored_window_bounds(Some(visible), Some(settings)),
-            WindowBounds::Maximized(visible)
-        );
-        assert_eq!(
-            restored_window_bounds(
-                Some(visible),
-                Some(WindowSettings {
-                    width: 600.,
-                    height: 400.,
-                    maximized: false,
-                })
-            ),
-            WindowBounds::Windowed(Bounds::new(
-                point(px(260.), px(160.)),
-                size(px(600.), px(400.))
-            ))
-        );
-    }
-
-    #[test]
-    fn restored_window_keeps_saved_size_without_primary_display() {
-        use crate::library::{self, Config, WindowSettings};
-        use gpui_kit::{Bounds, WindowBounds, point, px, size};
-
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(2200.), px(1200.)));
-        let mut settings = WindowSettings {
-            width: 2200.,
-            height: 1200.,
-            maximized: false,
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("library.json");
-        library::save_config(
-            &path,
-            &Config {
-                window: Some(settings),
-                ..Config::default()
-            },
-        )
-        .unwrap();
-        let loaded = library::load_config(&path).unwrap();
-        assert_eq!(
-            restored_window_bounds(None, loaded.window),
-            WindowBounds::Windowed(bounds)
-        );
-        settings.maximized = true;
-        assert_eq!(
-            restored_window_bounds(None, Some(settings)),
-            WindowBounds::Maximized(bounds)
-        );
-        assert_eq!(
-            restored_window_bounds(None, None),
-            WindowBounds::Windowed(Bounds::new(
-                point(px(0.), px(0.)),
-                size(px(1600.), px(900.))
-            ))
-        );
-    }
-
-    #[test]
-    fn window_settings_preserve_normal_size_across_maximization() {
-        use crate::library::WindowSettings;
-        use gpui_kit::{Bounds, WindowBounds, point, px, size};
-
-        let mut settings = WindowSettings {
-            width: 800.,
-            height: 600.,
-            maximized: false,
-        };
-        let bounds =
-            |width, height| Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
-        assert!(update_window_settings(
-            &mut settings,
-            WindowBounds::Windowed(bounds(1200., 700.))
-        ));
-        assert!(update_window_settings(
-            &mut settings,
-            WindowBounds::Maximized(bounds(1920., 1080.))
-        ));
-        assert_eq!(
-            settings,
-            WindowSettings {
-                width: 1200.,
-                height: 700.,
-                maximized: true,
-            }
-        );
-        assert!(!update_window_settings(
-            &mut settings,
-            WindowBounds::Fullscreen(bounds(1920., 1080.))
-        ));
-        assert!(!update_window_settings(
-            &mut settings,
-            WindowBounds::Windowed(bounds(0., 0.))
-        ));
-        assert!(update_window_settings(
-            &mut settings,
-            WindowBounds::Windowed(bounds(1000., 650.))
-        ));
-        assert_eq!(
-            settings,
-            WindowSettings {
-                width: 1000.,
-                height: 650.,
-                maximized: false,
-            }
-        );
-    }
-
-    #[test]
-    fn window_observation_waits_for_bounds_and_state_to_settle() {
-        use crate::window_observation_ready;
-        use std::time::Duration;
-
-        assert!(!window_observation_ready(
-            true,
-            Some(Duration::from_millis(99)),
-            true
-        ));
-        assert!(window_observation_ready(
-            true,
-            Some(Duration::from_millis(100)),
-            true
-        ));
-        assert!(!window_observation_ready(
-            false,
-            Some(Duration::from_secs(1)),
-            true
-        ));
-        assert!(window_observation_ready(true, None, true));
-        assert!(!window_observation_ready(true, None, false));
     }
 
     #[test]
@@ -9915,122 +9002,6 @@ mod tests {
     }
 
     #[test]
-    fn chip_suggestions_match_at_the_cursor_and_skip_existing_tokens() {
-        let chips = ["Sega PCM", "YM2151", "YM2612"];
-        let systems = vec!["Mega Drive".to_owned(), "Sharp X68000".to_owned()];
-        assert_eq!(
-            chip_suggestions("game ym", 7, &[], &chips, &systems, false),
-            Some((5..7, vec!["YM2151".into(), "YM2612".into()]))
-        );
-        assert_eq!(
-            chip_suggestions("game Sega P", 11, &[], &chips, &systems, false),
-            Some((5..11, vec!["Sega PCM".into()]))
-        );
-        assert_eq!(
-            chip_suggestions("ym2612", 2, &[], &chips, &systems, false),
-            Some((0..6, vec!["YM2151".into(), "YM2612".into()]))
-        );
-        assert_eq!(
-            chip_suggestions("system:sha", 10, &[], &chips, &systems, false),
-            Some((0..10, vec!["system:Sharp X68000".into()]))
-        );
-        assert_eq!(
-            chip_suggestions("sharp", 5, &[], &chips, &systems, false),
-            Some((0..5, vec!["system:Sharp X68000".into()]))
-        );
-        let content = InputContent::new("YM2151ym")
-            .with_token(0..6, InlineToken::new("YM2151", "YM2151"))
-            .unwrap();
-        assert_eq!(
-            chip_suggestions(content.text(), 8, content.tokens(), &chips, &systems, false),
-            Some((6..8, vec!["YM2612".into()]))
-        );
-        assert_eq!(
-            chip_suggestions(content.text(), 3, content.tokens(), &chips, &systems, false),
-            None
-        );
-        assert_eq!(
-            chip_suggestions("音", 1, &[], &chips, &systems, false),
-            None
-        );
-        assert_eq!(
-            chip_suggestions("vg", 2, &[], &chips, &systems, false),
-            Some((0..2, vec!["VGM".into()]))
-        );
-        assert_eq!(
-            chip_suggestions("md", 2, &[], &chips, &systems, false),
-            Some((0..2, vec!["MDX".into()]))
-        );
-        assert_eq!(
-            chip_suggestions("xg", 2, &[], &chips, &systems, false),
-            Some((0..2, vec!["XGM".into()]))
-        );
-        let content = InputContent::new("VGMvg")
-            .with_token(0..3, InlineToken::new("VGM", "VGM"))
-            .unwrap();
-        assert_eq!(
-            chip_suggestions(content.text(), 5, content.tokens(), &chips, &systems, false),
-            None
-        );
-        assert_eq!(
-            chip_suggestions("nano", 4, &[], &chips, &systems, false),
-            None
-        );
-        assert_eq!(
-            chip_suggestions("nano", 4, &[], &chips, &systems, true),
-            Some((0..4, vec!["NanoDrive".into()]))
-        );
-        let content = InputContent::new("NanoDrivenano")
-            .with_token(0..9, InlineToken::new("NanoDrive", "NanoDrive"))
-            .unwrap();
-        assert_eq!(
-            chip_suggestions(content.text(), 13, content.tokens(), &chips, &systems, true),
-            None
-        );
-    }
-
-    #[test]
-    fn system_suggestions_show_names_without_the_internal_prefix() {
-        assert_eq!(
-            super::search_suggestion_label("system:Sharp X68000"),
-            "Sharp X68000"
-        );
-        assert_eq!(
-            super::search_suggestion_kind("system:Sharp X68000"),
-            "System"
-        );
-        assert_eq!(super::search_suggestion_kind("YM2151"), "Chip");
-        assert_eq!(super::search_suggestion_kind("VGM"), "Format");
-    }
-
-    #[test]
-    fn system_search_tokens_restore_with_the_bare_system_label() {
-        let content = InputContent::new("Sharp X68000")
-            .with_token(
-                0..12,
-                InlineToken::new("system:Sharp X68000", "Sharp X68000"),
-            )
-            .unwrap();
-        let restored =
-            super::restore_music_search(&super::snapshot_music_search(&content)).unwrap();
-        assert_eq!(restored, content);
-        assert_eq!(
-            search_terms(restored.text(), restored.tokens()),
-            (String::new(), vec!["system:Sharp X68000".into()])
-        );
-
-        let legacy = serde_json::json!({
-            "text": "system:Sharp X68000",
-            "tokens": [{"start": 0, "end": 19, "id": "system:Sharp X68000"}]
-        });
-        let restored = super::restore_music_search(&legacy).unwrap();
-        assert_eq!(
-            restored.tokens()[0].token().label().as_ref(),
-            "Sharp X68000"
-        );
-    }
-
-    #[test]
     fn nanodrive_filter_uses_connected_advertised_chip_types() {
         use super::{has_connected_nanodrive, nanodrive_chips};
 
@@ -10067,199 +9038,5 @@ mod tests {
         statuses.insert(1, DeviceStatus::Connected(vec![]));
         assert!(has_connected_nanodrive(&statuses));
         assert!(nanodrive_chips(&statuses).is_empty());
-    }
-
-    #[test]
-    fn search_terms_separate_tokens_from_plain_text() {
-        let content = InputContent::new("game YM2151YM2612 song")
-            .with_token(5..11, InlineToken::new("YM2151", "YM2151"))
-            .unwrap()
-            .with_token(11..17, InlineToken::new("YM2612", "YM2612"))
-            .unwrap();
-        assert_eq!(
-            search_terms(content.text(), content.tokens()),
-            ("game song".into(), vec!["YM2151".into(), "YM2612".into()])
-        );
-        assert_eq!(
-            search_terms("two  spaces", &[]),
-            ("two  spaces".into(), vec![])
-        );
-    }
-
-    #[test]
-    fn music_search_restores_text_tags_and_rejects_invalid_data() {
-        let content = InputContent::new("ゲーム YM2151VGM NanoDrive 曲")
-            .with_token(10..16, InlineToken::new("YM2151", "YM2151"))
-            .unwrap()
-            .with_token(16..19, InlineToken::new("VGM", "VGM"))
-            .unwrap()
-            .with_token(20..29, InlineToken::new("NanoDrive", "NanoDrive"))
-            .unwrap();
-        let snapshot = super::snapshot_music_search(&content);
-        let restored = super::restore_music_search(&snapshot).unwrap();
-        assert_eq!(restored, content);
-        assert_eq!(
-            search_terms(restored.text(), restored.tokens()),
-            (
-                "ゲーム 曲".into(),
-                vec!["YM2151".into(), "VGM".into(), "NanoDrive".into()]
-            )
-        );
-        for invalid in [
-            serde_json::json!({"text": "éVGM", "tokens": [{"start": 1, "end": 5, "id": "VGM"}]}),
-            serde_json::json!({"text": "VGM", "tokens": [{"start": 0, "end": 3, "id": "MDX"}]}),
-            serde_json::json!({"text": "VGM", "tokens": [{"start": 0, "end": 3, "id": "VGM"}, {"start": 0, "end": 3, "id": "VGM"}]}),
-            serde_json::json!({"text": "bad\ntext", "tokens": []}),
-            serde_json::json!({"text": 1}),
-        ] {
-            assert!(super::restore_music_search(&invalid).is_err());
-        }
-        let empty = InputContent::new("");
-        assert_eq!(
-            super::restore_music_search(&super::snapshot_music_search(&empty)).unwrap(),
-            empty
-        );
-    }
-
-    #[test]
-    fn music_search_restores_from_saved_configuration() {
-        let content = InputContent::new("song AY8910")
-            .with_token(5..11, InlineToken::new("AY8910", "AY8910"))
-            .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("library.json");
-        let config = super::Config {
-            music_search: Some(super::snapshot_music_search(&content)),
-            ..super::Config::default()
-        };
-        super::library::save_config(&path, &config).unwrap();
-        let loaded = super::library::load_config(&path).unwrap();
-        let restored = super::restore_music_search(loaded.music_search.as_ref().unwrap()).unwrap();
-        assert_eq!(restored, content);
-        assert_eq!(
-            search_terms(restored.text(), restored.tokens()),
-            ("song".into(), vec!["AY8910".into()])
-        );
-    }
-
-    #[test]
-    fn selection_toggles_and_context_menu_preserves_selected_items() {
-        let mut selected = HashSet::new();
-        select_item(&mut selected, 1, false);
-        select_item(&mut selected, 2, true);
-        assert_eq!(select_for_context(&mut selected, 1), (false, false));
-        assert_eq!(selected, HashSet::from([1, 2]));
-        select_item(&mut selected, 1, true);
-        assert_eq!(selected, HashSet::from([2]));
-        assert_eq!(select_for_context(&mut selected, 3), (true, true));
-        assert_eq!(selected, HashSet::from([3]));
-        assert_eq!(select_for_context(&mut selected, 3), (false, true));
-        select_item(&mut selected, 4, false);
-        assert_eq!(selected, HashSet::from([4]));
-    }
-
-    #[test]
-    fn context_copy_requires_one_selected_playlist_row_even_for_duplicate_paths() {
-        let playlist = ["/music/a.vgm", "/music/a.vgm", "/music/b.vgm"];
-        let mut selected = HashSet::from([0, 1]);
-        assert_eq!(playlist[0], playlist[1]);
-        assert_eq!(select_for_context(&mut selected, 1), (false, false));
-        assert_eq!(select_for_context(&mut selected, 2), (true, true));
-        assert_eq!(selected, HashSet::from([2]));
-        assert_eq!(select_for_context(&mut selected, 2), (false, true));
-    }
-
-    #[test]
-    fn select_all_shortcut_accepts_control_and_command_without_other_modifiers() {
-        for key in ["ctrl-a", "cmd-a"] {
-            assert!(is_select_all(&Keystroke::parse(key).unwrap()));
-        }
-        for key in ["a", "ctrl-shift-a", "ctrl-alt-a", "ctrl-b"] {
-            assert!(!is_select_all(&Keystroke::parse(key).unwrap()));
-        }
-    }
-
-    #[test]
-    fn select_all_replaces_selection_with_visible_tracks_or_all_playlist_indices() {
-        let tracks = ["a", "hidden", "b", "c"];
-        let visible = [3, 0, 2];
-        let mut selected = HashSet::from(["hidden"]);
-        select_range(&mut selected, visible.iter().map(|&row| tracks[row]), false);
-        assert_eq!(selected, HashSet::from(["a", "b", "c"]));
-        select_range(&mut selected, std::iter::empty(), false);
-        assert!(selected.is_empty());
-
-        let playlist = ["a", "b", "a"];
-        let mut queue = HashSet::new();
-        select_range(&mut queue, 0..playlist.len(), false);
-        assert_eq!(queue, HashSet::from([0, 1, 2]));
-    }
-
-    #[test]
-    fn range_selection_is_inclusive_reversible_and_optionally_additive() {
-        let mut selected = HashSet::from([9]);
-        select_range(&mut selected, inclusive_range(3, 1), false);
-        assert_eq!(selected, HashSet::from([1, 2, 3]));
-        select_range(&mut selected, inclusive_range(3, 4), false);
-        assert_eq!(selected, HashSet::from([3, 4]));
-        select_range(&mut selected, inclusive_range(0, 1), true);
-        assert_eq!(selected, HashSet::from([0, 1, 3, 4]));
-        select_range(&mut selected, inclusive_range(2, 2), false);
-        assert_eq!(selected, HashSet::from([2]));
-    }
-
-    #[test]
-    fn range_selection_uses_visible_order_and_duplicate_queue_indices() {
-        let tracks = ["a", "hidden", "b", "c"];
-        let visible = [3, 0, 2];
-        let mut selected = HashSet::new();
-        select_range(
-            &mut selected,
-            inclusive_range(0, 1).map(|row| tracks[visible[row]]),
-            false,
-        );
-        assert_eq!(selected, HashSet::from(["c", "a"]));
-
-        let playlist = ["a", "b", "a"];
-        let mut rows = HashSet::new();
-        select_range(&mut rows, inclusive_range(1, 2), false);
-        assert_eq!(rows, HashSet::from([1, 2]));
-        assert_eq!(rows.iter().filter(|&&row| playlist[row] == "a").count(), 1);
-    }
-
-    #[test]
-    fn removal_distinguishes_duplicates_and_updates_playing_index() {
-        let mut playlist: Vec<PathBuf> = ["a", "b", "a", "c", "d"]
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
-        let (playing, stopped) =
-            remove_playlist_entries(&mut playlist, &HashSet::from([0, 3]), Some(2));
-        assert_eq!(playlist, ["b", "a", "d"].map(PathBuf::from));
-        assert_eq!(playing, Some(1));
-        assert!(!stopped);
-
-        let (playing, stopped) =
-            remove_playlist_entries(&mut playlist, &HashSet::from([0, 1]), playing);
-        assert_eq!(playlist, [PathBuf::from("d")]);
-        assert_eq!(playing, None);
-        assert!(stopped);
-
-        let (playing, stopped) = remove_playlist_entries(&mut playlist, &HashSet::from([0]), None);
-        assert!(playlist.is_empty());
-        assert_eq!(playing, None);
-        assert!(!stopped);
-    }
-
-    #[test]
-    fn adjacent_track_does_not_wrap_or_navigate_when_stopped() {
-        assert_eq!(adjacent_track(None, 3, true), None);
-        assert_eq!(adjacent_track(Some(0), 3, false), None);
-        assert_eq!(adjacent_track(Some(0), 3, true), Some(1));
-        assert_eq!(adjacent_track(Some(1), 3, false), Some(0));
-        assert_eq!(adjacent_track(Some(1), 3, true), Some(2));
-        assert_eq!(adjacent_track(Some(2), 3, true), None);
-        assert_eq!(adjacent_track(Some(3), 3, false), None);
-        assert_eq!(adjacent_track(Some(0), 0, true), None);
     }
 }
