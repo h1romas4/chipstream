@@ -11,21 +11,20 @@
 use std::error::Error;
 use std::fs;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-use bevy::audio::{AddAudioSource, AudioPlugin, ChannelCount, SampleRate, Source};
+use bevy::audio::{AddAudioSource, AudioPlugin};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
-use chipstream::audio::StereoBlock;
 use chipstream::sequencer::VgmSequencer;
 
-const RATE: u32 = 48_000;
+#[path = "support/decoder.rs"]
+mod decoder;
+use decoder::{RATE, RenderResult, StreamingDecoder};
+
 const CHUNK: usize = 256;
 const QUEUE_BLOCKS: usize = 4;
-
-type RenderResult = Result<StereoBlock, String>;
 
 #[derive(Asset, TypePath)]
 struct StreamingAudio(Arc<[u8]>);
@@ -57,79 +56,6 @@ fn spawn_worker(data: Arc<[u8]>) -> std::io::Result<(Receiver<RenderResult>, Joi
         .name("vgm-render".into())
         .spawn(move || render_worker(data, sender))?;
     Ok((receiver, handle))
-}
-
-struct StreamingDecoder {
-    receiver: Receiver<RenderResult>,
-    block: Option<StereoBlock>,
-    frame: usize,
-    right: Option<f32>,
-    finished: bool,
-}
-
-impl StreamingDecoder {
-    fn new(receiver: Receiver<RenderResult>) -> Self {
-        Self {
-            receiver,
-            block: None,
-            frame: 0,
-            right: None,
-            finished: false,
-        }
-    }
-}
-
-impl Iterator for StreamingDecoder {
-    type Item = f32;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(right) = self.right.take() {
-            return Some(right);
-        }
-        if self.finished {
-            return None;
-        }
-        loop {
-            if let Some(block) = &self.block
-                && let Some(&[left, right]) = block.frames().get(self.frame)
-            {
-                self.frame += 1;
-                self.right = Some(right);
-                return Some(left);
-            }
-            self.block = None;
-            self.frame = 0;
-            match self.receiver.try_recv() {
-                Ok(Ok(block)) => self.block = Some(block),
-                Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
-                    self.finished = true;
-                    return None;
-                }
-                Err(TryRecvError::Empty) => {
-                    self.right = Some(0.0);
-                    return Some(0.0);
-                }
-            }
-        }
-    }
-}
-
-impl Source for StreamingDecoder {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
-    }
-
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(RATE).unwrap()
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
 }
 
 impl Decodable for StreamingAudio {
@@ -196,6 +122,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipstream::audio::StereoBlock;
     use chipstream::chip::SampleRate as ChipSampleRate;
 
     const VGM: &[u8] = include_bytes!("../../chipstream/assets/vgm/ym2151_a4.vgm");
