@@ -1,6 +1,6 @@
 //! Play two VGM songs and two effects through the plugin.
 //!
-//! `cargo run -p chipstream-bevy --example live_crossfade -- first.vgm second.vgm [--sync]`
+//! `cargo run -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm [--sync]`
 //!
 //! `--sync` enables experimental decoder-clock speed correction, which changes
 //! pitch and does not guarantee synchronization with the audio device.
@@ -10,11 +10,28 @@ use std::{error::Error, fs, time::Duration};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
-    ChipSong, Chipstream, ChipstreamPlugin, EffectChannel, PlaybackClock, SongChannel,
+    ChipSong, Chipstream, ChipstreamPlugin, EffectChannel, PlaybackClock, SongChannel, Ym2151Spec,
 };
 
-#[path = "support/beep.rs"]
-mod beep;
+fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
+    let mut writes = Vec::new();
+    let mut write = |offset, register, value| writes.push((offset, Ym2151Spec { register, value }));
+    write(0, 0x08, 0x00);
+    write(0, 0x20, 0xc7);
+    write(0, 0x28, key_code);
+    write(0, 0x30, 0x00);
+    for operator in [0x00, 0x08, 0x10, 0x18] {
+        write(0, 0x40 + operator, 0x01);
+        write(0, 0x60 + operator, 0x18);
+        write(0, 0x80 + operator, 0x1f);
+        write(0, 0xa0 + operator, 0x00);
+        write(0, 0xc0 + operator, 0x00);
+        write(0, 0xe0 + operator, 0x0f);
+    }
+    write(0, 0x08, 0x78);
+    write(4_800, 0x08, 0x00);
+    writes
+}
 
 const FADE_FRAMES: u32 = 4_800;
 
@@ -76,7 +93,7 @@ fn control_demo(time: Res<Time<Virtual>>, mut audio: ResMut<Chipstream>, mut dem
     for (index, at_ms, key_code) in [(0, 220, 0x4a), (1, 270, 0x51)] {
         if !demo.effects_sent[index] && time.elapsed() >= Duration::from_millis(at_ms) {
             if let Some(channel) = demo.effects[index]
-                && let Err(error) = audio.write_ym2151(channel, beep::beep(key_code))
+                && let Err(error) = audio.write_ym2151(channel, beep(key_code))
             {
                 eprintln!("could not queue sound effect: {error}");
             }

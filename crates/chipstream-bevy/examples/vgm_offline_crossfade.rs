@@ -1,6 +1,6 @@
 //! Offline crossfade PoC.
 //!
-//! Run with `cargo run -p chipstream-bevy --example crossfade -- first.vgm second.vgm`.
+//! Run with `cargo run -p chipstream-bevy --example vgm_offline_crossfade -- first.vgm second.vgm`.
 //! Add `--render-only` to check the rendered output without an audio device.
 //!
 //! Both sequencers are rendered before playback. This does not demonstrate

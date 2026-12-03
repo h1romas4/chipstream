@@ -1,16 +1,33 @@
 //! Play a VGM and two independent effects using the plugin.
 //!
-//! `cargo run -p chipstream-bevy --example plugin -- song.vgm`
+//! `cargo run -p chipstream-bevy --example vgm_ym2151_effects -- song.vgm`
 //! Press Ctrl-C to exit.
 
 use std::{error::Error, fs};
 
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, Ym2151Spec};
 
-#[path = "support/beep.rs"]
-mod beep;
+fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
+    let mut writes = Vec::new();
+    let mut write = |offset, register, value| writes.push((offset, Ym2151Spec { register, value }));
+    write(0, 0x08, 0x00);
+    write(0, 0x20, 0xc7);
+    write(0, 0x28, key_code);
+    write(0, 0x30, 0x00);
+    for operator in [0x00, 0x08, 0x10, 0x18] {
+        write(0, 0x40 + operator, 0x01);
+        write(0, 0x60 + operator, 0x18);
+        write(0, 0x80 + operator, 0x1f);
+        write(0, 0xa0 + operator, 0x00);
+        write(0, 0xc0 + operator, 0x00);
+        write(0, 0xe0 + operator, 0x0f);
+    }
+    write(0, 0x08, 0x78);
+    write(4_800, 0x08, 0x00);
+    writes
+}
 
 #[derive(Resource)]
 struct SongBytes(Vec<u8>);
@@ -29,7 +46,7 @@ fn start(
     for (key, delay) in [(0x4a, 0), (0x51, 2_400)] {
         match audio.create_ym2151(0.25) {
             Ok(channel) => {
-                let writes = beep::beep(key)
+                let writes = beep(key)
                     .into_iter()
                     .map(|(offset, write)| (offset + delay, write))
                     .collect();
