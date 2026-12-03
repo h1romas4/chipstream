@@ -8,7 +8,7 @@ repository = "https://github.com/h1romas4/chipstream"
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_audio"] }
-chipstream = { path = "../chipstream", version = "0.2.0" }
+chipstream = { path = "../chipstream", version = "0.2.0", features = ["mdx", "okim6258"] }
 
 [dev-dependencies]
 rodio = { version = "0.22.2", default-features = false }
