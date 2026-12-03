@@ -1,4 +1,4 @@
-//! Play a VGM using the plugin and a registered Bevy asset.
+//! Play a VGM and two independent effects using the plugin.
 //!
 //! `cargo run -p chipstream-bevy --example plugin -- song.vgm`
 //! Press Ctrl-C to exit.
@@ -8,6 +8,9 @@ use std::{error::Error, fs};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
+
+#[path = "support/beep.rs"]
+mod beep;
 
 #[derive(Resource)]
 struct SongBytes(Vec<u8>);
@@ -22,6 +25,20 @@ fn start(
     match audio.play(song, 0.25) {
         Ok(channel) => println!("queued song {channel:?}"),
         Err(error) => eprintln!("could not queue song: {error}"),
+    }
+    for (key, delay) in [(0x4a, 0), (0x51, 2_400)] {
+        match audio.create_ym2151(0.25) {
+            Ok(channel) => {
+                let writes = beep::beep(key)
+                    .into_iter()
+                    .map(|(offset, write)| (offset + delay, write))
+                    .collect();
+                if let Err(error) = audio.write_ym2151(channel, writes) {
+                    eprintln!("could not queue effect writes: {error}");
+                }
+            }
+            Err(error) => eprintln!("could not queue effect chip: {error}"),
+        }
     }
 }
 
