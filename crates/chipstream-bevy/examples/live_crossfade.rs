@@ -1,14 +1,18 @@
 //! Controlled multi-song streaming PoC.
 //!
-//! `cargo run -p chipstream-bevy --example live_crossfade -- first.vgm second.vgm`
+//! `cargo run -p chipstream-bevy --example live_crossfade -- first.vgm second.vgm [--sync]`
 //!
 //! A Bevy system starts the second song and crossfades after 100 ms, then
 //! stops it after five seconds. The outgoing song stops when its fade completes
 //! on the output timeline. Already rendered PCM cannot be changed: commands
 //! take effect at the next unrendered block, after any queued audio. The
 //! standard channels and decoder are not real-time safe. Game-clock and
-//! decoder progress are logged, but automatic correction is not implemented;
-//! decoder progress is not a device playback timestamp.
+//! decoder progress are logged. `--sync` enables experimental speed
+//! correction of decoder progress; it also changes pitch. Decoder progress is
+//! not a device playback timestamp, so this cannot guarantee screen sync.
+//! In a device-free 48 kHz stereo test, Rodio's `Player::connect_new` initially
+//! treated stereo samples as mono for 512 output frames. Bevy uses that player
+//! construction path; this PoC does not correct the startup issue.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -29,7 +33,7 @@ use chipstream::sequencer::VgmSequencer;
 mod clock;
 #[path = "support/decoder.rs"]
 mod decoder;
-use clock::ClockObserver;
+use clock::{ClockObserver, DriftCorrection};
 use decoder::{RATE, RenderResult, StreamMetrics, StreamingDecoder};
 
 const CHUNK: usize = 256;
@@ -215,6 +219,9 @@ struct Demo {
     stopped: bool,
 }
 
+#[derive(Component)]
+struct LiveStream;
+
 fn setup(
     mut commands: Commands,
     mut assets: ResMut<Assets<LiveAudio>>,
@@ -233,6 +240,7 @@ fn setup(
             metrics: Arc::clone(&telemetry.metrics),
         })),
         PlaybackSettings::DESPAWN,
+        LiveStream,
     ));
 }
 
@@ -244,22 +252,56 @@ struct Telemetry {
     metrics: Arc<StreamMetrics>,
     observer: ClockObserver,
     last_report: Duration,
+    sync: bool,
+    correction: DriftCorrection,
+    paused_by_sync: bool,
 }
 
-fn observe_clock(time: Res<Time>, mut telemetry: ResMut<Telemetry>) {
+fn observe_clock(
+    time: Res<Time<Virtual>>,
+    sinks: Query<&AudioSink, With<LiveStream>>,
+    mut telemetry: ResMut<Telemetry>,
+) {
     let elapsed = time.elapsed();
     let snapshot = telemetry.metrics.snapshot();
+    let sink = sinks.iter().next();
+    if telemetry.sync
+        && let Some(sink) = sink
+    {
+        if time.is_paused() {
+            if !sink.is_paused() {
+                sink.pause();
+                telemetry.paused_by_sync = true;
+            }
+            telemetry.correction.reset();
+            sink.set_speed(1.0);
+        } else if telemetry.paused_by_sync {
+            sink.play();
+            telemetry.paused_by_sync = false;
+        }
+    }
     match telemetry.observer.observe(elapsed, snapshot) {
-        Ok(Some(observation))
-            if elapsed.saturating_sub(telemetry.last_report) >= Duration::from_secs(1) =>
-        {
+        Ok(Some(observation)) => {
+            if telemetry.sync
+                && !time.is_paused()
+                && let Some(sink) = sink
+            {
+                let speed = telemetry
+                    .correction
+                    .step(observation.drift_frames, time.delta_secs());
+                sink.set_speed(speed);
+            }
+            if elapsed.saturating_sub(telemetry.last_report) < Duration::from_secs(1) {
+                return;
+            }
             println!(
-                "game={} source={} drift={:+} frames, rendered-ahead={} frames, underrun={} frames",
+                "game={} source={} drift={:+} frames, rendered-ahead={} frames, underrun={} frames, speed={:.4}",
                 observation.game_frames,
                 observation.source_frames,
                 observation.drift_frames,
                 observation.rendered_ahead,
-                observation.underrun_frames
+                observation.underrun_frames,
+                sink.map_or(1.0, AudioSinkPlayback::speed)
             );
             telemetry.last_report = elapsed;
         }
@@ -267,6 +309,12 @@ fn observe_clock(time: Res<Time>, mut telemetry: ResMut<Telemetry>) {
         Err(error) => {
             eprintln!("clock observation failed: {error}");
             telemetry.observer = ClockObserver::default();
+            telemetry.correction.reset();
+            if telemetry.sync
+                && let Some(sink) = sink
+            {
+                sink.set_speed(1.0);
+            }
             telemetry.last_report = elapsed;
         }
     }
@@ -302,6 +350,11 @@ fn main() -> ResultAny<()> {
     let mut args = std::env::args().skip(1);
     let first = args.next().ok_or("expected first VGM path")?;
     let second = args.next().ok_or("expected second VGM path")?;
+    let sync = match args.next().as_deref() {
+        None => false,
+        Some("--sync") => true,
+        Some(_) => return Err("expected --sync or no third argument".into()),
+    };
     if args.next().is_some() {
         return Err("unexpected extra argument".into());
     }
@@ -333,6 +386,9 @@ fn main() -> ResultAny<()> {
             metrics,
             observer: ClockObserver::default(),
             last_report: Duration::ZERO,
+            sync,
+            correction: DriftCorrection::default(),
+            paused_by_sync: false,
         })
         .insert_resource(Demo {
             sender: control_tx,
@@ -382,6 +438,147 @@ mod tests {
         assert_eq!(observed.drift_frames, 225);
         assert_eq!(observed.underrun_frames, 225);
         assert_eq!(observed.rendered_ahead, 0);
+    }
+
+    #[test]
+    fn rodio_speed_changes_decoder_consumption_without_device() {
+        let metrics = Arc::new(StreamMetrics::default());
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let block = StereoBlock::new(
+            SampleRate::from_hz(RATE),
+            vec![[0.25, -0.25]; (RATE * 4) as usize],
+        )
+        .unwrap();
+        metrics.generated(RATE * 4);
+        sender.send(Ok(block)).unwrap();
+        let decoder = StreamingDecoder::new(receiver, Some(Arc::clone(&metrics)));
+        let (mixer, mut output) = rodio::mixer::mixer(
+            bevy::audio::ChannelCount::new(2).unwrap(),
+            bevy::audio::SampleRate::new(RATE).unwrap(),
+        );
+        let player = rodio::Player::connect_new(&mixer);
+        player.append(decoder);
+        for _ in 0..RATE * 2 {
+            assert!(output.next().is_some());
+        }
+        let normal = metrics.snapshot().consumed;
+        player.set_speed(1.01);
+        for _ in 0..RATE * 4 {
+            assert!(output.next().is_some());
+        }
+        let fast = metrics.snapshot().consumed.wrapping_sub(normal);
+        assert!(
+            (96_600..=97_300).contains(&fast),
+            "expected about 96,960 source frames, got {fast}"
+        );
+    }
+
+    #[test]
+    fn correction_reduces_lead_and_lag_through_rodio_mixer() {
+        for initial_drift in [-4_800_i32, 4_800] {
+            let metrics = Arc::new(StreamMetrics::default());
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let frames = RATE * 42;
+            let block = StereoBlock::new(
+                SampleRate::from_hz(RATE),
+                vec![[0.25, -0.25]; frames as usize],
+            )
+            .unwrap();
+            metrics.generated(frames);
+            sender.send(Ok(block)).unwrap();
+            let decoder = StreamingDecoder::new(receiver, Some(Arc::clone(&metrics)));
+            let (mixer, mut output) = rodio::mixer::mixer(
+                bevy::audio::ChannelCount::new(2).unwrap(),
+                bevy::audio::SampleRate::new(RATE).unwrap(),
+            );
+            let player = rodio::Player::connect_new(&mixer);
+            player.append(decoder);
+            let mut correction = DriftCorrection::default();
+            let mut drift = initial_drift;
+            for tick in 1..=2_000 {
+                player.set_speed(correction.step(drift, 0.02));
+                for _ in 0..1_920 {
+                    assert!(output.next().is_some());
+                }
+                let expected = tick * 960;
+                drift = initial_drift + expected - metrics.snapshot().consumed as i32;
+            }
+            assert!(drift.abs() < 500, "remaining Rodio drift: {drift}");
+            assert_eq!(metrics.snapshot().underruns, 0);
+        }
+    }
+
+    #[test]
+    fn speed_correction_keeps_sine_continuous_across_spans() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let frames: Vec<_> = (0..RATE * 2)
+            .map(|index| {
+                let sample = (std::f32::consts::TAU * 440.0 * index as f32 / RATE as f32).sin();
+                [sample, sample]
+            })
+            .collect();
+        sender
+            .send(Ok(
+                StereoBlock::new(SampleRate::from_hz(RATE), frames).unwrap()
+            ))
+            .unwrap();
+        let decoder = StreamingDecoder::new(receiver, None);
+        let (mixer, mut output) = rodio::mixer::mixer(
+            bevy::audio::ChannelCount::new(2).unwrap(),
+            bevy::audio::SampleRate::new(RATE).unwrap(),
+        );
+        let player = rodio::Player::connect_new(&mixer);
+        player.set_speed(1.01);
+        player.append(decoder);
+        let mut previous = output.next().unwrap();
+        output.next().unwrap();
+        let mut largest_jump = 0.0_f32;
+        for _ in 1..RATE {
+            let left = output.next().unwrap();
+            output.next().unwrap();
+            largest_jump = largest_jump.max((left - previous).abs());
+            previous = left;
+        }
+        assert!(largest_jump < 0.13, "largest sample jump: {largest_jump}");
+    }
+
+    #[test]
+    fn sync_mode_pauses_and_resumes_only_its_own_sink_pause() {
+        let (mixer, _output) = rodio::mixer::mixer(
+            bevy::audio::ChannelCount::new(2).unwrap(),
+            bevy::audio::SampleRate::new(RATE).unwrap(),
+        );
+        let mut app = App::new();
+        app.insert_resource(Time::<Virtual>::default());
+        app.insert_resource(Telemetry {
+            metrics: Arc::new(StreamMetrics::default()),
+            observer: ClockObserver::default(),
+            last_report: Duration::ZERO,
+            sync: true,
+            correction: DriftCorrection::default(),
+            paused_by_sync: false,
+        });
+        let entity = app
+            .world_mut()
+            .spawn((
+                LiveStream,
+                AudioSink::new(rodio::Player::connect_new(&mixer)),
+            ))
+            .id();
+        app.add_systems(Update, observe_clock);
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        app.update();
+        assert!(app.world().get::<AudioSink>(entity).unwrap().is_paused());
+        app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+        app.update();
+        assert!(!app.world().get::<AudioSink>(entity).unwrap().is_paused());
+
+        app.world().get::<AudioSink>(entity).unwrap().pause();
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        app.update();
+        app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+        app.update();
+        assert!(app.world().get::<AudioSink>(entity).unwrap().is_paused());
     }
 
     #[test]

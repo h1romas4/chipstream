@@ -23,6 +23,32 @@ pub struct Observation {
     pub underrun_frames: u32,
 }
 
+/// Experimental proportional correction based on decoder, not device, time.
+#[derive(Default)]
+pub struct DriftCorrection {
+    speed_delta: f32,
+}
+
+impl DriftCorrection {
+    pub fn step(&mut self, drift_frames: i32, delta_secs: f32) -> f32 {
+        const DEADBAND: i32 = (RATE / 200) as i32;
+        const MAX_OFFSET: f32 = 0.01;
+        const MAX_SLEW_PER_SECOND: f32 = 0.002;
+        let target = if drift_frames.unsigned_abs() <= DEADBAND as u32 {
+            0.0
+        } else {
+            (drift_frames as f32 / RATE as f32 * 0.1).clamp(-MAX_OFFSET, MAX_OFFSET)
+        };
+        let max_change = MAX_SLEW_PER_SECOND * delta_secs.max(0.0);
+        self.speed_delta += (target - self.speed_delta).clamp(-max_change, max_change);
+        1.0 + self.speed_delta
+    }
+
+    pub fn reset(&mut self) {
+        self.speed_delta = 0.0;
+    }
+}
+
 impl ClockObserver {
     pub fn observe(
         &mut self,
@@ -133,5 +159,23 @@ mod tests {
         assert_eq!(observed.source_frames, 60);
         assert_eq!(observed.drift_frames, 0);
         assert_eq!(observed.rendered_ahead, 46);
+    }
+
+    #[test]
+    fn correction_recovers_from_lead_and_lag_with_bounded_slew() {
+        for initial in [-4_800.0_f32, 4_800.0] {
+            let mut correction = DriftCorrection::default();
+            let mut drift = initial;
+            let mut last_speed = 1.0_f32;
+            for _ in 0..3_000 {
+                let speed = correction.step(drift.round() as i32, 0.02);
+                assert!((0.99..=1.01).contains(&speed));
+                assert!((speed - last_speed).abs() <= 0.000_041);
+                drift -= (speed - 1.0) * RATE as f32 * 0.02;
+                last_speed = speed;
+            }
+            assert!(drift.abs() < 260.0, "remaining drift: {drift}");
+            assert!((last_speed - 1.0).abs() < 0.0001);
+        }
     }
 }

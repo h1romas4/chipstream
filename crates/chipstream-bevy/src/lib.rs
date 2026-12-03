@@ -8,4 +8,4 @@
 //! The `live_crossfade` example adds worker-side track controls and a live
 //! crossfade; its controls apply after already-rendered audio. It logs progress
 //! relative to game time, but decoder consumption is not device playback and
-//! drift correction is not implemented.
+//! its opt-in `--sync` speed correction cannot guarantee screen sync.
