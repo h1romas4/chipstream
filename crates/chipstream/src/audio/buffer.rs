@@ -69,6 +69,8 @@ pub enum AudioError {
     StreamFinished,
     /// The resampled output length exceeds supported limits.
     OutputLengthOverflow,
+    /// A frame position exceeds the supported timeline.
+    TimelineOverflow,
     /// The resampler did not drain within the supported padding length.
     ResamplerDrainIncomplete,
 }
@@ -113,6 +115,7 @@ impl fmt::Display for AudioError {
             Self::OutputLengthOverflow => {
                 write!(f, "resampled output length exceeds supported limits")
             }
+            Self::TimelineOverflow => write!(f, "audio timeline exceeds supported frame positions"),
             Self::ResamplerDrainIncomplete => write!(
                 f,
                 "resampler did not drain within the supported padding length"

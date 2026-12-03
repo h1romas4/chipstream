@@ -38,7 +38,13 @@ stereo and resampled before aligned sources are mixed into the output block.
 
 `StereoMixer::mix_ramp` applies a per-frame linear gain ramp when combining
 aligned blocks, for example to crossfade independent sources. Its end gain
-is reached at the next block boundary.
+is reached at the next block boundary. `GainRamp` and `StereoMixer::mix_timed`
+instead specify the transition in absolute output frames, so it remains
+independent of block boundaries. The caller provides a common timeline and
+aligns blocks; these APIs do not synchronize audio with an output device.
+Timed ramps use `u32` frame positions and `f32` interpolation. Position
+overflow is an error; applications running beyond the timeline must establish
+a new shared origin for their pending ramps and blocks.
 
 The factory selects or creates a `SoundChip`; it is not part of the audio
 signal path. Resampling can downsample or upsample. The final mix is not clipped.

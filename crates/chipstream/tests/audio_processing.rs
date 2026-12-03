@@ -2,7 +2,8 @@ use std::f32::consts::PI;
 use std::num::NonZeroU32;
 
 use chipstream::audio::{
-    AudioError, Gain, StereoBalance, StereoBlock, StereoEffect, StereoMixer, StereoResampler,
+    AudioError, Gain, GainRamp, StereoBalance, StereoBlock, StereoEffect, StereoMixer,
+    StereoResampler,
 };
 #[cfg(feature = "okim6258")]
 use chipstream::audio::{ChipCapture, StereoMatrix};
@@ -203,6 +204,81 @@ fn mixer_ramp_rejects_errors_without_changing_destination() {
     assert_eq!(output, before);
     let mut empty = block(48_000, vec![]);
     StereoMixer::mix_ramp(&mut empty, &block(48_000, vec![]), 0.0, 1.0).unwrap();
+}
+
+#[test]
+fn timed_mix_crossfades_at_frame_boundaries_independent_of_block_size() {
+    let outgoing = GainRamp::new(2, 4, 1.0, 0.0).unwrap();
+    let incoming = GainRamp::new(2, 4, 0.0, 1.0).unwrap();
+    let render = |chunk: usize| {
+        let mut frames = Vec::new();
+        for start in (0..8).step_by(chunk) {
+            let length = chunk.min(8 - start);
+            let mut output = block(48_000, vec![[0.0; 2]; length]);
+            let a = block(48_000, vec![[1.0, 0.0]; length]);
+            let b = block(48_000, vec![[0.0, 1.0]; length]);
+            StereoMixer::mix_timed(&mut output, &a, start as u32, &outgoing).unwrap();
+            StereoMixer::mix_timed(&mut output, &b, start as u32, &incoming).unwrap();
+            frames.extend_from_slice(output.frames());
+        }
+        frames
+    };
+    let expected = vec![
+        [1.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 0.0],
+        [0.75, 0.25],
+        [0.5, 0.5],
+        [0.25, 0.75],
+        [0.0, 1.0],
+        [0.0, 1.0],
+    ];
+    for chunk in [1, 3, 8] {
+        assert_eq!(render(chunk), expected);
+    }
+}
+
+#[test]
+fn timed_mix_validates_ramps_and_timeline_overflow() {
+    let instant = GainRamp::new(10, 0, 0.0, 1.0).unwrap();
+    assert_eq!(instant.gain_at(9), 0.0);
+    assert_eq!(instant.gain_at(10), 1.0);
+    assert!(matches!(
+        GainRamp::new(0, 1, -1.0, 0.0),
+        Err(AudioError::InvalidGain)
+    ));
+    assert!(matches!(
+        GainRamp::new(u32::MAX, 1, 0.0, 1.0),
+        Err(AudioError::TimelineOverflow)
+    ));
+    let mut output = block(48_000, vec![[0.0; 2]; 2]);
+    let before = output.clone();
+    assert!(matches!(
+        StereoMixer::mix_timed(
+            &mut output,
+            &block(48_000, vec![[1.0; 2]; 2]),
+            u32::MAX - 1,
+            &instant
+        ),
+        Err(AudioError::TimelineOverflow)
+    ));
+    assert_eq!(output, before);
+}
+
+#[test]
+fn gain_ramp_handles_long_timelines_and_large_gains_with_f32_precision() {
+    let ramp = GainRamp::new(100, 4_000_000_000, 1.0, 0.0).unwrap();
+    assert_eq!(ramp.gain_at(100), 1.0);
+    assert!((ramp.gain_at(1_000_000_100) - 0.75).abs() < 0.000_001);
+    assert!((ramp.gain_at(2_000_000_100) - 0.5).abs() < 0.000_001);
+    assert!((ramp.gain_at(3_000_000_100) - 0.25).abs() < 0.000_001);
+    assert_eq!(ramp.gain_at(4_000_000_100), 0.0);
+
+    let extreme = GainRamp::new(u32::MAX - 4, 4, 0.0, f32::MAX).unwrap();
+    assert_eq!(extreme.gain_at(u32::MAX - 2), f32::MAX * 0.5);
+    assert_eq!(extreme.gain_at(u32::MAX), f32::MAX);
+    let descending = GainRamp::new(0, 4, f32::MAX, 0.0).unwrap();
+    assert_eq!(descending.gain_at(2), f32::MAX * 0.5);
 }
 
 #[test]
