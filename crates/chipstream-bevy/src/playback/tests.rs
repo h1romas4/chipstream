@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use chipstream::audio::Gain;
 use chipstream::sequencer::{Chip, Instance};
 use soundlog::chip::state::Ym2151State;
 
@@ -132,6 +133,289 @@ fn runtime_sequencer_operation_changes_chip_gain() {
                 .flatten()
                 .all(|sample| sample.abs() < 0.00001)
         );
+    }
+}
+
+#[test]
+fn native_output_effects_change_rendered_audio() {
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let (tx, rx) = mpsc::channel();
+    mixer
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |s| {
+                let left =
+                    s.add_output_effect(Chip::Ym2151, Instance::Primary, 0, Gain::new(0.0)?)?;
+                let right =
+                    s.add_output_effect(Chip::Ym2151, Instance::Primary, 1, Gain::new(0.0)?)?;
+                tx.send((left, right))?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    let (left, right) = rx.try_recv().unwrap();
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(1),
+            Box::new(|s| {
+                s.add_output_effect(Chip::Ym2151, Instance::Primary, 2, Gain::new(1.0)?)?;
+                Ok(())
+            }),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Err(message), .. })
+            if message.contains("outside")
+    ));
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(move |s| {
+                s.effect_mut(&left)?.set_gain(1.0)?;
+                s.effect_mut(&right)?.set_gain(1.0)?;
+                Ok(())
+            }),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    let mut peak = 0.0_f32;
+    for _ in 0..8 {
+        for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001);
+}
+
+#[test]
+fn native_output_gain_and_pan_change_rendered_audio() {
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    mixer
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(|s| {
+                s.set_output_gains(Chip::Ym2151, Instance::Primary, &[0.0, 0.0])?;
+                for output in 0..2 {
+                    s.set_output_pan(Chip::Ym2151, Instance::Primary, output, Some(-1.0))?;
+                }
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(|s| s.set_output_gains(Chip::Ym2151, Instance::Primary, &[1.0, 1.0])),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    let mut peaks = [0.0_f32; 2];
+    for _ in 0..8 {
+        for frame in mixer.render().unwrap().0.frames() {
+            for side in 0..2 {
+                peaks[side] = peaks[side].max(frame[side].abs());
+            }
+        }
+    }
+    assert!(peaks[0] > 0.001);
+    assert!(peaks[1] < 0.00001);
+}
+
+#[test]
+fn worker_controls_native_and_group_effects_for_vgm_and_mdx() {
+    use soundlog::mdx::command::{MdxNote, MdxPan, MdxVoiceOrPcmBank};
+    use soundlog::mdx::document::MdxBuilder;
+    use soundlog::mdx::tone::{MdxOperator, MdxTone};
+
+    let mut builder = MdxBuilder::new();
+    builder
+        .append_tone(MdxTone {
+            voice_number: 0,
+            con: 7,
+            fl: 0,
+            op: 0x78,
+            operators: [MdxOperator {
+                ar: 31,
+                rr: 15,
+                ml: 1,
+                ..Default::default()
+            }; 4],
+        })
+        .add_mdx_command(0, MdxVoiceOrPcmBank { value: 0 })
+        .add_mdx_command(0, MdxPan::Center)
+        .add_mdx_command(
+            0,
+            MdxNote {
+                note: 0x98,
+                length: 200,
+            },
+        );
+    let mdx = builder.finalize().unwrap().to_bytes().unwrap();
+    for song in [ChipSong::vgm(VGM), ChipSong::mdx(mdx, None)] {
+        let (mut control, worker) = Chipstream::new();
+        let (ids_tx, ids_rx) = mpsc::channel();
+        let channel = control
+            .play_configured(&song, 1.0, move |sequencer| {
+                let chip = Chip::Ym2151;
+                let instance = Instance::Primary;
+                assert_eq!(sequencer.output_layout(chip.clone(), instance)?.len(), 2);
+                sequencer.set_output_gains(chip.clone(), instance, &[1.0, 1.0])?;
+                sequencer.set_output_pan(chip.clone(), instance, 0, None)?;
+                let native =
+                    sequencer.add_output_effect(chip.clone(), instance, 0, Gain::new(1.0)?)?;
+                let group = sequencer.create_output_group(chip, instance, &[0, 1])?;
+                let mute = sequencer.add_group_effect(&group, Gain::new(0.0)?)?;
+                let second = sequencer.add_group_effect(&group, Gain::new(1.0)?)?;
+                ids_tx.send((native, group, mute, second))?;
+                Ok(())
+            })
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = thread::spawn(move || worker.run(tx));
+        let (native, group, mute, second) = ids_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut muted_peak = 0.0_f32;
+        for _ in 0..4 {
+            let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            for sample in block.frames().iter().flatten() {
+                muted_peak = muted_peak.max(sample.abs());
+            }
+        }
+        assert!(muted_peak < 0.00001);
+        assert!(
+            matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == channel)
+        );
+        let native_again = native.clone();
+        let group_again = group.clone();
+        let mute_again = mute.clone();
+        let operation = control
+            .with_sequencer(channel, move |s| {
+                s.effect_mut(&mute)?.set_gain(1.0)?;
+                s.move_effect(&second, 0)?;
+                s.remove_effect(&native)?;
+                Ok(())
+            })
+            .unwrap();
+        let invalid = control
+            .with_sequencer(channel, move |s| s.remove_effect(&native_again))
+            .unwrap();
+        let mut results = Vec::new();
+        let mut peak = 0.0_f32;
+        for _ in 0..32 {
+            let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            for sample in block.frames().iter().flatten() {
+                peak = peak.max(sample.abs());
+            }
+            while let Some(event) = control.try_event().unwrap() {
+                match event {
+                    PlaybackEvent::SequencerOperationFinished {
+                        channel: id,
+                        operation,
+                        result,
+                    } => {
+                        assert_eq!(id, channel);
+                        results.push((operation, result));
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+            if results.len() == 2 && peak > 0.001 {
+                break;
+            }
+        }
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0], (operation, Ok(())));
+        assert_eq!(results[1].0, invalid);
+        assert!(
+            results[1]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("effect not found")
+        );
+        assert!(peak > 0.001);
+        let remove_group = control
+            .with_sequencer(channel, move |s| s.remove_output_group(&group))
+            .unwrap();
+        let removed_effect = control
+            .with_sequencer(channel, move |s| {
+                s.effect_mut(&mute_again)?;
+                Ok(())
+            })
+            .unwrap();
+        let removed_group = control
+            .with_sequencer(channel, move |s| s.remove_output_group(&group_again))
+            .unwrap();
+        results.clear();
+        for _ in 0..8 {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            while let Some(event) = control.try_event().unwrap() {
+                match event {
+                    PlaybackEvent::SequencerOperationFinished {
+                        channel: id,
+                        operation,
+                        result,
+                    } => {
+                        assert_eq!(id, channel);
+                        results.push((operation, result));
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+            if results.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0], (remove_group, Ok(())));
+        assert_eq!(results[1].0, removed_effect);
+        assert!(
+            results[1]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("effect not found")
+        );
+        assert_eq!(results[2].0, removed_group);
+        assert!(
+            results[2]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("group not found")
+        );
+        drop(rx);
+        handle.join().unwrap();
     }
 }
 

@@ -1,5 +1,6 @@
+use chipstream::audio::{NativeEffect, StereoEffect};
 use chipstream::sequencer::{
-    Chip, Instance, NativeOutput, VgmStateTracker, VgmWriteCallbackTarget,
+    Chip, EffectId, Instance, NativeOutput, OutputGroupId, VgmStateTracker, VgmWriteCallbackTarget,
 };
 use soundlog::chip::event::StateEvent;
 use std::error::Error;
@@ -92,6 +93,94 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.set_output_pan(chip, instance, output, pan)?,
             Sequencer::Mdx(player) => player.set_output_pan(chip, instance, output, pan)?,
+        }
+        Ok(())
+    }
+
+    /// Append an effect to a native output before gain and stereo routing.
+    ///
+    /// The effect's `Clone` must snapshot its processing state independently.
+    /// Effects run on the render worker at the chip's native rate and must not
+    /// block or panic. Their tails are truncated at the source's end.
+    pub fn add_output_effect<T: NativeEffect + Clone + 'static>(
+        &mut self,
+        chip: Chip,
+        instance: Instance,
+        output: usize,
+        effect: T,
+    ) -> Result<EffectId<T>, Box<dyn Error>> {
+        Ok(match self.sequencer {
+            Sequencer::Vgm(player) => player.add_output_effect(chip, instance, output, effect)?,
+            Sequencer::Mdx(player) => player.add_output_effect(chip, instance, output, effect)?,
+        })
+    }
+
+    /// Group native outputs for stereo effects.
+    pub fn create_output_group(
+        &mut self,
+        chip: Chip,
+        instance: Instance,
+        outputs: &[usize],
+    ) -> Result<OutputGroupId, Box<dyn Error>> {
+        Ok(match self.sequencer {
+            Sequencer::Vgm(player) => player.create_output_group(chip, instance, outputs)?,
+            Sequencer::Mdx(player) => player.create_output_group(chip, instance, outputs)?,
+        })
+    }
+
+    /// Remove an output group and its effects.
+    pub fn remove_output_group(&mut self, group: &OutputGroupId) -> SequencerOperationResult {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.remove_output_group(group)?,
+            Sequencer::Mdx(player) => player.remove_output_group(group)?,
+        }
+        Ok(())
+    }
+
+    /// Append a stereo effect to an output group.
+    ///
+    /// The effect's `Clone` must snapshot its processing state independently.
+    /// Effects run on the render worker at the chip's native rate and must not
+    /// block or panic. Their tails are truncated at the source's end.
+    pub fn add_group_effect<T: StereoEffect + Clone + 'static>(
+        &mut self,
+        group: &OutputGroupId,
+        effect: T,
+    ) -> Result<EffectId<T>, Box<dyn Error>> {
+        Ok(match self.sequencer {
+            Sequencer::Vgm(player) => player.add_group_effect(group, effect)?,
+            Sequencer::Mdx(player) => player.add_group_effect(group, effect)?,
+        })
+    }
+
+    /// Access an installed effect between render calls.
+    ///
+    /// Changes affect newly captured PCM, not queued audio or resampler history.
+    pub fn effect_mut<T: 'static>(&mut self, id: &EffectId<T>) -> Result<&mut T, Box<dyn Error>> {
+        Ok(match self.sequencer {
+            Sequencer::Vgm(player) => player.effect_mut(id)?,
+            Sequencer::Mdx(player) => player.effect_mut(id)?,
+        })
+    }
+
+    /// Remove an installed effect.
+    pub fn remove_effect<T>(&mut self, id: &EffectId<T>) -> SequencerOperationResult {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.remove_effect(id)?,
+            Sequencer::Mdx(player) => player.remove_effect(id)?,
+        }
+        Ok(())
+    }
+
+    /// Move an effect to a zero-based position within its existing chain.
+    pub fn move_effect<T>(
+        &mut self,
+        id: &EffectId<T>,
+        position: usize,
+    ) -> SequencerOperationResult {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.move_effect(id, position)?,
+            Sequencer::Mdx(player) => player.move_effect(id, position)?,
         }
         Ok(())
     }
