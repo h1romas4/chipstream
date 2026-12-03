@@ -122,5 +122,4 @@ pub(crate) fn setup_output(
 }
 
 #[cfg(test)]
-#[path = "output_tests.rs"]
 mod tests;

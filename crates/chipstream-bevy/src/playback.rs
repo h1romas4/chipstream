@@ -8,13 +8,19 @@ use bevy::prelude::Resource;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::SampleRate;
 use chipstream::sequencer::{MdxSequencer, VgmSequencer};
+use soundlog::chip::Ym2151Spec;
 
+use crate::effect::EffectVoice;
 use crate::song::{ChipSong, SongData};
 use crate::{CHUNK, RATE};
 
 /// Identifies a song instance for the lifetime of a [`Chipstream`] resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SongChannel(u32);
+
+/// Identifies an independent YM2151 effect chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EffectChannel(u32);
 
 /// An immediate control or event-queue error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +67,21 @@ pub enum PlaybackEvent {
         /// Channel fading in.
         incoming: SongChannel,
     },
+    /// An independent YM2151 effect chip was initialized.
+    EffectStarted(EffectChannel),
+    /// Timed writes were accepted for an effect chip.
+    EffectWritesScheduled(EffectChannel),
+    /// An effect chip's gain transition was accepted.
+    EffectGainChanged(EffectChannel),
+    /// An effect chip was stopped and removed.
+    EffectStopped(EffectChannel),
+    /// An effect command or chip render failed.
+    EffectError {
+        /// Affected effect chip.
+        channel: EffectChannel,
+        /// Description of the underlying error.
+        message: String,
+    },
     /// A command or render failed; `None` denotes a worker-wide failure.
     Error {
         /// Affected song, when known.
@@ -75,6 +96,17 @@ enum Command {
     Gain(SongChannel, f32, u32),
     Stop(SongChannel),
     Crossfade(SongChannel, SongChannel, f32, u32),
+    StartEffect(EffectChannel, f32),
+    EffectWrites(EffectChannel, Vec<(u32, Ym2151Spec)>),
+    ReplaceEffectWrites(EffectChannel, Vec<(u32, Ym2151Spec)>),
+    EffectGain(EffectChannel, f32, u32),
+    StopEffect(EffectChannel),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CommandChannel {
+    Song(SongChannel),
+    Effect(EffectChannel),
 }
 
 /// Sends non-blocking controls to the audio worker.
@@ -87,6 +119,7 @@ pub struct Chipstream {
     commands: SyncSender<Command>,
     events: Mutex<Receiver<PlaybackEvent>>,
     next_id: u32,
+    next_effect_id: u32,
 }
 
 impl Chipstream {
@@ -98,6 +131,7 @@ impl Chipstream {
                 commands,
                 events: Mutex::new(event_rx),
                 next_id: 0,
+                next_effect_id: 0,
             },
             Worker {
                 commands: command_rx,
@@ -175,6 +209,69 @@ impl Chipstream {
         ))
     }
 
+    /// Create an independent YM2151 effect chip at the given gain.
+    ///
+    /// Its clock is fixed at 3.072 MHz, producing 48 kHz native output.
+    /// Initialization failures arrive as [`PlaybackEvent::EffectError`].
+    pub fn create_ym2151(&mut self, gain: f32) -> Result<EffectChannel, ControlError> {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        let next = self
+            .next_effect_id
+            .checked_add(1)
+            .ok_or(ControlError::ChannelIdsExhausted)?;
+        let id = EffectChannel(self.next_effect_id);
+        self.send(Command::StartEffect(id, gain))?;
+        self.next_effect_id = next;
+        Ok(id)
+    }
+
+    /// Schedule YM2151 register writes relative to the next unrendered frame.
+    ///
+    /// Equal offsets preserve insertion order, including across calls handled
+    /// in the same block. Queued PCM cannot be changed and each command's
+    /// origin is the frame at which the worker processes it, not device time.
+    /// Pending writes are retained until applied or the effect chip is stopped.
+    pub fn write_ym2151(
+        &self,
+        channel: EffectChannel,
+        writes: Vec<(u32, Ym2151Spec)>,
+    ) -> Result<(), ControlError> {
+        self.send(Command::EffectWrites(channel, writes))
+    }
+
+    /// Atomically replace pending writes, for example when retriggering a chip.
+    ///
+    /// This does not reset the chip or change audio already rendered. New
+    /// offsets are relative to the next unrendered frame, as in
+    /// [`Self::write_ym2151`].
+    pub fn replace_ym2151(
+        &self,
+        channel: EffectChannel,
+        writes: Vec<(u32, Ym2151Spec)>,
+    ) -> Result<(), ControlError> {
+        self.send(Command::ReplaceEffectWrites(channel, writes))
+    }
+
+    /// Fade an effect chip to `gain` over `duration_frames`.
+    pub fn set_effect_gain(
+        &self,
+        channel: EffectChannel,
+        gain: f32,
+        duration_frames: u32,
+    ) -> Result<(), ControlError> {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        self.send(Command::EffectGain(channel, gain, duration_frames))
+    }
+
+    /// Remove an effect chip and discard its pending writes.
+    pub fn stop_effect(&self, channel: EffectChannel) -> Result<(), ControlError> {
+        self.send(Command::StopEffect(channel))
+    }
+
     /// Receive one worker event without blocking.
     pub fn try_event(&self) -> Result<Option<PlaybackEvent>, ControlError> {
         let receiver = self
@@ -227,9 +324,15 @@ struct Track {
     sequencer: Sequencer,
 }
 
+struct Effect {
+    channel: MixerChannelId,
+    voice: EffectVoice,
+}
+
 struct Mixer {
     mixer: TimelineMixer,
     tracks: BTreeMap<SongChannel, Track>,
+    effects: BTreeMap<EffectChannel, Effect>,
 }
 
 impl Mixer {
@@ -237,15 +340,21 @@ impl Mixer {
         Ok(Self {
             mixer: TimelineMixer::new(SampleRate::from_hz(RATE)).map_err(|e| e.to_string())?,
             tracks: BTreeMap::new(),
+            effects: BTreeMap::new(),
         })
     }
 
-    fn apply(&mut self, command: Command) -> Result<PlaybackEvent, (SongChannel, String)> {
+    fn apply(&mut self, command: Command) -> Result<PlaybackEvent, (CommandChannel, String)> {
         let id = match &command {
             Command::Start(id, ..)
             | Command::Gain(id, ..)
             | Command::Stop(id)
-            | Command::Crossfade(id, ..) => *id,
+            | Command::Crossfade(id, ..) => CommandChannel::Song(*id),
+            Command::StartEffect(id, ..)
+            | Command::EffectWrites(id, ..)
+            | Command::ReplaceEffectWrites(id, ..)
+            | Command::EffectGain(id, ..)
+            | Command::StopEffect(id) => CommandChannel::Effect(*id),
         };
         let operation = || -> Result<PlaybackEvent, String> {
             match command {
@@ -260,16 +369,7 @@ impl Mixer {
                 }
                 Command::Gain(id, gain, duration) => {
                     let track = self.tracks.get(&id).ok_or("song channel is not playing")?;
-                    if self.mixer.position_frames().checked_add(duration).is_none() {
-                        self.mixer.rebase();
-                    }
-                    self.mixer
-                        .cancel_pending_gains(track.channel)
-                        .map_err(|e| e.to_string())?;
-                    self.mixer
-                        .schedule_gain(track.channel, self.mixer.position_frames(), duration, gain)
-                        .map_err(|e| e.to_string())?;
-                    // Success is reported separately from song lifecycle events.
+                    Self::gain(&mut self.mixer, track.channel, gain, duration)?;
                     Ok(PlaybackEvent::GainChanged(id))
                 }
                 Command::Stop(id) => {
@@ -314,9 +414,69 @@ impl Mixer {
                         .map_err(|e| e.to_string())?;
                     Ok(PlaybackEvent::CrossfadeStarted { outgoing, incoming })
                 }
+                Command::StartEffect(id, gain) => {
+                    if self.effects.contains_key(&id) {
+                        return Err("effect channel already exists".into());
+                    }
+                    let voice = EffectVoice::new().map_err(|e| e.to_string())?;
+                    let channel = self.mixer.add_channel(gain).map_err(|e| e.to_string())?;
+                    self.effects.insert(id, Effect { channel, voice });
+                    Ok(PlaybackEvent::EffectStarted(id))
+                }
+                Command::EffectWrites(id, writes) => {
+                    let effect = self
+                        .effects
+                        .get_mut(&id)
+                        .ok_or("effect channel is not active")?;
+                    effect.voice.schedule(writes, false);
+                    Ok(PlaybackEvent::EffectWritesScheduled(id))
+                }
+                Command::ReplaceEffectWrites(id, writes) => {
+                    let effect = self
+                        .effects
+                        .get_mut(&id)
+                        .ok_or("effect channel is not active")?;
+                    effect.voice.schedule(writes, true);
+                    Ok(PlaybackEvent::EffectWritesScheduled(id))
+                }
+                Command::EffectGain(id, gain, duration) => {
+                    let effect = self
+                        .effects
+                        .get(&id)
+                        .ok_or("effect channel is not active")?;
+                    Self::gain(&mut self.mixer, effect.channel, gain, duration)?;
+                    Ok(PlaybackEvent::EffectGainChanged(id))
+                }
+                Command::StopEffect(id) => {
+                    let effect = self
+                        .effects
+                        .remove(&id)
+                        .ok_or("effect channel is not active")?;
+                    self.mixer
+                        .remove_channel(effect.channel)
+                        .map_err(|e| e.to_string())?;
+                    Ok(PlaybackEvent::EffectStopped(id))
+                }
             }
         };
         operation().map_err(|error| (id, error))
+    }
+
+    fn gain(
+        mixer: &mut TimelineMixer,
+        channel: MixerChannelId,
+        gain: f32,
+        duration: u32,
+    ) -> Result<(), String> {
+        if mixer.position_frames().checked_add(duration).is_none() {
+            mixer.rebase();
+        }
+        mixer
+            .cancel_pending_gains(channel)
+            .map_err(|e| e.to_string())?;
+        mixer
+            .schedule_gain(channel, mixer.position_frames(), duration, gain)
+            .map_err(|e| e.to_string())
     }
 
     fn render(&mut self) -> Result<(StereoBlock, Vec<PlaybackEvent>), String> {
@@ -348,6 +508,13 @@ impl Mixer {
                 )),
             }
         }
+        let mut failed_effects = Vec::new();
+        for (&id, effect) in &mut self.effects {
+            match effect.voice.render(CHUNK) {
+                Ok(block) => blocks.push((effect.channel, block)),
+                Err(error) => failed_effects.push((id, error.to_string())),
+            }
+        }
         let inputs: Vec<_> = blocks.iter().map(|(id, block)| (*id, block)).collect();
         let output = self
             .mixer
@@ -363,6 +530,19 @@ impl Mixer {
                 .remove_channel(track.channel)
                 .map_err(|e| e.to_string())?;
             events.push(event);
+        }
+        for (id, message) in failed_effects {
+            let effect = self
+                .effects
+                .remove(&id)
+                .expect("effect was present during rendering");
+            self.mixer
+                .remove_channel(effect.channel)
+                .map_err(|e| e.to_string())?;
+            events.push(PlaybackEvent::EffectError {
+                channel: id,
+                message,
+            });
         }
         Ok((output, events))
     }
@@ -391,10 +571,13 @@ impl Worker {
             for command in self.commands.try_iter() {
                 let event = match mixer.apply(command) {
                     Ok(event) => event,
-                    Err((channel, message)) => PlaybackEvent::Error {
+                    Err((CommandChannel::Song(channel), message)) => PlaybackEvent::Error {
                         channel: Some(channel),
                         message,
                     },
+                    Err((CommandChannel::Effect(channel), message)) => {
+                        PlaybackEvent::EffectError { channel, message }
+                    }
                 };
                 if self.events.send(event).is_err() {
                     return Ok(());
@@ -415,5 +598,4 @@ impl Worker {
 }
 
 #[cfg(test)]
-#[path = "playback_tests.rs"]
 mod tests;

@@ -33,6 +33,8 @@ use chipstream::chip::SampleRate;
 use chipstream::sequencer::VgmSequencer;
 use soundlog::chip::Ym2151Spec;
 
+#[path = "support/beep.rs"]
+mod beep;
 #[path = "support/clock.rs"]
 mod clock;
 #[path = "support/decoder.rs"]
@@ -77,7 +79,7 @@ impl Playback {
 
     fn write_effect(&mut self, id: u8, writes: Vec<(u32, Ym2151Spec)>) -> ResultAny<()> {
         let (_, voice) = self.effects.get_mut(&id).ok_or("unknown effect channel")?;
-        voice.schedule(writes);
+        voice.schedule(writes, false);
         Ok(())
     }
 

@@ -1,6 +1,7 @@
-use super::*;
 use bevy::asset::AssetPlugin;
 use bevy::audio::AudioPlugin;
+use bevy::prelude::*;
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -47,6 +48,6 @@ fn plugin_registers_vgm_loader_and_audio_controls() {
             .play(&song, 0.25)
             .is_ok()
     );
-    let mut query = app.world_mut().query::<&AudioPlayer<MixerSource>>();
+    let mut query = app.world_mut().query::<&PlaybackSettings>();
     assert_eq!(query.iter(app.world()).count(), 1);
 }
