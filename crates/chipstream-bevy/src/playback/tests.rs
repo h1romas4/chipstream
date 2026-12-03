@@ -1,7 +1,11 @@
 use super::*;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
+
+use chipstream::sequencer::{Chip, Instance};
+use soundlog::chip::state::Ym2151State;
 
 use crate::effect::tests as beep;
 
@@ -84,11 +88,253 @@ fn command_queue_reports_full_and_disconnect() {
         control.play(&ChipSong::vgm(VGM), 1.0),
         Err(ControlError::QueueFull)
     );
+    assert_eq!(
+        control.with_sequencer(SongChannel(0), |_| Ok(())),
+        Err(ControlError::QueueFull)
+    );
     drop(worker);
     assert_eq!(
         control.play(&ChipSong::vgm(VGM), 1.0),
         Err(ControlError::WorkerDisconnected)
     );
+}
+
+#[test]
+fn runtime_sequencer_operation_changes_chip_gain() {
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    mixer
+        .apply(Command::Start(song, ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut peak = 0.0_f32;
+    for _ in 0..8 {
+        for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001);
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(|sequencer| sequencer.set_chip_gain(Chip::Ym2151, Instance::Primary, 0.0)),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+}
+
+#[test]
+fn runtime_operation_replaces_write_filter_for_later_key_ons() {
+    use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
+    for _ in 0..2 {
+        builder.add_chip_write(
+            Instance::Primary,
+            Ym2151Spec {
+                register: 8,
+                value: 0x78,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(4_410));
+    }
+    let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let (tx, rx) = mpsc::channel();
+    let first_tx = tx.clone();
+    mixer
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(bytes).0,
+            1.0,
+            Box::new(move |sequencer| {
+                sequencer.filter_write(move |_, write: Ym2151Spec, _| {
+                    if write.register == 8 {
+                        first_tx.send(write.value).unwrap();
+                    }
+                    write
+                });
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    mixer.render().unwrap();
+    assert_eq!(rx.try_recv().unwrap(), 0x78);
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(move |sequencer| {
+                sequencer.filter_write(move |_, mut write: Ym2151Spec, _| {
+                    if write.register == 8 {
+                        write.value &= 7;
+                        tx.send(write.value).unwrap();
+                    }
+                    write
+                });
+                Ok(())
+            }),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    for _ in 0..24 {
+        mixer.render().unwrap();
+    }
+    assert_eq!(rx.try_recv().unwrap(), 0);
+}
+
+#[test]
+fn configured_sequencers_can_filter_writes_before_first_render() {
+    let mut muted = Mixer::new().unwrap();
+    let mut baseline = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&writes);
+    muted
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |sequencer| {
+                assert!(
+                    sequencer
+                        .chip_instances()
+                        .contains(&(Chip::Ym2151, Instance::Primary))
+                );
+                assert_eq!(sequencer.track_state_with_voice_clocks::<Ym2151State>()?, 1);
+                sequencer.on_write(move |_, _: Ym2151Spec, _, _| {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                })?;
+                sequencer.filter_write(|_, mut write: Ym2151Spec, _| {
+                    if write.register == 0x08 {
+                        write.value &= 7;
+                    }
+                    write
+                });
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    baseline
+        .apply(Command::Start(song, ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut baseline_peak = 0.0_f32;
+    let mut muted_peak = 0.0_f32;
+    for _ in 0..16 {
+        for sample in muted.render().unwrap().0.frames().iter().flatten() {
+            muted_peak = muted_peak.max(sample.abs());
+        }
+        for sample in baseline.render().unwrap().0.frames().iter().flatten() {
+            baseline_peak = baseline_peak.max(sample.abs());
+        }
+    }
+    assert!(writes.load(Ordering::Relaxed) > 0);
+    assert!(baseline_peak > 0.001);
+    assert!(muted_peak < 0.00001);
+}
+
+#[test]
+fn worker_reports_sequencer_operations_and_keeps_playing_after_errors() {
+    let (mut control, worker) = Chipstream::new();
+    let invalid = control
+        .play_configured(&ChipSong::vgm(VGM), 1.0, |_| Err("setup failed".into()))
+        .unwrap();
+    let (info_tx, info_rx) = mpsc::channel();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let filtered = Arc::clone(&writes);
+    let mdx = control
+        .play_configured(&ChipSong::mdx(MDX, Some(Arc::from(PDX))), 1.0, move |s| {
+            info_tx.send(s.chip_instances())?;
+            s.filter_write(move |_, write: Ym2151Spec, _| {
+                filtered.fetch_add(1, Ordering::Relaxed);
+                write
+            });
+            Ok(())
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), message }) if id == invalid && message == "setup failed"
+    ));
+    assert!(matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == mdx));
+    assert!(
+        info_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .contains(&(Chip::Ym2151, Instance::Primary))
+    );
+    assert!(writes.load(Ordering::Relaxed) > 0);
+
+    let late = control
+        .with_sequencer(mdx, |s| {
+            s.on_write(|_, _: Ym2151Spec, _, _| {})?;
+            Ok(())
+        })
+        .unwrap();
+    let missing = control.with_sequencer(invalid, |_| Ok(())).unwrap();
+    let good = control
+        .with_sequencer(mdx, |s| {
+            s.set_chip_gain(Chip::Ym2151, Instance::Primary, 0.5)
+        })
+        .unwrap();
+    let (position_tx, position_rx) = mpsc::channel();
+    let position = control
+        .with_sequencer(mdx, move |s| {
+            position_tx.send(s.position_frames())?;
+            Ok(())
+        })
+        .unwrap();
+    let mut completed = Vec::new();
+    for _ in 0..4 {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        while let Some(event) = control.try_event().unwrap() {
+            if let PlaybackEvent::SequencerOperationFinished {
+                channel,
+                operation,
+                result,
+            } = event
+            {
+                assert!(channel == mdx || channel == invalid);
+                completed.push((operation, result));
+            }
+        }
+        if completed.len() == 4 {
+            break;
+        }
+    }
+    assert_eq!(completed.len(), 4);
+    assert_eq!(completed[0].0, late);
+    assert!(
+        completed[0]
+            .1
+            .as_ref()
+            .unwrap_err()
+            .contains("before rendering")
+    );
+    assert_eq!(completed[1].0, missing);
+    assert!(completed[1].1.as_ref().unwrap_err().contains("not playing"));
+    assert_eq!(completed[2], (good, Ok(())));
+    assert_eq!(completed[3], (position, Ok(())));
+    assert!(position_rx.recv_timeout(Duration::from_secs(5)).unwrap() > 0);
+    drop(rx);
+    handle.join().unwrap();
 }
 
 #[test]

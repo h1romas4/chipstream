@@ -12,6 +12,7 @@ use soundlog::chip::Ym2151Spec;
 
 use crate::effect::EffectVoice;
 use crate::output::StreamMetrics;
+use crate::sequencer::{SequencerAccess, SequencerOperationResult};
 use crate::song::{ChipSong, SongData};
 use crate::{CHUNK, RATE};
 
@@ -22,6 +23,10 @@ pub struct SongChannel(u32);
 /// Identifies an independent YM2151 effect chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectChannel(u32);
+
+/// Identifies a queued sequencer operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SequencerOperationId(u32);
 
 /// An immediate control or event-queue error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +41,8 @@ pub enum ControlError {
     WorkerDisconnected,
     /// All channel identifiers have been used.
     ChannelIdsExhausted,
+    /// All sequencer operation identifiers have been used.
+    OperationIdsExhausted,
     /// The event queue lock was poisoned.
     EventQueuePoisoned,
 }
@@ -61,6 +68,15 @@ pub enum PlaybackEvent {
     Stopped(SongChannel),
     /// A gain transition was accepted.
     GainChanged(SongChannel),
+    /// A worker-side sequencer operation finished or failed.
+    SequencerOperationFinished {
+        /// Affected song.
+        channel: SongChannel,
+        /// Identifier returned when the operation was queued.
+        operation: SequencerOperationId,
+        /// An error does not roll back earlier changes made by the operation.
+        result: Result<(), String>,
+    },
     /// A crossfade was accepted at one shared render position.
     CrossfadeStarted {
         /// Channel fading out.
@@ -94,6 +110,8 @@ pub enum PlaybackEvent {
 
 enum Command {
     Start(SongChannel, SongData, f32),
+    StartConfigured(SongChannel, SongData, f32, SequencerOperation),
+    SequencerOperation(SongChannel, SequencerOperationId, SequencerOperation),
     Gain(SongChannel, f32, u32),
     Stop(SongChannel),
     Crossfade(SongChannel, SongChannel, f32, u32, bool),
@@ -103,6 +121,9 @@ enum Command {
     EffectGain(EffectChannel, f32, u32),
     StopEffect(EffectChannel),
 }
+
+type SequencerOperation =
+    Box<dyn FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static>;
 
 #[derive(Debug, Clone, Copy)]
 enum CommandChannel {
@@ -121,6 +142,7 @@ pub struct Chipstream {
     events: Mutex<Receiver<PlaybackEvent>>,
     next_id: u32,
     next_effect_id: u32,
+    next_operation_id: u32,
 }
 
 impl Chipstream {
@@ -133,6 +155,7 @@ impl Chipstream {
                 events: Mutex::new(event_rx),
                 next_id: 0,
                 next_effect_id: 0,
+                next_operation_id: 0,
             },
             Worker {
                 commands: command_rx,
@@ -155,6 +178,33 @@ impl Chipstream {
     ///
     /// Initialization failures arrive as [`PlaybackEvent::Error`].
     pub fn play(&mut self, song: &ChipSong, gain: f32) -> Result<SongChannel, ControlError> {
+        self.start(song, gain, None)
+    }
+
+    /// Start a song after configuring its sequencer on the render worker.
+    ///
+    /// Configuration runs before the first render, so it can register state
+    /// trackers and callbacks. An error prevents the song from starting and is
+    /// reported by [`PlaybackEvent::Error`]. The closure must not block or
+    /// panic: it runs on the shared render worker and delays all songs.
+    pub fn play_configured<F>(
+        &mut self,
+        song: &ChipSong,
+        gain: f32,
+        configure: F,
+    ) -> Result<SongChannel, ControlError>
+    where
+        F: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
+    {
+        self.start(song, gain, Some(Box::new(configure)))
+    }
+
+    fn start(
+        &mut self,
+        song: &ChipSong,
+        gain: f32,
+        configure: Option<SequencerOperation>,
+    ) -> Result<SongChannel, ControlError> {
         if !gain.is_finite() || gain < 0.0 {
             return Err(ControlError::InvalidGain);
         }
@@ -163,8 +213,42 @@ impl Chipstream {
             .checked_add(1)
             .ok_or(ControlError::ChannelIdsExhausted)?;
         let id = SongChannel(self.next_id);
-        self.send(Command::Start(id, song.0.clone(), gain))?;
+        let command = match configure {
+            Some(configure) => Command::StartConfigured(id, song.0.clone(), gain, configure),
+            None => Command::Start(id, song.0.clone(), gain),
+        };
+        self.send(command)?;
         self.next_id = next;
+        Ok(id)
+    }
+
+    /// Queue a sequencer operation for the next unrendered block.
+    ///
+    /// Completion, including a missing song or operation error, arrives as
+    /// [`PlaybackEvent::SequencerOperationFinished`]. Operations execute in
+    /// queue order and cannot change queued PCM. Changes made before an error
+    /// are not rolled back. The closure must not block or panic; it runs on
+    /// the shared render worker. State callbacks must be configured using
+    /// [`Self::play_configured`] before rendering starts.
+    pub fn with_sequencer<F>(
+        &mut self,
+        channel: SongChannel,
+        operation: F,
+    ) -> Result<SequencerOperationId, ControlError>
+    where
+        F: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
+    {
+        let next = self
+            .next_operation_id
+            .checked_add(1)
+            .ok_or(ControlError::OperationIdsExhausted)?;
+        let id = SequencerOperationId(self.next_operation_id);
+        self.send(Command::SequencerOperation(
+            channel,
+            id,
+            Box::new(operation),
+        ))?;
+        self.next_operation_id = next;
         Ok(id)
     }
 
@@ -314,7 +398,7 @@ impl Chipstream {
     }
 }
 
-enum Sequencer {
+pub(crate) enum Sequencer {
     Vgm(VgmSequencer<'static>),
     Mdx(MdxSequencer<'static>),
 }
@@ -351,6 +435,7 @@ struct Track {
     channel: MixerChannelId,
     sequencer: Sequencer,
     stop_after: Option<u32>,
+    started: bool,
 }
 
 struct Effect {
@@ -376,6 +461,8 @@ impl Mixer {
     fn apply(&mut self, command: Command) -> Result<PlaybackEvent, (CommandChannel, String)> {
         let id = match &command {
             Command::Start(id, ..)
+            | Command::StartConfigured(id, ..)
+            | Command::SequencerOperation(id, ..)
             | Command::Gain(id, ..)
             | Command::Stop(id)
             | Command::Crossfade(id, ..) => CommandChannel::Song(*id),
@@ -387,21 +474,24 @@ impl Mixer {
         };
         let operation = || -> Result<PlaybackEvent, String> {
             match command {
-                Command::Start(id, data, gain) => {
-                    if self.tracks.contains_key(&id) {
-                        return Err("song channel already exists".into());
-                    }
-                    let sequencer = Sequencer::new(data)?;
-                    let channel = self.mixer.add_channel(gain).map_err(|e| e.to_string())?;
-                    self.tracks.insert(
-                        id,
-                        Track {
-                            channel,
-                            sequencer,
-                            stop_after: None,
-                        },
-                    );
-                    Ok(PlaybackEvent::Started(id))
+                Command::Start(id, data, gain) => self.start(id, data, gain, None),
+                Command::StartConfigured(id, data, gain, configure) => {
+                    self.start(id, data, gain, Some(configure))
+                }
+                Command::SequencerOperation(id, operation_id, operation) => {
+                    let result = match self.tracks.get_mut(&id) {
+                        Some(track) => operation(&mut SequencerAccess {
+                            sequencer: &mut track.sequencer,
+                            started: track.started,
+                        })
+                        .map_err(|error| error.to_string()),
+                        None => Err("song channel is not playing".into()),
+                    };
+                    Ok(PlaybackEvent::SequencerOperationFinished {
+                        channel: id,
+                        operation: operation_id,
+                        result,
+                    })
                 }
                 Command::Gain(id, gain, duration) => {
                     let track = self.tracks.get(&id).ok_or("song channel is not playing")?;
@@ -504,6 +594,40 @@ impl Mixer {
         operation().map_err(|error| (id, error))
     }
 
+    fn start(
+        &mut self,
+        id: SongChannel,
+        data: SongData,
+        gain: f32,
+        configure: Option<SequencerOperation>,
+    ) -> Result<PlaybackEvent, String> {
+        if self.tracks.contains_key(&id) {
+            return Err("song channel already exists".into());
+        }
+        let mut sequencer = Sequencer::new(data)?;
+        if let Some(configure) = configure {
+            configure(&mut SequencerAccess {
+                sequencer: &mut sequencer,
+                started: false,
+            })
+            .map_err(|error| error.to_string())?;
+        }
+        let channel = self
+            .mixer
+            .add_channel(gain)
+            .map_err(|error| error.to_string())?;
+        self.tracks.insert(
+            id,
+            Track {
+                channel,
+                sequencer,
+                stop_after: None,
+                started: false,
+            },
+        );
+        Ok(PlaybackEvent::Started(id))
+    }
+
     fn gain(
         mixer: &mut TimelineMixer,
         channel: MixerChannelId,
@@ -529,6 +653,7 @@ impl Mixer {
         let mut ended = Vec::new();
         for (&id, track) in &mut self.tracks {
             let mut did_end = false;
+            track.started = true;
             match track.sequencer.render() {
                 Ok(Some(block)) => {
                     let block = if block.frames().len() == CHUNK {
