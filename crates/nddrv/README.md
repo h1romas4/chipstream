@@ -202,29 +202,36 @@ Open the full-window Piano Roll with the piano icon.
 
 The Piano Roll tracks pitched voices from register writes; PCM, noise, and
 Mikey are excluded. Envelopes, length counters, and modulation are not
-simulated, and envelope-enabled tones are treated as active. YMF271 FM notes
-show their fundamental before operator multiplier and detune. FDS is listed for
-every NES APU track. AY8910 and YM2149 tones remain visible when routed to
-NanoDrive, or are visual-only without an AY hardware route or YM2149 emulation.
-Chip Gain affects software output only.
+simulated, and envelope-enabled tones are treated as active.
+
+| Chip | Piano Roll behavior |
+| --- | --- |
+| YMF271 | FM notes show their fundamental before operator multiplier and detune. |
+| NES APU | FDS is listed for every track. |
+| AY8910 / YM2149 | Tones remain visible when routed to NanoDrive, or are visual-only without an AY hardware route or YM2149 emulation. |
 
 When a software-emulated PCM chip is present, a circular spectrum analyzer appears
 below the playback controls, including before the first playlist track starts.
 Before playback it shows an inactive display.
 
-It observes native chip output
-before stereo routing; NanoDrive hardware output and combined FM/ADPCM outputs
-are not shown. The spectrum follows the same estimated audio presentation
-position as the piano roll, using a trailing 2048-sample window at each chip's
-native rate.
+It observes native chip output before stereo routing; NanoDrive hardware output
+and combined FM/ADPCM outputs are not shown. The spectrum follows the same
+estimated audio presentation position as the piano roll, using a trailing
+2048-sample window at each chip's native rate.
 
-The **Chip** slider controls the entire emulated chip. YM2203, YM2608, and
-YM2610(B) also have independent FM (FM / ADPCM for YM2608 and YM2610(B)) and
-SSG sliders. YM2413 has Melodic and Rhythm sliders, and YMF262 has A / B and
-C / D output-pair sliders. These group gains multiply the Chip gain and apply
-equally to both instances of the same chip type. Other chips have only a Chip
-slider. Changes affect newly generated audio; buffered audio may still use the
-previous gain.
+Chip Gain affects software output only. The **Chip** slider controls the entire
+emulated chip; additional sliders are available for the following chips:
+
+| Chip | Additional sliders |
+| --- | --- |
+| YM2203 | FM and SSG |
+| YM2608 / YM2610(B) | FM / ADPCM and SSG |
+| YM2413 | Melodic and Rhythm |
+| YMF262 | A / B and C / D output pairs |
+
+These group gains multiply the Chip gain and apply equally to both instances of
+the same chip type. Other chips have only a Chip slider. Changes affect newly
+generated audio; buffered audio may still use the previous gain.
 
 ## NanoDrive Routing
 
