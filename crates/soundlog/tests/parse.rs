@@ -1,6 +1,61 @@
 use soundlog::VgmDocument;
 use std::convert::TryInto;
 
+fn vgm_with_extra_at(start: usize, extra: &[u8]) -> Vec<u8> {
+    let data_start = start + extra.len();
+    let mut bytes = vec![0; data_start + 1];
+    bytes[..4].copy_from_slice(b"Vgm ");
+    let eof = bytes.len() as u32 - 4;
+    bytes[4..8].copy_from_slice(&eof.to_le_bytes());
+    bytes[8..12].copy_from_slice(&0x171u32.to_le_bytes());
+    bytes[0x34..0x38].copy_from_slice(&((data_start - 0x34) as u32).to_le_bytes());
+    bytes[0xbc..0xc0].copy_from_slice(&((start - 0xbc) as u32).to_le_bytes());
+    bytes[start..data_start].copy_from_slice(extra);
+    bytes[data_start] = 0x66;
+    bytes
+}
+
+#[test]
+fn short_extra_headers_do_not_read_command_or_clock_data_as_offsets() {
+    use soundlog::vgm::header::{ChipClock, ChipId};
+
+    let bytes = vgm_with_extra_at(0x100, &[4, 0, 0, 0]);
+    let document = VgmDocument::try_from(bytes.as_slice()).unwrap();
+    let extra = document.extra_header.unwrap();
+    assert_eq!(extra.header_size, 4);
+    assert!(extra.chip_clocks.is_empty());
+    assert!(extra.chip_volumes.is_empty());
+
+    let bytes = vgm_with_extra_at(
+        0x100,
+        &[8, 0, 0, 0, 4, 0, 0, 0, 1, 0x17, 0x00, 0x09, 0x3d, 0x00],
+    );
+    let document = VgmDocument::try_from(bytes.as_slice()).unwrap();
+    let extra = document.extra_header.unwrap();
+    assert_eq!(extra.header_size, 8);
+    assert_eq!(
+        extra.chip_clocks,
+        vec![ChipClock::new(ChipId::Okim6258, 4_000_000)]
+    );
+    assert!(extra.chip_volumes.is_empty());
+}
+
+#[test]
+fn extra_header_limits_main_header_fields() {
+    let bytes = vgm_with_extra_at(0xc0, &[12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let header = soundlog::VgmHeader::from_bytes(&bytes).unwrap();
+    assert_eq!(header.wonderswan_clock, 0);
+    let document = VgmDocument::try_from(bytes.as_slice()).unwrap();
+    assert_eq!(document.header.wonderswan_clock, 0);
+    assert!(document.header.chip_instances().is_empty());
+
+    let mut bytes = vgm_with_extra_at(0xc4, &[12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    bytes[0xc0..0xc4].copy_from_slice(&3_072_000u32.to_le_bytes());
+    let header = soundlog::VgmHeader::from_bytes(&bytes).unwrap();
+    assert_eq!(header.wonderswan_clock, 3_072_000);
+    assert_eq!(header.vsu_clock, 0);
+}
+
 #[test]
 fn legacy_volume_modifier_requires_space_before_command_data() {
     use soundlog::VgmBuilder;
@@ -50,7 +105,6 @@ fn test_build_serialize_with_extra_header() {
         chip_vol_offset: 0,
         chip_clocks: vec![soundlog::vgm::header::ChipClock::new(
             soundlog::vgm::header::ChipId::from(1u8),
-            soundlog::vgm::command::Instance::Primary,
             12345u32,
         )],
         chip_volumes: vec![soundlog::vgm::header::ChipVolume::new(
@@ -153,7 +207,6 @@ fn test_build_parse_build_with_extra_header_roundtrip() {
         chip_vol_offset: 0,
         chip_clocks: vec![soundlog::vgm::header::ChipClock::new(
             soundlog::vgm::header::ChipId::from(1u8),
-            soundlog::vgm::command::Instance::Primary,
             12345u32,
         )],
         chip_volumes: vec![soundlog::vgm::header::ChipVolume::new(
@@ -226,7 +279,6 @@ fn test_parse_error_extra_header_offset_out_of_range() {
         chip_vol_offset: 0,
         chip_clocks: vec![soundlog::vgm::header::ChipClock::new(
             soundlog::vgm::header::ChipId::from(1u8),
-            soundlog::vgm::command::Instance::Primary,
             12345u32,
         )],
         chip_volumes: vec![soundlog::vgm::header::ChipVolume::new(
@@ -286,7 +338,6 @@ fn test_parse_error_extra_header_chip_clock_offset_out_of_range() {
         chip_vol_offset: 0,
         chip_clocks: vec![soundlog::vgm::header::ChipClock::new(
             soundlog::vgm::header::ChipId::from(1u8),
-            soundlog::vgm::command::Instance::Primary,
             12345u32,
         )],
         chip_volumes: vec![soundlog::vgm::header::ChipVolume::new(
@@ -580,7 +631,6 @@ fn test_parse_malformed_extra_header_chip_clock_offset_inside_header() {
         chip_vol_offset: 0,
         chip_clocks: vec![soundlog::vgm::header::ChipClock::new(
             soundlog::vgm::header::ChipId::from(1u8),
-            soundlog::vgm::command::Instance::Primary,
             12345u32,
         )],
         chip_volumes: vec![soundlog::vgm::header::ChipVolume::new(

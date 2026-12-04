@@ -1212,12 +1212,8 @@ fn run_preview(
                     Chip::Mikey => ChipId::Mikey,
                     _ => continue,
                 };
-                if let Some(entry) = extra
-                    .chip_clocks
-                    .iter()
-                    .find(|entry| entry.chip_id == id && entry.instance == *instance)
-                {
-                    *clock = (entry.clock & 0x3fff_ffff) as f32;
+                if let Some(extra_clock) = extra.chip_clock(id, *instance) {
+                    *clock = (extra_clock & 0x3fff_ffff) as f32;
                 }
             }
         }
@@ -6146,11 +6142,7 @@ mod tests {
         builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
         builder.register_chip(Chip::Ym2151, Instance::Secondary, 4_000_000);
         builder.set_extra_header(VgmExtraHeader {
-            chip_clocks: vec![ChipClock::new(
-                ChipId::Ym2151,
-                Instance::Secondary,
-                2_000_000,
-            )],
+            chip_clocks: vec![ChipClock::new(ChipId::Ym2151, 2_000_000)],
             ..Default::default()
         });
         builder.add_vgm_command(WaitSamples(4_410));
@@ -6193,7 +6185,7 @@ mod tests {
                 builder.register_chip(Chip::Ay8910, instance, 1_792_000);
             }
             builder.set_extra_header(VgmExtraHeader {
-                chip_clocks: vec![ChipClock::new(ChipId::Ay8910, Instance::Secondary, 896_000)],
+                chip_clocks: vec![ChipClock::new(ChipId::Ay8910, 896_000)],
                 ..Default::default()
             });
             for instance in [Instance::Primary, Instance::Secondary] {
@@ -7306,11 +7298,7 @@ mod tests {
             builder.register_chip(Chip::Sn76489, instance, 3_579_545);
         }
         builder.set_extra_header(VgmExtraHeader {
-            chip_clocks: vec![ChipClock::new(
-                ChipId::Sn76489,
-                Instance::Secondary,
-                1_789_772,
-            )],
+            chip_clocks: vec![ChipClock::new(ChipId::Sn76489, 1_789_772)],
             ..Default::default()
         });
         for (instance, channel) in [

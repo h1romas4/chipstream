@@ -237,7 +237,20 @@ pub(crate) fn parse_vgm_header(bytes: &[u8]) -> Result<(VgmHeader, usize), Parse
 
     // Limit header_size_for_fields to actual_data_start to prevent reading
     // VGM command data as header fields when data_offset is small
-    let header_size_for_fields: usize = actual_data_start.min(version_max_header_size);
+    let mut header_size_for_fields = actual_data_start.min(version_max_header_size);
+    if version >= 0x00000170 && header_size_for_fields >= 0xc0 {
+        let extra_offset = read_u32_le_at(bytes, 0xbc)?;
+        if extra_offset != 0 {
+            let extra_start = 0xbc_usize
+                .checked_add(extra_offset as usize)
+                .ok_or_else(|| {
+                    ParseError::DataInconsistency("VGM extra header offset overflow".into())
+                })?;
+            if (0xc0..actual_data_start).contains(&extra_start) {
+                header_size_for_fields = header_size_for_fields.min(extra_start);
+            }
+        }
+    }
 
     let total_header_size: usize = if version >= 0x00000150 {
         // Use actual_data_start directly - this is where the command stream begins
@@ -649,23 +662,37 @@ pub(crate) fn parse_vgm_extra_header(
     bytes: &[u8],
     offset: usize,
 ) -> Result<(VgmExtraHeader, usize), ParseError> {
-    // Read the three header fields (12 bytes)
     let header_size = read_u32_le_at(bytes, offset)?;
-    let chip_clock_offset = read_u32_le_at(bytes, offset + 4)?;
-    let chip_vol_offset = read_u32_le_at(bytes, offset + 8)?;
+    if header_size < 4 {
+        return Err(ParseError::DataInconsistency(
+            "VGM extra header size must be at least 4".into(),
+        ));
+    }
+    read_slice(bytes, offset, header_size as usize)?;
+    let chip_clock_offset = if header_size >= 8 {
+        read_u32_le_at(bytes, offset + 4)?
+    } else {
+        0
+    };
+    let chip_vol_offset = if header_size >= 12 {
+        read_u32_le_at(bytes, offset + 8)?
+    } else {
+        0
+    };
 
     // Per the VGM specification, all pointer offsets are relative to the current
     // position in the file (i.e. relative to the field's own location).
     //   chip_clock_offset field is at (offset + 4)  → block is at (offset + 4) + chip_clock_offset
     //   chip_vol_offset   field is at (offset + 8)  → block is at (offset + 8) + chip_vol_offset
     //
-    // The minimum meaningful value for each offset is 8 (pointing just past the three
-    // header u32 fields from their respective field positions).  Values smaller than 8
-    // would land inside the header itself and are treated as invalid; in that case we
-    // fall back to placing the block immediately after the 12-byte header area.
-
-    // Absolute position just past the 12-byte header (used as fallback base).
-    let data_base = offset.wrapping_add(12);
+    let fields_size = if header_size >= 12 {
+        12
+    } else if header_size >= 8 {
+        8
+    } else {
+        4
+    };
+    let data_base = offset + fields_size;
 
     // Corrected (canonical) offset values that will be stored back into the struct
     // and later used by to_bytes().  They are always expressed as field-relative
@@ -688,13 +715,10 @@ pub(crate) fn parse_vgm_extra_header(
         let cc_field_pos = offset + 4;
         let cc_base = cc_field_pos.wrapping_add(chip_clock_offset as usize);
 
-        // Sanity-check: offset must not point back into the 12-byte header
-        // (minimum valid field-relative value is 8, reaching just past offset+12).
-        let (actual_cc_base, corrected_cc_offset) = if chip_clock_offset < 8 {
-            // Invalid offset – fall back to the first byte after the header.
-            // The canonical field-relative offset for that position is
-            // data_base - cc_field_pos = (offset+12) - (offset+4) = 8.
-            (data_base, 8u32)
+        let min_offset = (fields_size - 4) as u32;
+        let (actual_cc_base, corrected_cc_offset) = if chip_clock_offset < min_offset {
+            // Invalid offset – fall back to the first byte after the fields.
+            (data_base, min_offset)
         } else {
             (cc_base, chip_clock_offset)
         };
@@ -775,23 +799,6 @@ pub(crate) fn parse_vgm_extra_header(
     // can emit spec-compliant values without re-deriving them.
     extra.chip_clock_offset = actual_chip_clock_offset;
     extra.chip_vol_offset = actual_chip_vol_offset;
-
-    // Recompute header_size to cover the actual data written.
-    // Layout: [header_size u32][cc_offset u32][cv_offset u32][cc block?][cv block?]
-    // The cc block (if any) starts at data_base (offset+12) and the cv block
-    // immediately follows.  header_size counts bytes from the start of the
-    // extra header (offset) to the end of the last block.
-    let mut calculated_size = 12u32; // three u32 fields
-
-    if !extra.chip_clocks.is_empty() {
-        calculated_size += 1 + (extra.chip_clocks.len() as u32 * 5);
-    }
-
-    if !extra.chip_volumes.is_empty() {
-        calculated_size += 1 + (extra.chip_volumes.len() as u32 * 4);
-    }
-
-    extra.header_size = calculated_size;
 
     Ok((extra, header_size as usize))
 }

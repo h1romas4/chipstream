@@ -1604,10 +1604,14 @@ impl<'a> VgmSequencer<'a> {
             })
         } else if chip == Chip::Okim6295 {
             feature_backend!("okim6295", chip, {
-                Box::new(Okim6295::with_pin7(
-                    clock,
-                    header.okim6295_clock & 0x8000_0000 != 0,
-                )?)
+                let ChipBackendSettings::Okim6295 { pin7_high } = factory_config.settings() else {
+                    return Err(ChipError::InvalidConfiguration {
+                        chip: chip.clone(),
+                        reason: "missing OKIM6295 settings",
+                    }
+                    .into());
+                };
+                Box::new(Okim6295::with_pin7(clock, *pin7_high)?)
             })
         } else if chip == Chip::Okim6258 {
             feature_backend!("okim6258", chip, {
@@ -1663,11 +1667,14 @@ impl<'a> VgmSequencer<'a> {
                 ..Default::default()
             };
             if chip == Chip::Ym2610b {
-                Box::new(YmfmChip::with_ym2610_variant(
-                    clock,
-                    header.misc().ym2610b_detected == Some(true),
-                    handler,
-                )?)
+                let ChipBackendSettings::Ym2610 { is_b } = factory_config.settings() else {
+                    return Err(ChipError::InvalidConfiguration {
+                        chip: chip.clone(),
+                        reason: "missing YM2610 settings",
+                    }
+                    .into());
+                };
+                Box::new(YmfmChip::with_ym2610_variant(clock, *is_b, handler)?)
             } else {
                 Box::new(YmfmChip::with_handler(chip.clone(), clock, handler)?)
             }
@@ -1713,7 +1720,13 @@ impl<'a> VgmSequencer<'a> {
                 [0.0, 0.0],
             ],
             Chip::C352 => {
-                let rear = if header.c352_clock & 0x8000_0000 != 0 {
+                let rear = if matches!(
+                    factory_config.settings(),
+                    ChipBackendSettings::C352 {
+                        disable_rear: true,
+                        ..
+                    }
+                ) {
                     0.0
                 } else {
                     main

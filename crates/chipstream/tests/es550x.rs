@@ -182,6 +182,30 @@ fn es5505_word_and_byte_writes_share_state() {
 }
 
 #[test]
+fn vgm_extra_clock_selects_secondary_es550x_variant() {
+    use soundlog::vgm::header::{ChipClock, ChipId, VgmExtraHeader};
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Es5505, Instance::Primary, 16_000_000);
+    builder.register_chip(Chip::Es5505, Instance::Secondary, 16_000_000);
+    builder.set_extra_header(VgmExtraHeader {
+        chip_clocks: vec![ChipClock::new(ChipId::Es5506, 0x8000_0000 | 16_000_000)],
+        ..Default::default()
+    });
+    builder.add_vgm_command(WaitSamples(100));
+    let document = builder.finalize();
+    let bytes: Vec<u8> = document.clone().try_into().unwrap();
+    for player in [
+        VgmSequencer::new(document, 44_100, 128, Default::default()).unwrap(),
+        VgmSequencer::from_vgm(bytes, 44_100, 128, Default::default()).unwrap(),
+    ] {
+        let instances: Vec<_> = player.chip_instances().collect();
+        assert!(instances.contains(&(Chip::Es5505, Instance::Primary)));
+        assert!(instances.contains(&(Chip::Es5506U8, Instance::Secondary)));
+    }
+}
+
+#[test]
 fn vgm_playback_routes_both_bus_widths_and_physical_variants() {
     for kind in [Chip::Es5505, Chip::Es5506U8] {
         let mut builder = VgmBuilder::new();

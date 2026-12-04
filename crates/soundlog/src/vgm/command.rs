@@ -3165,15 +3165,10 @@ impl VgmDocument {
                 } else {
                     // Place extra header at desired_start; write into reserved area or resize/append.
                     let place_end = desired_start + extra_bytes.len();
-                    if place_end <= header.len() {
-                        header[desired_start..place_end].copy_from_slice(&extra_bytes);
-                    } else if desired_start <= header.len() {
-                        let append_from = header.len().saturating_sub(desired_start);
-                        header.extend_from_slice(&extra_bytes[append_from..]);
-                    } else {
-                        header.resize(desired_start, 0);
-                        header.extend_from_slice(&extra_bytes);
+                    if place_end > header.len() {
+                        header.resize(place_end, 0);
                     }
+                    header[desired_start..place_end].copy_from_slice(&extra_bytes);
 
                     let needed = 0xBC_usize + 4;
                     if header_size >= needed {

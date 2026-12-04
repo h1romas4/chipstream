@@ -551,13 +551,8 @@ impl PlaybackPlan {
                 continue;
             }
             let clock = extra
-                .and_then(|extra| {
-                    extra
-                        .chip_clocks
-                        .iter()
-                        .find(|clock| clock.chip_id == chip_id && clock.instance == route.source)
-                })
-                .map_or(raw & 0x3fff_ffff, |clock| clock.clock & 0x3fff_ffff);
+                .and_then(|extra| extra.chip_clock(chip_id, route.source))
+                .map_or(raw & 0x3fff_ffff, |clock| clock & 0x3fff_ffff);
             validator.add(route, clock).map_err(anyhow::Error::msg)?;
         }
         Ok(())
@@ -766,11 +761,7 @@ mod tests {
             header_size: 0,
             chip_clock_offset: 0,
             chip_vol_offset: 0,
-            chip_clocks: vec![ChipClock::new(
-                ChipId::Ym2203,
-                Instance::Secondary,
-                3_500_000,
-            )],
+            chip_clocks: vec![ChipClock::new(ChipId::Ym2203, 3_500_000)],
             chip_volumes: vec![],
         };
         assert!(

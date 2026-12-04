@@ -60,19 +60,52 @@ impl<'a> ChipConfiguration<'a> {
                 if instance == Instance::Secondary && !dual {
                     continue;
                 }
-                let clock = extra
-                    .and_then(|extra| {
-                        extra.chip_clocks.iter().find(|entry| {
-                            entry.chip_id == chip_id(chip) && entry.instance == instance
-                        })
-                    })
-                    .map_or(raw & 0x3fff_ffff, |entry| entry.clock & 0x3fff_ffff);
+                let effective_raw = extra
+                    .and_then(|extra| extra.chip_clock(chip_id(chip), instance))
+                    .unwrap_or(*raw);
+                let clock = effective_raw & 0x3fff_ffff;
+                let mut effective_header = header.clone();
+                let chip = match chip {
+                    Chip::Sn76489 => {
+                        effective_header.sn76489_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::NesApu => {
+                        effective_header.nes_apu_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::Ym2610b => {
+                        effective_header.ym2610b_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::Okim6295 => {
+                        effective_header.okim6295_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::Upd7759 => {
+                        effective_header.upd7759_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::C352 => {
+                        effective_header.c352_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::Es5505 | Chip::Es5506U8 => {
+                        effective_header.es5506_clock = effective_raw;
+                        if effective_header.misc().is_es5506 == Some(true) {
+                            Chip::Es5506U8
+                        } else {
+                            Chip::Es5505
+                        }
+                    }
+                    _ => chip.clone(),
+                };
                 voices.push(VoiceConfig {
-                    chip: chip.clone(),
+                    settings: backend_settings(&chip, &effective_header),
+                    chip,
                     instance,
                     clock,
                     dual,
-                    settings: backend_settings(chip, header),
                     okim6258_dc_blocker,
                 });
             }

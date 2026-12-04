@@ -245,13 +245,9 @@ impl Track {
             if chip == Chip::Ay8910 {
                 use soundlog::vgm::header::ChipId;
                 let clock = extra
-                    .and_then(|extra| {
-                        extra.chip_clocks.iter().find(|entry| {
-                            entry.chip_id == ChipId::Ay8910 && entry.instance == instance
-                        })
-                    })
-                    .map_or(header.ay8910_clock & 0x3fff_ffff, |entry| {
-                        entry.clock & 0x3fff_ffff
+                    .and_then(|extra| extra.chip_clock(ChipId::Ay8910, instance))
+                    .map_or(header.ay8910_clock & 0x3fff_ffff, |clock| {
+                        clock & 0x3fff_ffff
                     });
                 let settings = chipstream::sequencer::Ay8910Settings::from(header);
                 tag.ym2149_compatible[instance as usize] =
@@ -2303,7 +2299,7 @@ mod tests {
         builder.register_chip(Chip::Ay8910, Instance::Primary, 1_792_000);
         builder.register_chip(Chip::Ay8910, Instance::Secondary, 1_792_000);
         builder.set_extra_header(VgmExtraHeader {
-            chip_clocks: vec![ChipClock::new(ChipId::Ay8910, Instance::Secondary, 7)],
+            chip_clocks: vec![ChipClock::new(ChipId::Ay8910, 7)],
             ..Default::default()
         });
         let mut document = builder.finalize();
@@ -2361,7 +2357,7 @@ mod tests {
         builder.register_chip(Chip::Ay8910, Instance::Primary, 1_792_000);
         builder.register_chip(Chip::Ay8910, Instance::Secondary, 1_792_000);
         builder.set_extra_header(VgmExtraHeader {
-            chip_clocks: vec![ChipClock::new(ChipId::Ay8910, Instance::Secondary, 7)],
+            chip_clocks: vec![ChipClock::new(ChipId::Ay8910, 7)],
             ..Default::default()
         });
         let mut document = builder.finalize();

@@ -627,14 +627,8 @@ fn typed_callbacks_filter_multiport_registers() {
 
 #[test]
 fn state_tracking_uses_requested_clock_and_is_instance_specific() {
-    use soundlog::vgm::header::{ChipClock, ChipId, VgmExtraHeader};
-
     let mut builder = VgmBuilder::new();
     builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
-    builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(ChipId::Ym2151, Instance::Primary, 2_000_000)],
-        ..Default::default()
-    });
     for (register, value) in [(0x28, 0x4c), (0x30, 0), (0x08, 0x78)] {
         builder.add_chip_write(Instance::Primary, Ym2151Spec { register, value });
     }
@@ -669,13 +663,14 @@ fn state_only_callbacks_use_effective_voice_clock_and_skip_unrelated_writes() {
 
     let mut builder = VgmBuilder::new();
     builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
+    builder.register_chip(Chip::Ym2151, Instance::Secondary, 4_000_000);
     builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(ChipId::Ym2151, Instance::Primary, 2_000_000)],
+        chip_clocks: vec![ChipClock::new(ChipId::Ym2151, 2_000_000)],
         ..Default::default()
     });
     for _ in 0..5000 {
         builder.add_chip_write(
-            Instance::Primary,
+            Instance::Secondary,
             Ym2151Spec {
                 register: 0x20,
                 value: 0xc7,
@@ -683,7 +678,7 @@ fn state_only_callbacks_use_effective_voice_clock_and_skip_unrelated_writes() {
         );
     }
     for (register, value) in [(0x28, 0x4c), (0x30, 0), (0x08, 0x78)] {
-        builder.add_chip_write(Instance::Primary, Ym2151Spec { register, value });
+        builder.add_chip_write(Instance::Secondary, Ym2151Spec { register, value });
     }
     builder.add_vgm_command(WaitSamples(10));
     let mut player = VgmSequencer::new(builder.finalize(), 44_100, 8, Default::default()).unwrap();
@@ -696,7 +691,7 @@ fn state_only_callbacks_use_effective_voice_clock_and_skip_unrelated_writes() {
     while player.render().unwrap().is_some() {}
     let events = events.borrow();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, Instance::Primary);
+    assert_eq!(events[0].0, Instance::Secondary);
     let mut expected = Ym2151State::new(2_000_000.0);
     expected.on_register_write(0x28, 0x4c);
     expected.on_register_write(0x30, 0);

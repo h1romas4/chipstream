@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Apply VGM extra-header clocks to the second chip only.
+
 ## v0.2.0
 
 ### Breaking API Changes

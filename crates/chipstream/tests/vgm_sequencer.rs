@@ -762,20 +762,15 @@ fn oki_clock_byte_changes_keep_time() {
 
 #[test]
 #[cfg(feature = "okim6258")]
-fn extra_header_clock_overrides_chip_instance_clock() {
+fn extra_header_clock_does_not_override_primary() {
     use soundlog::vgm::VgmExtraHeader;
     use soundlog::vgm::header::{ChipClock, ChipId};
     let mut overridden = oki_document();
     overridden.extra_header = Some(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(
-            ChipId::Okim6258,
-            Instance::Primary,
-            4_000_000,
-        )],
+        chip_clocks: vec![ChipClock::new(ChipId::Okim6258, 4_000_000)],
         ..Default::default()
     });
-    let mut direct = oki_document();
-    direct.header.okim6258_clock = 4_000_000;
+    let direct = oki_document();
     let mut a = VgmSequencer::new(overridden, 48_000, 256, Default::default()).unwrap();
     let mut b = VgmSequencer::new(direct, 48_000, 256, Default::default()).unwrap();
     assert_eq!(render_all(&mut a), render_all(&mut b));
@@ -795,10 +790,7 @@ fn streamed_dual_oki_matches_document_with_loop_and_extra_header() {
         }
     }
     builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![
-            ChipClock::new(ChipId::Okim6258, Instance::Primary, 4_000_000),
-            ChipClock::new(ChipId::Okim6258, Instance::Secondary, 6_000_000),
-        ],
+        chip_clocks: vec![ChipClock::new(ChipId::Okim6258, 6_000_000)],
         chip_volumes: vec![
             ChipVolume::new(ChipId::Okim6258, Instance::Primary, 0x70),
             ChipVolume::new(ChipId::Okim6258, Instance::Secondary, 0x1c0),
@@ -819,6 +811,12 @@ fn streamed_dual_oki_matches_document_with_loop_and_extra_header() {
     document.header.volume_modifier = 0xe0;
     let bytes: Vec<u8> = document.try_into().unwrap();
     let document = VgmDocument::try_from(bytes.as_slice()).unwrap();
+    let extra = document.extra_header.as_ref().unwrap();
+    assert_eq!(
+        extra.chip_clocks,
+        vec![ChipClock::new(ChipId::Okim6258, 6_000_000)]
+    );
+    assert_eq!(extra.chip_volumes.len(), 2);
     let options = VgmSequencerOptions {
         playback: PlaybackOptions {
             loop_count: Some(2),

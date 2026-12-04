@@ -57,6 +57,95 @@ fn custom_nes_factory_receives_fds_settings_even_without_builtin_feature() {
     }
 }
 
+#[test]
+fn extra_clock_variant_flags_apply_to_secondary_only() {
+    let mut builder = VgmBuilder::new();
+    for (chip, clock) in [
+        (Chip::NesApu, 1_789_773),
+        (Chip::Okim6295, 1_000_000),
+        (Chip::Ym2610b, 8_000_000),
+        (Chip::Upd7759, 640_000),
+        (Chip::C352, 24_000_000),
+    ] {
+        builder.register_chip(chip.clone(), Instance::Primary, clock);
+        builder.register_chip(chip, Instance::Secondary, clock);
+    }
+    builder.set_extra_header(VgmExtraHeader {
+        chip_clocks: vec![
+            ChipClock::new(ChipId::NesApu, 0x8000_0000 | 1_789_773),
+            ChipClock::new(ChipId::Okim6295, 0x8000_0000 | 1_000_000),
+            ChipClock::new(ChipId::Ym2610, 8_000_000),
+            ChipClock::new(ChipId::Upd7759, 0x8000_0000 | 640_000),
+            ChipClock::new(ChipId::C352, 0x8000_0000 | 24_000_000),
+        ],
+        ..Default::default()
+    });
+    builder.add_vgm_command(WaitSamples(10));
+    let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut factories = ChipFactoryRegistry::new();
+    for chip in [
+        Chip::NesApu,
+        Chip::Okim6295,
+        Chip::Ym2610b,
+        Chip::Upd7759,
+        Chip::C352,
+    ] {
+        let seen = Arc::clone(&seen);
+        factories.register(chip, move |config| {
+            seen.lock().unwrap().push((
+                config.chip().clone(),
+                config.instance(),
+                *config.settings(),
+            ));
+            Ok(Box::new(FakeChip::new(
+                config.chip().clone(),
+                config.clock(),
+                Arc::new(Mutex::new(Vec::new())),
+            )))
+        });
+    }
+    VgmSequencer::from_vgm_with_factories(bytes, 44_100, 64, Default::default(), factories)
+        .unwrap();
+    let seen = seen.lock().unwrap();
+    for (chip, primary, secondary) in [
+        (
+            Chip::NesApu,
+            ChipBackendSettings::Standard,
+            ChipBackendSettings::NesApuFds,
+        ),
+        (
+            Chip::Okim6295,
+            ChipBackendSettings::Okim6295 { pin7_high: false },
+            ChipBackendSettings::Okim6295 { pin7_high: true },
+        ),
+        (
+            Chip::Ym2610b,
+            ChipBackendSettings::Ym2610 { is_b: true },
+            ChipBackendSettings::Ym2610 { is_b: false },
+        ),
+        (
+            Chip::Upd7759,
+            ChipBackendSettings::Upd7759 { slave: false },
+            ChipBackendSettings::Upd7759 { slave: true },
+        ),
+        (
+            Chip::C352,
+            ChipBackendSettings::C352 {
+                divider: 1,
+                disable_rear: false,
+            },
+            ChipBackendSettings::C352 {
+                divider: 1,
+                disable_rear: true,
+            },
+        ),
+    ] {
+        assert!(seen.contains(&(chip.clone(), Instance::Primary, primary)));
+        assert!(seen.contains(&(chip, Instance::Secondary, secondary)));
+    }
+}
+
 #[derive(Debug)]
 struct Commands(std::vec::IntoIter<VgmCommand>);
 
@@ -364,7 +453,7 @@ struct FakeChip {
 impl FakeChip {
     fn new(chip: Chip, clock: u32, writes: Arc<Mutex<Vec<Chip>>>) -> Self {
         let channels = match &chip {
-            Chip::Ym2203 | Chip::Ymf262 => 4,
+            Chip::Ym2203 | Chip::Ymf262 | Chip::C352 => 4,
             Chip::Ym2608 | Chip::Ym2610b => 3,
             Chip::Ymf278b => 6,
             Chip::Ym2413
@@ -515,11 +604,7 @@ fn generator_uses_configuration_factories_and_callbacks() {
     }
     builder.add_vgm_command(WaitSamples(100));
     builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(
-            ChipId::Sn76489,
-            Instance::Secondary,
-            4_000_000,
-        )],
+        chip_clocks: vec![ChipClock::new(ChipId::Sn76489, 4_000_000)],
         ..Default::default()
     });
     let mut document = builder.finalize();
@@ -845,11 +930,7 @@ fn factory_receives_per_instance_clocks_and_stereo_for_both_vgm_inputs() {
     builder.add_chip_write(Instance::Secondary, GameGearPsgSpec { value: 0x10 });
     builder.add_vgm_command(WaitSamples(10));
     builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(
-            ChipId::Sn76489,
-            Instance::Secondary,
-            4_000_000,
-        )],
+        chip_clocks: vec![ChipClock::new(ChipId::Sn76489, 4_000_000)],
         ..Default::default()
     });
     let mut document = builder.finalize();
@@ -1024,11 +1105,7 @@ fn vgm_factories_receive_chip_settings_and_source_timing_without_headers() {
     builder.add_chip_write(Instance::Primary, GameGearPsgSpec { value: 0x10 });
     builder.add_vgm_command(WaitSamples(10));
     builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(
-            ChipId::Okim6258,
-            Instance::Primary,
-            4_000_000,
-        )],
+        chip_clocks: vec![ChipClock::new(ChipId::Okim6258, 4_000_000)],
         ..Default::default()
     });
     let mut document = builder.finalize();
@@ -1099,7 +1176,7 @@ fn vgm_factories_receive_chip_settings_and_source_timing_without_headers() {
         assert_eq!((psg.feedback, psg.shift_width), (9, 16));
         assert!(psg.stereo && psg.stereo_used && psg.negate);
         let oki = settings(Chip::Okim6258);
-        assert_eq!(oki.1, 4_000_000);
+        assert_eq!(oki.1, 8_000_000);
         let ChipBackendSettings::Okim6258(oki) = oki.2 else {
             panic!("missing OKIM6258 settings");
         };
@@ -1580,8 +1657,9 @@ fn rejects_factory_chip_type_mismatch() {
 fn rejects_factory_clock_mismatch_against_extra_header_clock() {
     let mut builder = VgmBuilder::new();
     builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
+    builder.register_chip(Chip::Ym2151, Instance::Secondary, 4_000_000);
     builder.set_extra_header(VgmExtraHeader {
-        chip_clocks: vec![ChipClock::new(ChipId::Ym2151, Instance::Primary, 3_579_545)],
+        chip_clocks: vec![ChipClock::new(ChipId::Ym2151, 3_579_545)],
         ..Default::default()
     });
     let document = builder.finalize();

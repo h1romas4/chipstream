@@ -968,11 +968,7 @@ mod tests {
             document.header.ay_chip_type = soundlog::vgm::header::Ay8910ChipType::Ay8910;
             document.header.ym2203_clock |= 0x4000_0000;
             document.extra_header = Some(VgmExtraHeader {
-                chip_clocks: vec![ChipClock::new(
-                    ChipId::Ym2203,
-                    Instance::Secondary,
-                    secondary_clock,
-                )],
+                chip_clocks: vec![ChipClock::new(ChipId::Ym2203, secondary_clock)],
                 ..Default::default()
             });
             let device = Rc::new(RefCell::new(SelectedInstances));

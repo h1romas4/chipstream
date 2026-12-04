@@ -267,10 +267,7 @@ fn summarize_doc(doc: &VgmDocument) -> Vec<(String, String)> {
         if !eh.chip_clocks.is_empty() {
             let mut lines: Vec<String> = Vec::new();
             for cc in &eh.chip_clocks {
-                lines.push(format!(
-                    "{:?} {:?} {} Hz",
-                    cc.chip_id, cc.instance, cc.clock
-                ));
+                lines.push(format!("{:?} Secondary {} Hz", cc.chip_id, cc.clock));
             }
             rows.push(("extra_header.chip_clocks".into(), lines.join("\n")));
         }

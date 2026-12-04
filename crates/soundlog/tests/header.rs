@@ -84,7 +84,7 @@ fn test_extra_header_build_and_decode_roundtrip() {
         header_size: 0,
         chip_clock_offset: 0,
         chip_vol_offset: 0,
-        chip_clocks: vec![ChipClock::new(ChipId::Ym2203, Instance::Primary, 12345u32)],
+        chip_clocks: vec![ChipClock::new(ChipId::Ym2203, 12345u32)],
         chip_volumes: vec![ChipVolume::new_paired(
             ChipId::Ay8910,
             Instance::Secondary,
@@ -105,8 +105,9 @@ fn test_extra_header_build_and_decode_roundtrip() {
     let cc = &parsed_extra.chip_clocks[0];
     assert_eq!(cc.chip_id, ChipId::Ym2203);
     assert_eq!(cc.clock, 12345u32);
-    // Instance for chip_clock was Primary
-    assert_eq!(cc.instance, Instance::Primary);
+    let start = 0xbc + u32::from_le_bytes(serialized[0xbc..0xc0].try_into().unwrap()) as usize;
+    let clock_offset = u32::from_le_bytes(serialized[start + 4..start + 8].try_into().unwrap());
+    assert_eq!(serialized[start + 4 + clock_offset as usize + 1], 0x06);
 
     // Validate chip_volume entry
     assert_eq!(parsed_extra.chip_volumes.len(), 1);

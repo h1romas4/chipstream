@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use VGM extra-header clocks for second-chip playback and visualization.
 - Align the PCM spectrum with the piano roll's audio presentation position.
 - Refactor GUI modules for improved maintainability.
 

@@ -2202,16 +2202,17 @@ impl From<ChipId> for u8 {
 ///
 /// Format summary (see VGM specification):
 /// - 32-bit LE header size (including this 4-byte size field)
-/// - 32-bit LE offset to chip-clock block (relative to start of extra header, 0 = none)
-/// - 32-bit LE offset to chip-volume block (relative to start of extra header, 0 = none)
-/// - additional data follows at offsets above
+/// - optional 32-bit LE offset to the second-chip clock block
+/// - optional 32-bit LE offset to the chip-volume block
+///
+/// Each offset is relative to its own field; zero means absent.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VgmExtraHeader {
     /// Full extra header size (as stored on-disk)
     pub header_size: u32,
-    /// Offset (relative to start of extra header) to chip clock list (0 if absent)
+    /// Field-relative offset to the second-chip clock list (0 if absent).
     pub chip_clock_offset: u32,
-    /// Offset (relative to start of extra header) to chip volume list (0 if absent)
+    /// Field-relative offset to the chip volume list (0 if absent).
     pub chip_vol_offset: u32,
     /// Parsed chip clock entries.
     pub chip_clocks: Vec<ChipClock>,
@@ -2219,49 +2220,31 @@ pub struct VgmExtraHeader {
     pub chip_volumes: Vec<ChipVolume>,
 }
 
-/// Representation of a chip clock entry in the extra header.
+/// A second-chip clock entry in the extra header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChipClock {
     /// Decoded chip id (known or Unknown(raw)).
     pub chip_id: ChipId,
-    /// Decoded instance derived from the raw_chip_id (bit 7: secondary).
-    pub instance: Instance,
-    /// Clock value (Hz) as stored on-disk.
+    /// Clock value as stored on disk, including any chip-specific high-bit flag.
     pub clock: u32,
 }
 
 impl ChipClock {
-    /// Create a chip-clock entry from its decoded fields.
-    pub fn new(chip_id: ChipId, instance: Instance, clock: u32) -> Self {
-        ChipClock {
-            chip_id,
-            instance,
-            clock,
-        }
+    /// Create a clock entry for the second chip of this type.
+    pub fn new(chip_id: ChipId, clock: u32) -> Self {
+        ChipClock { chip_id, clock }
     }
 
     /// Decode a chip-clock entry from its raw chip identifier and clock.
     pub fn from_raw(raw_chip_id: u8, clock: u32) -> Self {
-        let instance = if (raw_chip_id & 0x80) != 0 {
-            Instance::Secondary
-        } else {
-            Instance::Primary
-        };
         ChipClock {
-            chip_id: ChipId::from_u8(raw_chip_id & 0x7F),
-            instance,
+            chip_id: if raw_chip_id & 0x80 != 0 {
+                ChipId::Unknown(raw_chip_id)
+            } else {
+                ChipId::from_u8(raw_chip_id)
+            },
             clock,
         }
-    }
-
-    /// Re-encode the chip-id byte for on-disk serialisation:
-    /// bit 7 is set when this is a secondary instance.
-    fn encoded_chip_id(&self) -> u8 {
-        let mut raw = self.chip_id.to_u8();
-        if let Instance::Secondary = self.instance {
-            raw |= 0x80;
-        }
-        raw
     }
 }
 
@@ -2417,6 +2400,17 @@ impl ChipVolume {
 }
 
 impl VgmExtraHeader {
+    /// Return the extra clock for a secondary chip, if present.
+    pub fn chip_clock(&self, chip_id: ChipId, instance: Instance) -> Option<u32> {
+        if instance != Instance::Secondary {
+            return None;
+        }
+        self.chip_clocks
+            .iter()
+            .find(|entry| entry.chip_id == chip_id)
+            .map(|entry| entry.clock)
+    }
+
     /// Interpret bit 0 of the on-disk flags byte as an `Instance`.
     /// (bit 0 = 0 => Primary, bit 0 = 1 => Secondary)
     pub fn instance_from_flags(flags: u8) -> Instance {
@@ -2460,7 +2454,7 @@ impl VgmExtraHeader {
             buf.push(self.chip_clocks.len() as u8);
             // entries: chip_id (1 byte) + clock (4 bytes LE)
             for chip_clock in &self.chip_clocks {
-                buf.push(chip_clock.encoded_chip_id());
+                buf.push(chip_clock.chip_id.to_u8());
                 buf.extend_from_slice(&chip_clock.clock.to_le_bytes());
             }
             // Offset is relative to the field position (buf[4]).
@@ -2715,19 +2709,14 @@ mod tests {
     }
 
     #[test]
-    fn test_chipclock_new_and_from_raw_instance_roundtrip() {
-        // encoded_chip_id() must set bit 7 for secondary instances.
-        let cc = ChipClock::new(ChipId::Ym2612, Instance::Secondary, 44100u32);
-
-        assert_eq!(cc.instance, Instance::Secondary);
+    fn test_chipclock_new_and_from_raw_roundtrip() {
+        let cc = ChipClock::new(ChipId::Ym2612, 44100u32);
         assert_eq!(cc.chip_id, ChipId::Ym2612);
-        assert_eq!(cc.encoded_chip_id() & 0x80, 0x80);
-
-        // Now decode from the encoded byte and ensure we get the same semantic fields.
-        let decoded = ChipClock::from_raw(cc.encoded_chip_id(), cc.clock);
-        assert_eq!(decoded.instance, Instance::Secondary);
-        assert_eq!(decoded.chip_id, ChipId::Ym2612);
-        assert_eq!(decoded.clock, 44100u32);
+        assert_eq!(ChipClock::from_raw(0x02, cc.clock), cc);
+        assert_eq!(
+            ChipClock::from_raw(0x82, cc.clock).chip_id,
+            ChipId::Unknown(0x82)
+        );
     }
 
     #[test]

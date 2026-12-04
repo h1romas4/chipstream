@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Breaking API Changes
+
+- `ChipClock::new` takes a chip ID and clock; extra clock entries always target the second chip.
+
+### Fixed
+
+- Parse short VGM extra headers and exclude them from main-header fields.
+- Serialize extra-header clock IDs and overlapping header placements correctly.
+
 ## v0.19.0
 
 ### Breaking API Changes
