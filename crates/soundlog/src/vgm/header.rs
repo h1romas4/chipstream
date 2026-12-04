@@ -1914,7 +1914,7 @@ impl VgmHeader {
     /// * `Err(ParseError)` - Parse error with details about what went wrong:
     ///   - `HeaderTooShort` - Buffer is smaller than minimum header size (0x34 bytes)
     ///   - `InvalidIdent` - Header doesn't start with "Vgm " identifier
-    ///   - `OffsetOutOfRange` - Buffer is too small for the header size required by the version
+    ///   - `OffsetOutOfRange` - Buffer is too small for the command start offset
     ///   - Other parse errors
     ///
     /// # Examples
@@ -1923,7 +1923,7 @@ impl VgmHeader {
     /// use soundlog::vgm::VgmHeader;
     ///
     /// // Create a minimal VGM 1.00 header
-    /// let mut data = vec![0u8; 0x34];
+    /// let mut data = vec![0u8; 0x40];
     /// data[0..4].copy_from_slice(b"Vgm ");  // Identifier
     /// data[0x08..0x0C].copy_from_slice(&0x00000100u32.to_le_bytes());  // Version 1.00
     ///
