@@ -126,7 +126,7 @@ impl<'a> ChipConfiguration<'a> {
             (Chip::Es5503, header.es5503_clock),
             (Chip::Scsp, header.scsp_clock),
             (
-                if header.es5506_clock & 0x8000_0000 != 0 {
+                if misc.is_es5506 == Some(true) {
                     Chip::Es5506U8
                 } else {
                     Chip::Es5505
@@ -207,7 +207,7 @@ impl From<Ay8910Flags> for AyOutputSettings {
 /// Translate header flags into chip-specific factory settings.
 fn backend_settings(chip: &Chip, header: &VgmHeader) -> ChipBackendSettings {
     match chip {
-        Chip::NesApu if header.nes_apu_clock & 0x8000_0000 != 0 => ChipBackendSettings::NesApuFds,
+        Chip::NesApu if header.misc().fds_detected == Some(true) => ChipBackendSettings::NesApuFds,
         Chip::Ay8910 => ChipBackendSettings::Ay8910(Ay8910Settings::from(header)),
         Chip::Sn76489 => {
             let flags = header.sn76489_flags;
