@@ -553,7 +553,9 @@ impl Playback {
             && (live.rate == 0 || live.preparing)
             && let Some(preview) = preview
         {
-            return preview.visual_snapshot_for_playback(&live);
+            let mut snapshot = preview.visual_snapshot_for_playback(&live)?;
+            snapshot.spectrum = live.spectrum.or(snapshot.spectrum);
+            return Ok(snapshot);
         }
         Ok(live)
     }
@@ -647,7 +649,7 @@ impl Playback {
             position,
             rate,
             notes,
-            spectrum: self.control.spectrum.spectrum()?,
+            spectrum: self.control.spectrum.spectrum(position, rate)?,
             scanned,
             incomplete,
             started,
@@ -863,7 +865,7 @@ impl IdlePreview {
             position,
             started,
             notes,
-            spectrum: self.control.spectrum.spectrum()?,
+            spectrum: self.control.spectrum.spectrum(position, rate)?,
             scanned,
             incomplete,
             preparing,
@@ -2607,6 +2609,12 @@ fn run_inner(
     for _ in 0..PREBUFFER_BLOCKS {
         Sequencer::apply_chip_gains(&mut sequencer, &sources, &control.gains, &mut gain_revision)?;
         let block = sequencer.render()?;
+        control.spectrum.prune(
+            control
+                .visual_clock
+                .position(Instant::now(), config.sample_rate)?,
+            config.sample_rate,
+        )?;
         flush_visual_events(&control, &visual_events, sequencer.take_visual_overflow())?;
         sequencer.schedule_hardware_fade(
             &control,
@@ -2693,6 +2701,12 @@ fn run_inner(
                 &mut gain_revision,
             )?;
             let rendered = sequencer.render()?;
+            control.spectrum.prune(
+                control
+                    .visual_clock
+                    .position(Instant::now(), config.sample_rate)?,
+                config.sample_rate,
+            )?;
             flush_visual_events(&control, &visual_events, sequencer.take_visual_overflow())?;
             sequencer.schedule_hardware_fade(
                 &control,
@@ -4843,6 +4857,101 @@ mod tests {
             .unwrap();
         assert_eq!((started.leading_silence, started.notes[0].start), (0, 0));
         assert!(started.started);
+    }
+
+    #[test]
+    fn spectrum_uses_presentation_clock_instead_of_rendered_audio() {
+        let player = Playback::new();
+        let control = &player.control;
+        let rate = 8_192;
+        control.sample_rate.store(rate, Ordering::Relaxed);
+        let mut tap = control.spectrum.tap(Chip::SegaPcm, Instance::Primary, 0);
+        let mut samples = vec![0.0; 4096];
+        samples.extend(
+            (0..4096)
+                .map(|index| (std::f32::consts::TAU * 512.0 * index as f32 / rate as f32).sin()),
+        );
+        tap.process_native(&mut samples, chipstream::chip::SampleRate::from_hz(rate))
+            .unwrap();
+        let now = Instant::now();
+        let presentation = now + Duration::from_secs(1);
+        control.first_presentation.set(presentation).unwrap();
+        control.visual_clock.publish(0, 8192, presentation).unwrap();
+
+        for time in [now, presentation, presentation + Duration::from_millis(500)] {
+            let snapshot = player.visual_snapshot_at(time, RollMode::Trail).unwrap();
+            assert!(snapshot.spectrum.unwrap().iter().all(|value| *value == 0.0));
+        }
+        let snapshot = player
+            .visual_snapshot_at(presentation + Duration::from_secs(1), RollMode::Trail)
+            .unwrap();
+        assert!(snapshot.spectrum.unwrap().iter().any(|value| *value > 0.9));
+    }
+
+    #[test]
+    fn spectrum_tracks_pcm_from_the_sequencer_timeline() {
+        use soundlog::chip::Okim6258Spec;
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("spectrum.vgm");
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Okim6258, Instance::Primary, 8_000_000);
+        builder.add_vgm_command(WaitSamples(8_820));
+        builder.add_chip_write(
+            Instance::Primary,
+            Okim6258Spec {
+                register: 0,
+                value: 2,
+            },
+        );
+        for index in 0..1600 {
+            builder.add_chip_write(
+                Instance::Primary,
+                Okim6258Spec {
+                    register: 1,
+                    value: if index % 2 == 0 { 0x17 } else { 0x9f },
+                },
+            );
+            builder.add_vgm_command(WaitSamples(32));
+        }
+        std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+
+        let rate = 48_000;
+        let mut sequencer = Sequencer::new(&path, rate, false).unwrap();
+        let monitor = SpectrumMonitor::default();
+        let sources = Sequencer::gain_sources(&sequencer, &[]);
+        sequencer.add_spectrum_taps(&sources, &monitor).unwrap();
+        let mut frames = Vec::new();
+        while let Some(block) = sequencer.render().unwrap() {
+            frames.extend_from_slice(block.frames());
+        }
+        assert!(
+            frames[..rate as usize * 19 / 100]
+                .iter()
+                .all(|frame| frame[0].abs() < 0.00001)
+        );
+        assert!(
+            frames[rate as usize / 2..rate as usize]
+                .iter()
+                .any(|frame| frame[0].abs() > 0.001)
+        );
+        assert!(
+            monitor
+                .spectrum(u64::from(rate) * 19 / 100, rate)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .all(|value| *value == 0.0)
+        );
+        assert!(
+            monitor
+                .spectrum(u64::from(rate) * 3 / 10, rate)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .any(|value| *value > 0.9)
+        );
     }
 
     #[test]

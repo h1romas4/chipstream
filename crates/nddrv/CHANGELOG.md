@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Align the PCM spectrum with the piano roll's audio presentation position.
 - Refactor GUI modules for improved maintainability.
 
 ## v0.19.0

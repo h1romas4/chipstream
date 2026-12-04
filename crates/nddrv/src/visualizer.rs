@@ -14,7 +14,6 @@ use soundlog::vgm::command::Instance;
 
 const MAX_NOTES: usize = 8192;
 const SPECTRUM_FFT_SIZE: usize = 2048;
-const SPECTRUM_CAPACITY: usize = SPECTRUM_FFT_SIZE * 2;
 const SPECTRUM_BINS: usize = 56;
 const SPECTRUM_MIN_HZ: f32 = 40.0;
 const SPECTRUM_MAX_HZ: f32 = 16_000.0;
@@ -50,8 +49,65 @@ struct SpectrumSource {
 
 #[derive(Default)]
 struct CapturedOutput {
+    segments: VecDeque<CapturedSegment>,
+}
+
+struct CapturedSegment {
+    start: f64,
+    rate: SampleRate,
+    first: usize,
     samples: VecDeque<f32>,
-    sample_rate: f32,
+}
+
+impl CapturedSegment {
+    fn sample_rate(&self) -> f64 {
+        f64::from(self.rate.numerator()) / f64::from(self.rate.denominator().get())
+    }
+
+    fn end(&self) -> f64 {
+        self.start + (self.first + self.samples.len()) as f64 / self.sample_rate()
+    }
+
+    fn index_at(&self, time: f64) -> usize {
+        ((time - self.start).max(0.0) * self.sample_rate()).floor() as usize
+    }
+}
+
+impl CapturedOutput {
+    fn prune(&mut self, time: f64) {
+        while self.segments.len() > 1
+            && self
+                .segments
+                .front()
+                .is_some_and(|segment| segment.end() <= time)
+        {
+            self.segments.pop_front();
+        }
+        if let Some(segment) = self.segments.front_mut() {
+            let keep_from = segment.index_at(time).saturating_sub(SPECTRUM_FFT_SIZE * 2);
+            let remove = keep_from
+                .saturating_sub(segment.first)
+                .min(segment.samples.len());
+            segment.samples.drain(..remove);
+            segment.first += remove;
+        }
+    }
+
+    fn window(&self, time: f64) -> Option<(f32, Vec<f32>)> {
+        let segment = self
+            .segments
+            .iter()
+            .rev()
+            .find(|segment| segment.start <= time)?;
+        let end = segment
+            .index_at(time)
+            .saturating_sub(segment.first)
+            .min(segment.samples.len());
+        let count = end.min(SPECTRUM_FFT_SIZE);
+        let mut samples = vec![0.0; SPECTRUM_FFT_SIZE - count];
+        samples.extend(segment.samples.range(end - count..end).copied());
+        Some((segment.sample_rate() as f32, samples))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -77,7 +133,22 @@ impl SpectrumMonitor {
         }
     }
 
-    pub(crate) fn spectrum(&self) -> Result<Option<Vec<f32>>> {
+    pub(crate) fn prune(&self, position: u64, rate: u32) -> Result<()> {
+        if rate == 0 {
+            return Ok(());
+        }
+        let time = position as f64 / f64::from(rate);
+        let mut outputs = self
+            .outputs
+            .lock()
+            .map_err(|_| anyhow!("PCM spectrum capture is unavailable"))?;
+        for output in outputs.values_mut() {
+            output.prune(time);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn spectrum(&self, position: u64, rate: u32) -> Result<Option<Vec<f32>>> {
         let captured = {
             let outputs = self
                 .outputs
@@ -86,24 +157,14 @@ impl SpectrumMonitor {
             if outputs.is_empty() {
                 return Ok(None);
             }
+            let time = if rate == 0 {
+                0.0
+            } else {
+                position as f64 / f64::from(rate)
+            };
             outputs
                 .values()
-                .filter(|output| output.samples.len() >= SPECTRUM_FFT_SIZE)
-                .map(|output| {
-                    (
-                        output.sample_rate,
-                        output
-                            .samples
-                            .iter()
-                            .rev()
-                            .take(SPECTRUM_FFT_SIZE)
-                            .copied()
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>(),
-                    )
-                })
+                .filter_map(|output| output.window(time))
                 .collect::<Vec<_>>()
         };
         let mut spectrum = vec![0.0_f32; SPECTRUM_BINS];
@@ -172,20 +233,36 @@ impl NativeEffect for SpectrumTap {
         samples: &mut [f32],
         rate: SampleRate,
     ) -> Result<(), chipstream::audio::AudioError> {
+        if rate.numerator() == 0 {
+            return Err(chipstream::audio::AudioError::InvalidSampleRate);
+        }
+        if samples.is_empty() {
+            return Ok(());
+        }
         let mut outputs = self
             .outputs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let output = outputs.entry(self.source.clone()).or_default();
-        let sample_rate = rate.numerator() as f32 / rate.denominator().get() as f32;
-        if output.sample_rate != sample_rate {
-            output.samples.clear();
-            output.sample_rate = sample_rate;
+        if output
+            .segments
+            .back()
+            .is_none_or(|segment| segment.rate != rate)
+        {
+            let start = output.segments.back().map_or(0.0, CapturedSegment::end);
+            output.segments.push_back(CapturedSegment {
+                start,
+                rate,
+                first: 0,
+                samples: VecDeque::new(),
+            });
         }
-        output.samples.extend(samples.iter().copied());
-        while output.samples.len() > SPECTRUM_CAPACITY {
-            output.samples.pop_front();
-        }
+        output
+            .segments
+            .back_mut()
+            .expect("segment exists")
+            .samples
+            .extend(samples.iter().copied());
         Ok(())
     }
 }
@@ -1046,9 +1123,54 @@ mod tests {
         tap.process_native(&mut samples, SampleRate::from_hz(8192))
             .unwrap();
         assert_eq!(samples, original);
-        let spectrum = monitor.spectrum().unwrap().unwrap();
+        let spectrum = monitor.spectrum(4096, 8192).unwrap().unwrap();
         assert_eq!(spectrum.len(), 56);
         assert!(spectrum.iter().any(|bin| *bin > 0.9));
+    }
+
+    #[test]
+    fn spectrum_selects_each_sources_presented_samples() {
+        let monitor = SpectrumMonitor::default();
+        let mut low = monitor.tap(Chip::SegaPcm, Instance::Primary, 0);
+        let mut high = monitor.tap(Chip::SegaPcm, Instance::Primary, 1);
+        low.process_native(&mut vec![1.0; 8192], SampleRate::from_hz(4096))
+            .unwrap();
+        high.process_native(&mut vec![2.0; 16384], SampleRate::from_hz(8192))
+            .unwrap();
+        let outputs = monitor.outputs.lock().unwrap();
+        let mut windows: Vec<_> = outputs
+            .values()
+            .map(|output| output.window(0.25).unwrap())
+            .collect();
+        windows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(&windows[0].1[..1024], &[0.0; 1024]);
+        assert_eq!(&windows[0].1[1024..], &[1.0; 1024]);
+        assert_eq!(windows[1].1, vec![2.0; SPECTRUM_FFT_SIZE]);
+    }
+
+    #[test]
+    fn spectrum_retains_rate_changes_and_prunes_only_played_history() {
+        let monitor = SpectrumMonitor::default();
+        let mut tap = monitor.tap(Chip::SegaPcm, Instance::Primary, 0);
+        tap.process_native(&mut vec![1.0; 8192], SampleRate::from_hz(4096))
+            .unwrap();
+        tap.process_native(&mut vec![2.0; 8192], SampleRate::from_hz(8192))
+            .unwrap();
+        monitor.prune(6144, 4096).unwrap();
+        {
+            let outputs = monitor.outputs.lock().unwrap();
+            let output = outputs.values().next().unwrap();
+            assert_eq!(output.window(1.0).unwrap().1, vec![1.0; SPECTRUM_FFT_SIZE]);
+            assert_eq!(output.window(2.25).unwrap().1, vec![2.0; SPECTRUM_FFT_SIZE]);
+            assert_eq!(output.segments.len(), 2);
+            assert_eq!(output.segments.front().unwrap().samples.len(), 6144);
+        }
+        monitor.prune(9216, 4096).unwrap();
+        let outputs = monitor.outputs.lock().unwrap();
+        let output = outputs.values().next().unwrap();
+        assert_eq!(output.segments.len(), 1);
+        assert_eq!(output.window(2.25).unwrap().1, vec![2.0; SPECTRUM_FFT_SIZE]);
+        assert_eq!(output.window(3.0).unwrap().1, vec![2.0; SPECTRUM_FFT_SIZE]);
     }
 
     #[test]

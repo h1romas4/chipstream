@@ -214,7 +214,9 @@ Before playback it shows an inactive display.
 
 It observes native chip output
 before stereo routing; NanoDrive hardware output and combined FM/ADPCM outputs
-are not shown.
+are not shown. The spectrum follows the same estimated audio presentation
+position as the piano roll, using a trailing 2048-sample window at each chip's
+native rate.
 
 The **Chip** slider controls the entire emulated chip. YM2203, YM2608, and
 YM2610(B) also have independent FM (FM / ADPCM for YM2608 and YM2610(B)) and
