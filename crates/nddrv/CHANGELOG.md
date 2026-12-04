@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Improve VGM compatibility for older files and DAC streams with soundlog v0.20.0.
 - Use VGM extra-header clocks for second-chip playback and visualization.
 - Align the PCM spectrum with the piano roll's audio presentation position.
 - Refactor GUI modules for improved maintainability.
