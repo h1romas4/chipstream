@@ -1,10 +1,16 @@
 # Changelog
 
-## v0.4.0 (unreleased)
+## v0.5.0
 
 ### Changed
 
 - [x] Change: Update the soundlog dependency to 0.20.0.
+
+## v0.4.0
+
+### Changed
+
+- [x] Change: Update the soundlog dependency to 0.19.0.
 
 ## v0.3.0
 
