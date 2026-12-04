@@ -103,7 +103,7 @@ Options:
 | `mmlx` | `lib` | MML parser and compiler; currently supports MXDRV MML input and MDX output. | [README](crates/mmlx/README.md) | [0.4.0](https://crates.io/crates/mmlx) |
 | `ndsif` | `lib` | I/O-independent, allocation-free NDSIF protocol codec. | [README](crates/ndsif/README.md) | [0.1.0](https://crates.io/crates/ndsif) |
 | `ndsif-transport` | `lib` | Serial NDSIF transport and scheduled playback. | [README](crates/ndsif-transport/README.md) | [0.1.0](https://crates.io/crates/ndsif-transport) |
-| `soundlog` | `lib` | Parses and builds sound logs and converts MDX and XGM v1 playback to VGM commands. | [README](crates/soundlog/README.md) | [0.19.0](https://crates.io/crates/soundlog) |
+| `soundlog` | `lib` | Parses and builds sound logs and converts MDX and XGM v1 playback to VGM commands. | [README](crates/soundlog/README.md) | [0.20.0](https://crates.io/crates/soundlog) |
 | `soundlog-cli` | `bin` | Command-line tools for working with soundlog-supported formats. | [README](crates/soundlog-cli/README.md) | - |
 | `soundlog-gui` | `bin` | `soundlog-inspector` GUI for inspecting soundlog-supported audio files. | [README](crates/soundlog-gui/README.md) | - |
 

@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "chipstream"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "soundlog",
  "ymfm-sys",

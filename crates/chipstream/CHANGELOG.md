@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
+
+### Breaking API Changes
+
+- Updated the `soundlog` dependency to v0.20.0.
 
 ### Fixed
 
