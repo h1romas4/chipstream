@@ -13,8 +13,7 @@
 //!
 //! Notes:
 //! - The module exposes `VGM_MAX_HEADER_SIZE` constant and preserves the
-//!   writer/reader convention where `data_offset == 0` falls back to the
-//!   legacy header size.
+//!   reader convention where `data_offset == 0` starts commands at 0x40.
 use crate::ParseError;
 use crate::binutil::{write_slice, write_u8, write_u16, write_u32};
 use crate::chip;
@@ -872,15 +871,9 @@ impl VgmHeaderField {
     /// serialized header buffer considering the `data_offset` rules used by
     /// `VgmHeader::to_bytes()`.
     ///
-    /// `header_version` should be the header's `version` value and is used
-    /// when `data_offset == 0` to compute the legacy header size.
+    /// `header_version` should be the header's `version` value.
     pub fn byte_range(self, header_version: u32, data_offset: u32) -> Option<(usize, usize)> {
-        // Compute header size using same rules as serialization
-        let header_size = if data_offset == 0 {
-            VgmHeader::fallback_header_size_for_version(header_version)
-        } else {
-            0x34_usize.wrapping_add(data_offset as usize)
-        };
+        let header_size = VgmHeader::command_start(header_version, data_offset);
 
         let off = self.offset();
         let len = self.len();
@@ -1243,7 +1236,11 @@ impl VgmHeader {
             self.ym2151_clock,
         );
         // Data offset (0x34)
-        write_u32(&mut buf, VgmHeaderField::DataOffset.offset(), data_offset);
+        write_u32(
+            &mut buf,
+            VgmHeaderField::DataOffset.offset(),
+            if self.version < 0x150 { 0 } else { data_offset },
+        );
         // SegaPCM clock (0x38)
         write_u32(
             &mut buf,
@@ -1555,11 +1552,7 @@ impl VgmHeader {
             &self.reserved_f0_ff,
         );
 
-        let header_size = if data_offset == 0 {
-            VgmHeader::fallback_header_size_for_version(self.version)
-        } else {
-            0x34_usize.wrapping_add(data_offset as usize)
-        };
+        let header_size = VgmHeader::command_start(self.version, data_offset);
         if header_size < buf.len() {
             buf.truncate(header_size);
         }
@@ -1772,16 +1765,13 @@ impl VgmHeader {
         ChipInstances(out)
     }
 
-    /// Return the legacy header size to use when a stored `data_offset` is 0
-    /// (older VGM versions omitted the data_offset field or used smaller
-    /// headers). The returned size is the total header size in bytes and
-    /// includes the 32-bit `data_offset` field region when applicable.
-    /// Returns the header size (in bytes) based on the VGM version number.
-    ///
-    /// This function is used when `data_offset` is zero, to determine how much
-    /// of the file should be treated as header based on what fields were defined
-    /// in each VGM specification version.
-    pub fn fallback_header_size_for_version(version: u32) -> usize {
+    /// Return the default command start when no data offset is stored.
+    pub fn fallback_header_size_for_version(_version: u32) -> usize {
+        0x40
+    }
+
+    /// Return the extent of the main-header fields defined by a version.
+    pub(crate) fn defined_header_size_for_version(version: u32) -> usize {
         match version {
             // VGM 1.00: Fields 0x00-0x23 (36 bytes total)
             0x00000100 => 0x24,
@@ -1813,13 +1803,9 @@ impl VgmHeader {
     ///
     /// This applies the crate's fallback rules for the on-disk `data_offset`
     /// field:
-    /// - If the stored `data_offset` is non-zero, that value is returned.
-    /// - If the stored `data_offset` is zero, compute an effective offset by
-    ///   subtracting the `DataOffset` field base (0x34) from the version's
-    ///   legacy header size as returned by `fallback_header_size_for_version`.
-    /// - For very old versions where the fallback header size is smaller than
-    ///   the serialized `DataOffset` position, a safe minimum is chosen so
-    ///   the command stream begins no earlier than 0x40 (64 bytes).
+    /// - Before VGM 1.50, or if the stored offset is zero, use 0x0C
+    ///   (absolute position 0x40).
+    /// - Otherwise return the stored offset.
     ///
     /// # Arguments
     ///
@@ -1831,20 +1817,8 @@ impl VgmHeader {
     /// Effective `data_offset` value to use for computing header layout and
     /// command-start offsets (u32).
     pub fn data_offset(version: u32, data_offset: u32) -> u32 {
-        // Mirrors the logic used elsewhere: when stored data_offset is 0,
-        // compute an effective data_offset based on the legacy fallback header size.
-        if data_offset == 0 {
-            let version_header_size = VgmHeader::fallback_header_size_for_version(version);
-            // For very old versions where the fallback header is smaller than the
-            // serialized DataOffset position, choose a safe minimum so that the
-            // resulting data start is at least 0x40 (64 bytes).
-            if version_header_size < VgmHeaderField::DataOffset.offset() {
-                // DataOffset + 0x0C = 0x40 (64 bytes)
-                (0x40usize - VgmHeaderField::DataOffset.offset()) as u32
-            } else {
-                (version_header_size as u32)
-                    .wrapping_sub(VgmHeaderField::DataOffset.offset() as u32)
-            }
+        if version < 0x150 || data_offset == 0 {
+            0x0c
         } else {
             data_offset
         }
@@ -1854,13 +1828,9 @@ impl VgmHeader {
     /// version and stored `data_offset` value. This returns the number of
     /// bytes that should be treated as header in a serialized file.
     pub fn total_header_size(version: u32, data_offset: u32) -> usize {
-        if data_offset == 0 {
-            VgmHeader::fallback_header_size_for_version(version)
-        } else {
-            VgmHeaderField::DataOffset
-                .offset()
-                .wrapping_add(data_offset as usize)
-        }
+        VgmHeaderField::DataOffset
+            .offset()
+            .wrapping_add(Self::data_offset(version, data_offset) as usize)
     }
 
     /// Compute the absolute byte offset (within a serialized file) where the

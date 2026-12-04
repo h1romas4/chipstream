@@ -199,14 +199,12 @@ struct StreamState {
     write_command: u8,
     /// Data bank ID (references a data block by its data_type)
     data_bank_id: u8,
-    /// Step size for reading data (bytes to advance after each read)
+    /// Step size in command-sized data units.
     step_size: u8,
     /// Step base (initial offset adjustment added to start_offset)
     step_base: u8,
     /// Stream frequency in Hz (determines write rate)
     frequency_hz: Option<u32>,
-    /// Start offset in the data block (stored for reference)
-    start_offset: Option<i32>,
     /// Length mode (0=ignore, 1=count commands, 2=milliseconds, 3=play until end)
     length_mode: LengthMode,
     /// Data length (interpretation depends on length_mode)
@@ -247,7 +245,9 @@ struct StreamSnapshot {
     /// Target register or write command.
     write_command: u8,
     /// Bytes advanced per step.
-    step_size: u8,
+    step_size: usize,
+    /// Bytes read per command.
+    command_size: usize,
     /// Current length mode (carries `reverse` / `looped` flags).
     length_mode: LengthMode,
     /// Optional hard block boundary (set by FastCall).
@@ -290,7 +290,8 @@ impl StreamSnapshot {
             instance: state.instance,
             write_port: state.write_port,
             write_command: state.write_command,
-            step_size: state.step_size,
+            step_size: state.command_size() * usize::from(state.step_size.max(1)),
+            command_size: state.command_size(),
             length_mode: state.length_mode,
             block_end_pos: state.block_end_pos,
             start_data_pos: state.start_data_pos,
@@ -326,7 +327,11 @@ impl StreamSnapshot {
             return 0;
         }
         let range = end.saturating_sub(self.start_data_pos);
-        range / self.step_size as usize
+        if range < self.command_size {
+            0
+        } else {
+            1 + (range - self.command_size) / self.step_size
+        }
     }
 
     /// Sample number at which write #`n` (0-based) should be emitted.
@@ -362,10 +367,10 @@ impl StreamSnapshot {
                 let pos = if is_reverse {
                     // Reverse: step 0 reads the last byte of the range, step 1 the
                     // second-to-last, etc.
-                    let range_end = self.start_data_pos + (period - 1) * self.step_size as usize;
-                    range_end.saturating_sub(step_in_period * self.step_size as usize)
+                    let range_end = self.start_data_pos + (period - 1) * self.step_size;
+                    range_end.saturating_sub(step_in_period * self.step_size)
                 } else {
-                    self.start_data_pos + step_in_period * self.step_size as usize
+                    self.start_data_pos + step_in_period * self.step_size
                 };
                 // If the computed position is out of the data bank this is a "dry"
                 // slot caused by step_size > available data.  For looped streams,
@@ -378,7 +383,7 @@ impl StreamSnapshot {
                         // Fold back: use the loop-restart position for this step.
                         let restart = if is_reverse {
                             // Reverse restart is the far end of the range.
-                            self.start_data_pos + (period - 1) * self.step_size as usize
+                            self.start_data_pos + (period - 1) * self.step_size
                         } else {
                             self.start_data_pos
                         };
@@ -402,19 +407,16 @@ impl StreamSnapshot {
                 if loop_count > 0 && !is_looped {
                     return None;
                 }
-                let end = self.block_end_pos.unwrap_or(self.data_bank_end);
                 let pos = if is_reverse {
-                    // Reverse: step 0 reads the last byte of the block.
-                    let range_end = end.saturating_sub(self.step_size as usize);
-                    range_end.saturating_sub(step_in_period * self.step_size as usize)
+                    self.start_data_pos + (period - 1 - step_in_period) * self.step_size
                 } else {
-                    self.start_data_pos + step_in_period * self.step_size as usize
+                    self.start_data_pos + step_in_period * self.step_size
                 };
                 // Bounds check: position must be within the data bank.
                 if pos >= self.data_bank_end {
                     if is_looped {
                         return Some(if is_reverse {
-                            end.saturating_sub(self.step_size as usize)
+                            self.start_data_pos + (period - 1) * self.step_size
                         } else {
                             self.start_data_pos
                         });
@@ -516,6 +518,16 @@ impl StreamSnapshot {
                 loop_count == 0 || is_looped
             }
             _ => false,
+        }
+    }
+}
+
+impl StreamState {
+    fn command_size(&self) -> usize {
+        match self.chip_type {
+            ChipId::Pwm | ChipId::Qsound => 2,
+            ChipId::Sn76489 if self.write_command & 0x10 == 0 => 2,
+            _ => 1,
         }
     }
 }
@@ -2433,7 +2445,6 @@ impl VgmStream {
                 step_size: 1,
                 step_base: 0,
                 frequency_hz: None,
-                start_offset: None,
                 length_mode: LengthMode::Ignore {
                     reverse: false,
                     looped: false,
@@ -2470,7 +2481,6 @@ impl VgmStream {
                 step_size: 0,
                 step_base: 0,
                 frequency_hz: None,
-                start_offset: None,
                 length_mode: LengthMode::Ignore {
                     reverse: false,
                     looped: false,
@@ -2507,26 +2517,15 @@ impl VgmStream {
             return Ok(());
         }
 
-        let step_base = self
-            .stream_states
-            .get(&start.stream_id)
-            .map(|s| s.step_base)
-            .unwrap_or(0);
-
-        let base_offset = if start.data_start_offset >= 0 {
-            start.data_start_offset as usize
-        } else {
-            0
-        };
-        let start_data_pos = base_offset + step_base as usize;
-
         if let Some(state) = self.stream_states.get_mut(&start.stream_id) {
-            state.start_offset = Some(start.data_start_offset);
+            if start.data_start_offset != -1 {
+                state.start_data_pos = start.data_start_offset as u32 as usize
+                    + usize::from(state.step_base) * state.command_size();
+            }
             state.length_mode = start.length_mode;
             state.data_length = start.data_length;
             state.block_end_pos = None; // StartStream doesn't use block boundaries
             state.active = true;
-            state.start_data_pos = start_data_pos;
             state.timing_sample = self.current_sample;
             state.timing_phase = 0;
             state.last_emitted_step = None;
@@ -2557,7 +2556,10 @@ impl VgmStream {
     ) -> Result<(), ParseError> {
         let (data_bank_id, step_base) = if let Some(state) = self.stream_states.get(&fast.stream_id)
         {
-            (state.data_bank_id, state.step_base)
+            (
+                state.data_bank_id,
+                usize::from(state.step_base) * state.command_size(),
+            )
         } else {
             return Ok(());
         };
@@ -2565,7 +2567,7 @@ impl VgmStream {
         let (block_offset, block_size) =
             self.get_block_offset_and_size(data_bank_id, fast.block_id)?;
         let block_end = block_offset + block_size;
-        let start_data_pos = block_offset + step_base as usize;
+        let start_data_pos = block_offset + step_base;
 
         if let Some(state) = self.stream_states.get_mut(&fast.stream_id) {
             state.active = true;
@@ -2687,9 +2689,61 @@ impl VgmStream {
                     continue;
                 }
                 (Some(_), Some((data_pos, step))) => {
-                    // Normal emit: read byte from data bank and emit chip-write command.
+                    // Normal emit: read one complete command from the data bank.
                     if let Some(data) = self.read_stream_byte_at(snapshot.data_bank_id, data_pos)? {
-                        if snapshot.chip_id == ChipId::Huc6280 {
+                        let high = if snapshot.command_size == 2 {
+                            self.read_stream_byte_at(snapshot.data_bank_id, data_pos + 1)?
+                                .ok_or_else(|| {
+                                    ParseError::DataInconsistency(format!(
+                                        "incomplete DAC stream command at bank 0x{:02x} offset {data_pos}",
+                                        snapshot.data_bank_id
+                                    ))
+                                })?
+                        } else {
+                            0
+                        };
+                        if snapshot.chip_id == ChipId::Sn76489 {
+                            let command = snapshot.write_command & 0xf0;
+                            self.pending_stream_writes.push((
+                                stream_id,
+                                VgmCommand::Sn76489Write(
+                                    snapshot.instance,
+                                    chip::PsgSpec {
+                                        value: command | (data & 0x0f),
+                                    },
+                                ),
+                            ));
+                            if snapshot.command_size == 2 {
+                                self.pending_stream_writes.push((
+                                    stream_id,
+                                    VgmCommand::Sn76489Write(
+                                        snapshot.instance,
+                                        chip::PsgSpec {
+                                            value: ((high & 3) << 4) | (data >> 4),
+                                        },
+                                    ),
+                                ));
+                            }
+                        } else if matches!(snapshot.chip_id, ChipId::Rf5c68 | ChipId::Rf5c164) {
+                            let make_write = |offset, value| match snapshot.chip_id {
+                                ChipId::Rf5c68 => VgmCommand::Rf5c68U8Write(
+                                    snapshot.instance,
+                                    chip::Rf5c68U8Spec { offset, value },
+                                ),
+                                _ => VgmCommand::Rf5c164U8Write(
+                                    snapshot.instance,
+                                    chip::Rf5c164U8Spec { offset, value },
+                                ),
+                            };
+                            if snapshot.write_port != 0xff {
+                                self.pending_stream_writes.push((
+                                    stream_id,
+                                    make_write(snapshot.write_command >> 4, snapshot.write_port),
+                                ));
+                            }
+                            self.pending_stream_writes
+                                .push((stream_id, make_write(snapshot.write_command & 0x0f, data)));
+                        } else if snapshot.chip_id == ChipId::Huc6280 {
                             let instance = snapshot.instance as usize;
                             let selected = huc6280_selected[instance];
                             let register = snapshot.write_command >> 4;
@@ -2742,6 +2796,7 @@ impl VgmStream {
                             snapshot.write_port,
                             snapshot.write_command,
                             data,
+                            high,
                         ) {
                             self.pending_stream_writes.push((stream_id, cmd));
                         }
@@ -2906,12 +2961,9 @@ impl VgmStream {
         write_port: u8,
         write_command: u8,
         data: u8,
+        high: u8,
     ) -> Option<VgmCommand> {
         match chip_id {
-            ChipId::Sn76489 => Some(VgmCommand::Sn76489Write(
-                instance,
-                chip::PsgSpec { value: data },
-            )),
             ChipId::Ym2413 => Some(VgmCommand::Ym2413Write(
                 instance,
                 chip::Ym2413Spec {
@@ -2938,13 +2990,6 @@ impl VgmStream {
                 instance,
                 chip::SegaPcmSpec {
                     offset: ((write_port as u16) << 8) | (write_command as u16),
-                    value: data,
-                },
-            )),
-            ChipId::Rf5c68 => Some(VgmCommand::Rf5c68U8Write(
-                instance,
-                chip::Rf5c68U8Spec {
-                    offset: write_command,
                     value: data,
                 },
             )),
@@ -3023,18 +3068,11 @@ impl VgmStream {
                     value: data,
                 },
             )),
-            ChipId::Rf5c164 => Some(VgmCommand::Rf5c164U8Write(
-                instance,
-                chip::Rf5c164U8Spec {
-                    offset: write_command,
-                    value: data,
-                },
-            )),
             ChipId::Pwm => Some(VgmCommand::PwmWrite(
                 instance,
                 chip::PwmSpec {
-                    register: write_port & 0x0F,
-                    value: ((write_command as u32) << 8) | (data as u32),
+                    register: write_command & 0x0F,
+                    value: u32::from(data) | (u32::from(high & 0x0f) << 8),
                 },
             )),
             ChipId::Ay8910 => Some(VgmCommand::Ay8910Write(
@@ -3126,7 +3164,7 @@ impl VgmStream {
                 instance,
                 chip::QsoundSpec {
                     register: write_command,
-                    value: ((write_port as u16) << 8) | (data as u16),
+                    value: u16::from_be_bytes([data, high]),
                 },
             )),
             ChipId::Scsp => Some(VgmCommand::ScspWrite(

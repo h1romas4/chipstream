@@ -783,8 +783,7 @@ fn test_loop_offset_serialized_matches_header() {
 
 #[test]
 fn test_fallback_header_size_v1_00() {
-    // VgmDocument serialization uses version-appropriate header size when
-    // data_offset == 0. Ensure the serialized document reflects that behavior.
+    // VGM 1.00 uses a fixed command start when data_offset == 0.
     let mut doc = VgmBuilder::new().finalize();
     // force version to 1.00 and ensure no explicit data_offset
     doc.header.version = 0x00000100;
@@ -793,9 +792,7 @@ fn test_fallback_header_size_v1_00() {
     // Serialize the full document and inspect resulting file bytes.
     let bytes: Vec<u8> = (&doc).try_into().unwrap();
 
-    // VGM 1.00 header size is 0x24 (36 bytes), but data must start at minimum 0x40
-    // The VgmBuilder now appends an EndOfData terminator, so the serialized
-    // output includes one extra terminator byte.
+    // The fixed header is 0x40 bytes followed by EndOfData.
     assert_eq!(bytes.len(), 0x40 + 1);
 }
 
@@ -815,17 +812,15 @@ fn test_explicit_data_offset_affects_header_size() {
 fn test_small_version_does_not_include_extra_header_field() {
     // Historically older versions had smaller main-header layouts that did not
     // include the stored extra-header offset (0xBC..0xBF). Confirm that the
-    // serialization uses the version-appropriate header size.
+    // serialization uses the fixed pre-1.50 command start.
     let mut doc = VgmBuilder::new().finalize();
     doc.header.version = 0x00000110; // legacy small-version indicator
     doc.header.data_offset = 0;
 
     let bytes: Vec<u8> = (&doc).try_into().unwrap();
 
-    // VGM 1.10 header size is 0x34 (52 bytes)
-    // The VgmBuilder now appends an EndOfData terminator, so the serialized
-    // output contains one extra terminator byte beyond the main header size.
-    assert_eq!(bytes.len(), 0x34 + 1);
+    // Commands in VGM 1.10 start at 0x40.
+    assert_eq!(bytes.len(), 0x40 + 1);
 }
 
 #[test]
@@ -1077,12 +1072,10 @@ fn test_vgm_150_minimum_header_size_64_bytes() {
 
 #[test]
 fn test_vgm_pre_150_not_affected_by_new_rule() {
-    // Verify that versions before 1.50 use version-based fallback header size
-    // and correctly parse files.
+    // Versions before 1.50 always start commands at 0x40.
 
-    // VGM 1.10 header size is 0x34 bytes
     let version: u32 = 0x00000110;
-    let data_start = 0x34; // VGM 1.10 uses version-based header size
+    let data_start = 0x40;
 
     // Create a minimal VGM file that ends right after the EndOfData command
     let mut vgm_bytes = vec![0u8; data_start + 1];
@@ -1100,7 +1093,7 @@ fn test_vgm_pre_150_not_affected_by_new_rule() {
     // Note: data_offset field at 0x34 doesn't exist in VGM 1.10 (added in 1.50)
     // So we don't set it, and it remains 0x00
 
-    // Add EndOfData command at actual data start position (0x34 for VGM 1.10)
+    // Add EndOfData command at the actual data start position.
     vgm_bytes[data_start] = 0x66;
 
     // Parse should succeed
@@ -1145,8 +1138,8 @@ fn test_version_based_field_availability() {
     // (SegaPCM clock at 0x38) - this should be ignored
     vgm_bytes[0x38..0x3C].copy_from_slice(&0x55667788u32.to_le_bytes());
 
-    // Add EndOfData command at fallback header size for 1.10 (0x34)
-    vgm_bytes[0x34] = 0x66;
+    // Add EndOfData at the fixed 1.10 command start.
+    vgm_bytes[0x40] = 0x66;
 
     // Parse the VGM
     let parsed: Result<VgmDocument, _> = vgm_bytes.as_slice().try_into();

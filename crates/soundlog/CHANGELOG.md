@@ -5,9 +5,13 @@
 ### Breaking API Changes
 
 - `ChipClock::new` takes a chip ID and clock; extra clock entries always target the second chip.
+- VGM header offset helpers now use 0x40 for pre-1.50 and zero-offset files.
 
 ### Fixed
 
+- Start pre-1.50 and zero-offset VGM command streams at 0x40.
+- Expand multi-byte DAC streams and RF5C channel-selection writes correctly;
+  preserve the previous DAC start offset when 0x93 specifies -1.
 - Parse short VGM extra headers and exclude them from main-header fields.
 - Serialize extra-header clock IDs and overlapping header placements correctly.
 

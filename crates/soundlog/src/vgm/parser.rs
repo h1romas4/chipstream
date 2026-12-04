@@ -25,7 +25,7 @@
 //! Notes:
 //! - Offsets stored in VGM headers are interpreted with the same
 //!   fallbacks used by the crate's writer (e.g. a `data_offset` of `0`
-//!   uses the legacy header size fallback).
+//!   uses the default command start at 0x40).
 //! - GD3 metadata, when present, is parsed via `crate::meta::parse_gd3`.
 //!   GD3 parsing errors are propagated to the caller when parsing the
 //!   full document.
@@ -169,8 +169,7 @@ pub fn visit_non_data_block_commands(
 ///
 /// This performs strict validation of the header: verifies the 4-byte
 /// ident (`"Vgm "`), reads the version and the `data_offset` field,
-/// and uses the legacy fallback when `data_offset` is zero
-/// (interpreted as `VGM_V171_HEADER_SIZE - 0x34`). The full header
+/// and uses 0x40 as the command start when `data_offset` is zero. The full header
 /// size is computed as `0x34 + data_offset`. The function ensures that
 /// the provided slice contains the complete header before reading
 /// extended fields.
@@ -202,20 +201,11 @@ pub(crate) fn parse_vgm_header(bytes: &[u8]) -> Result<(VgmHeader, usize), Parse
     };
 
     // Compute actual data start position based on version and data_offset
-    let actual_data_start: usize = if version < 0x00000150 {
-        // VGM < 1.50: data_offset field doesn't exist, use fallback
-        VgmHeader::fallback_header_size_for_version(version)
-    } else if data_offset == 0 {
-        // VGM 1.50+: data_offset is 0, use fallback
-        VgmHeader::fallback_header_size_for_version(version)
-    } else {
-        // VGM 1.50+: data_offset is non-zero, use it
-        0x34usize.wrapping_add(data_offset as usize)
-    };
+    let actual_data_start = VgmHeader::command_start(version, data_offset);
 
     // Determine the maximum header size allowed for this version.
     // This prevents reading fields that were not defined in this version.
-    let version_max_header_size = VgmHeader::fallback_header_size_for_version(version);
+    let version_max_header_size = VgmHeader::defined_header_size_for_version(version);
 
     // VGM 1.50+ specification: "All header sizes are valid for all versions
     // from 1.50 on, as long as header has at least 64 bytes. If the VGM data
@@ -252,22 +242,7 @@ pub(crate) fn parse_vgm_header(bytes: &[u8]) -> Result<(VgmHeader, usize), Parse
         }
     }
 
-    let total_header_size: usize = if version >= 0x00000150 {
-        // Use actual_data_start directly - this is where the command stream begins
-        actual_data_start
-    } else {
-        // For version < 1.50, use version-defined fallback
-        version_max_header_size
-    };
-
-    // Derive a usable data_offset value for subsequent calculations. When the
-    // stored data_offset is zero we compute an effective offset from the
-    // chosen fallback header size.
-    if data_offset == 0 {
-        version_max_header_size.wrapping_sub(VgmHeaderField::DataOffset.offset())
-    } else {
-        data_offset as usize
-    };
+    let total_header_size = actual_data_start;
 
     if bytes.len() < total_header_size {
         return Err(ParseError::OffsetOutOfRange {

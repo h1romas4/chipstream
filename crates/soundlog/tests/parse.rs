@@ -1,6 +1,39 @@
 use soundlog::VgmDocument;
 use std::convert::TryInto;
 
+#[test]
+fn legacy_and_zero_offset_files_start_commands_at_0x40() {
+    use soundlog::vgm::command::VgmCommand;
+    use soundlog::vgm::stream::StreamResult;
+
+    for version in [0x100u32, 0x101, 0x110, 0x150, 0x151, 0x172] {
+        let mut bytes = vec![0; 0x45];
+        bytes[..4].copy_from_slice(b"Vgm ");
+        bytes[4..8].copy_from_slice(&0x41u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        bytes[0x1c..0x20].copy_from_slice(&(0x40u32 - 0x1c).to_le_bytes());
+        if version < 0x150 {
+            bytes[0x34] = 0x66;
+        }
+        bytes[0x40..].copy_from_slice(&[0x54, 0x20, 0x01, 0x62, 0x66]);
+
+        let document = VgmDocument::try_from(bytes.as_slice()).unwrap();
+        assert!(matches!(document.commands[0], VgmCommand::Ym2151Write(..)));
+        assert_eq!(document.loop_command_index(), Some(0));
+        assert_eq!(document.sourcemap()[0], (0x40, 3));
+        let serialized: Vec<u8> = (&document).try_into().unwrap();
+        assert_eq!(&serialized[0x40..0x45], &bytes[0x40..]);
+        if version < 0x150 {
+            assert_eq!(&serialized[0x34..0x38], &[0; 4]);
+        }
+        let mut stream = soundlog::VgmStream::from_vgm(bytes).unwrap();
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            StreamResult::Command(VgmCommand::Ym2151Write(..))
+        ));
+    }
+}
+
 fn vgm_with_extra_at(start: usize, extra: &[u8]) -> Vec<u8> {
     let data_start = start + extra.len();
     let mut bytes = vec![0; data_start + 1];
@@ -490,8 +523,8 @@ fn test_from_bytes_invalid_ident() {
 
 #[test]
 fn test_from_bytes_minimum_valid() {
-    // Minimum valid VGM 1.00 header (0x34 bytes)
-    let mut min_data = vec![0u8; 0x34];
+    // Minimum valid VGM 1.00 header (0x40 bytes)
+    let mut min_data = vec![0u8; 0x40];
     min_data[0..4].copy_from_slice(b"Vgm ");
     min_data[0x04..0x08].copy_from_slice(&0u32.to_le_bytes()); // eof_offset
     min_data[0x08..0x0C].copy_from_slice(&0x00000100u32.to_le_bytes()); // version 1.00
@@ -506,11 +539,12 @@ fn test_from_bytes_minimum_valid() {
 
 #[test]
 fn test_from_bytes_version_151_insufficient_data() {
-    // VGM 1.51 requires 0x80 bytes, but only provide 0x50
+    // The data offset specifies 0x80 bytes, but only 0x50 are available.
     let mut v151_short = vec![0u8; 0x50];
     v151_short[0..4].copy_from_slice(b"Vgm ");
     v151_short[0x04..0x08].copy_from_slice(&0u32.to_le_bytes());
     v151_short[0x08..0x0C].copy_from_slice(&0x00000151u32.to_le_bytes()); // version 1.51
+    v151_short[0x34..0x38].copy_from_slice(&0x4cu32.to_le_bytes());
 
     let result = VgmHeader::from_bytes(&v151_short);
 

@@ -148,7 +148,7 @@ fn test_vgm_header_roundtrip_all_fields() {
         sn76489_flags: Sn76489Flags::from(0x01),
         ym2612_clock: 0x0100_0000,
         ym2151_clock: 0x0200_0000,
-        data_offset: 0,
+        data_offset: 0xcc,
         sega_pcm_clock: 0x0300_0000,
         spcm_interface: 0x0400_0000,
         rf5c68_clock: 0x0500_0000,

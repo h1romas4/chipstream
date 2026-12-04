@@ -590,7 +590,7 @@ fn test_create_stream_write_command_static_chipid_mapping() {
     // Iterate chip ids and exercise the stream write generation
     for chip_id in chip_ids.into_iter() {
         // Build a VGM with:
-        // - an attached PCM bank (uncompressed stream type 0x00) with a single byte payload
+        // - an attached PCM bank with a complete two-byte command payload
         // - SetupStreamControl selecting the requested chip_id
         // - SetStreamData referring to bank 0
         // - SetStreamFrequency non-zero (so the stream is considered active)
@@ -608,7 +608,7 @@ fn test_create_stream_write_command_static_chipid_mapping() {
         use soundlog::vgm::detail::{StreamChipType, UncompressedStream};
         b.attach_data_block(UncompressedStream {
             chip_type: StreamChipType::Unknown(0x3F),
-            data: vec![0x7Fu8],
+            data: vec![0x7F, 0x00],
         });
 
         // Setup stream control for stream_id 0 and the target chip_id

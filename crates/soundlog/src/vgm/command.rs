@@ -473,9 +473,9 @@ pub struct SetStreamData {
     pub stream_id: StreamId,
     /// Data bank containing the stream samples.
     pub data_bank_id: DataBankId,
-    /// Number of bytes to advance between samples.
+    /// Number of command-sized data units to advance between samples.
     pub step_size: u8,
-    /// Initial byte offset within each step.
+    /// Initial offset in command-sized data units.
     pub step_base: u8,
 }
 
@@ -509,7 +509,7 @@ pub struct SetStreamFrequency {
 pub struct StartStream {
     /// DAC stream identifier.
     pub stream_id: StreamId,
-    /// Signed offset from the beginning of the selected data bank.
+    /// Byte offset in the selected data bank; `-1` retains the previous start.
     pub data_start_offset: i32,
     /// Playback length interpretation and flags.
     pub length_mode: LengthMode,
@@ -3133,13 +3133,7 @@ impl VgmDocument {
         // Build header bytes
         let mut header = self.header.to_bytes(0, data_offset);
 
-        let header_size: usize = if self.header.data_offset == 0 {
-            VgmHeader::fallback_header_size_for_version(self.header.version)
-        } else {
-            VgmHeaderField::DataOffset
-                .offset()
-                .wrapping_add(data_offset as usize)
-        };
+        let header_size = VgmHeader::command_start(self.header.version, self.header.data_offset);
 
         // Build extra_header bytes
         if let Some(extra_header) = &self.extra_header {
@@ -3301,17 +3295,7 @@ impl VgmDocument {
     /// `command_offsets_and_lengths()` so callers receive absolute file offsets
     /// suitable for highlighting bytes in the original serialized VGM file.
     pub fn sourcemap(&self) -> Vec<(usize, usize)> {
-        // compute data_offset the same way as to_bytes()
-        let data_offset: u32 = if self.header.data_offset == 0 {
-            (VgmHeader::fallback_header_size_for_version(self.header.version).wrapping_sub(0x34))
-                as u32
-        } else {
-            self.header.data_offset
-        };
-
-        // compute actual header length in file: fixed header (0x34) + data_offset region
-        // this matches the calculation in loop_command_index()
-        let header_len = (0x34 + data_offset) as usize;
+        let header_len = VgmHeader::command_start(self.header.version, self.header.data_offset);
 
         self.command_offsets_and_lengths()
             .into_iter()

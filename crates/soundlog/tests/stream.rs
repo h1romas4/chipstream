@@ -5928,6 +5928,255 @@ fn collect_dac_writes(doc: VgmDocument) -> Vec<u8> {
     values
 }
 
+fn dac_target_builder(
+    chip_id: ChipId,
+    port: u8,
+    command: u8,
+    data: Vec<u8>,
+    step_size: u8,
+    step_base: u8,
+) -> VgmBuilder {
+    use soundlog::vgm::command::{SetStreamData, SetStreamFrequency, SetupStreamControl};
+
+    let mut builder = VgmBuilder::new();
+    builder.add_vgm_command(soundlog::vgm::command::DataBlock {
+        marker: 0x66,
+        chip_instance: 0,
+        data_type: 0,
+        size: data.len() as u32,
+        data,
+    });
+    builder.add_vgm_command(SetupStreamControl {
+        stream_id: 0,
+        chip_type: DacStreamChipType {
+            chip_id,
+            instance: Instance::Secondary,
+        },
+        write_port: port,
+        write_command: command,
+    });
+    builder.add_vgm_command(SetStreamData {
+        stream_id: 0,
+        data_bank_id: 0,
+        step_size,
+        step_base,
+    });
+    builder.add_vgm_command(SetStreamFrequency {
+        stream_id: 0,
+        frequency: 44_100,
+    });
+    builder
+}
+
+#[test]
+fn dac_multibyte_commands_use_command_sized_interleaving_and_reverse() {
+    use soundlog::vgm::command::{LengthMode, StartStream};
+
+    for (chip, port, register, reverse, expected) in [
+        (ChipId::Pwm, 0, 2, false, vec![0x356, 0x178]),
+        (ChipId::Pwm, 0, 2, true, vec![0x178, 0x356]),
+        (ChipId::Qsound, 0, 0x42, false, vec![0x5603, 0x7801]),
+    ] {
+        let mut builder = dac_target_builder(
+            chip,
+            port,
+            register,
+            vec![0x11, 0x02, 0x56, 0x03, 0x22, 0x04, 0x78, 0x01],
+            2,
+            1,
+        );
+        builder.add_vgm_command(StartStream {
+            stream_id: 0,
+            data_start_offset: 0,
+            length_mode: LengthMode::PlayUntilEnd {
+                reverse,
+                looped: false,
+            },
+            data_length: 0,
+        });
+        builder.add_vgm_command(WaitSamples(4));
+        let document = builder.finalize();
+        let bytes: Vec<u8> = (&document).try_into().unwrap();
+        for stream in [
+            VgmStream::from_document(document),
+            VgmStream::from_vgm(bytes).unwrap(),
+        ] {
+            let writes: Vec<u32> = stream
+                .map(Result::unwrap)
+                .take_while(|result| !matches!(result, StreamResult::EndOfStream))
+                .filter_map(|result| match result {
+                    StreamResult::Command(VgmCommand::PwmWrite(Instance::Secondary, spec)) => {
+                        assert_eq!(spec.register, 2);
+                        Some(spec.value)
+                    }
+                    StreamResult::Command(VgmCommand::QsoundWrite(Instance::Secondary, spec)) => {
+                        assert_eq!(spec.register, 0x42);
+                        Some(u32::from(spec.value))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(writes, expected);
+        }
+    }
+}
+
+#[test]
+fn dac_multibyte_fast_call_stays_within_its_block() {
+    use soundlog::vgm::command::{StartStreamFastCall, StartStreamFastCallFlags};
+
+    let mut builder = dac_target_builder(
+        ChipId::Pwm,
+        0,
+        2,
+        vec![0x11, 0x02, 0x56, 0x03, 0x22, 0x04, 0x78, 0x01],
+        2,
+        1,
+    );
+    builder.add_vgm_command(soundlog::vgm::command::DataBlock {
+        marker: 0x66,
+        chip_instance: 0,
+        data_type: 0,
+        size: 2,
+        data: vec![0xaa, 0x0b],
+    });
+    builder.add_vgm_command(StartStreamFastCall {
+        stream_id: 0,
+        block_id: 0,
+        flags: StartStreamFastCallFlags {
+            reverse: true,
+            looped: true,
+        },
+    });
+    builder.add_vgm_command(WaitSamples(3));
+    let writes: Vec<_> = VgmStream::from_document(builder.finalize())
+        .map(Result::unwrap)
+        .take_while(|result| !matches!(result, StreamResult::EndOfStream))
+        .filter_map(|result| match result {
+            StreamResult::Command(VgmCommand::PwmWrite(_, spec)) => Some(spec.value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes, [0x178, 0x356, 0x178, 0x356]);
+}
+
+#[test]
+fn incomplete_multibyte_dac_command_reports_error() {
+    use soundlog::vgm::command::{LengthMode, StartStream};
+
+    let mut builder = dac_target_builder(ChipId::Pwm, 0, 2, vec![0x56], 1, 0);
+    builder.add_vgm_command(StartStream {
+        stream_id: 0,
+        data_start_offset: 0,
+        length_mode: LengthMode::CommandCount {
+            reverse: false,
+            looped: false,
+        },
+        data_length: 1,
+    });
+    builder.add_vgm_command(WaitSamples(1));
+    let error = VgmStream::from_document(builder.finalize())
+        .find_map(Result::err)
+        .unwrap();
+    assert!(matches!(error, soundlog::ParseError::DataInconsistency(_)));
+}
+
+#[test]
+fn dac_psg_frequency_and_volume_decode_stream_data() {
+    use soundlog::vgm::command::{LengthMode, StartStream};
+
+    for (command, data, expected) in [
+        (0x80, vec![0xab, 0x02], vec![0x8b, 0x2a]),
+        (0x90, vec![0x0c], vec![0x9c]),
+    ] {
+        let mut builder = dac_target_builder(ChipId::Sn76489, 0, command, data, 1, 0);
+        builder.add_vgm_command(StartStream {
+            stream_id: 0,
+            data_start_offset: 0,
+            length_mode: LengthMode::CommandCount {
+                reverse: false,
+                looped: false,
+            },
+            data_length: 1,
+        });
+        builder.add_vgm_command(WaitSamples(1));
+        let writes: Vec<_> = VgmStream::from_document(builder.finalize())
+            .map(Result::unwrap)
+            .take_while(|result| !matches!(result, StreamResult::EndOfStream))
+            .filter_map(|result| match result {
+                StreamResult::Command(VgmCommand::Sn76489Write(Instance::Secondary, spec)) => {
+                    Some(spec.value)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(writes, expected);
+    }
+}
+
+#[test]
+fn dac_rf5c_streams_select_channel_or_skip_selection() {
+    use soundlog::vgm::command::{LengthMode, StartStream};
+
+    for chip in [ChipId::Rf5c68, ChipId::Rf5c164] {
+        for (port, expected) in [(3, vec![(7, 3), (6, 0xa5)]), (0xff, vec![(6, 0xa5)])] {
+            let mut builder = dac_target_builder(chip, port, 0x76, vec![0xa5], 1, 0);
+            builder.add_vgm_command(StartStream {
+                stream_id: 0,
+                data_start_offset: 0,
+                length_mode: LengthMode::CommandCount {
+                    reverse: false,
+                    looped: false,
+                },
+                data_length: 1,
+            });
+            builder.add_vgm_command(WaitSamples(1));
+            let writes: Vec<_> = VgmStream::from_document(builder.finalize())
+                .map(Result::unwrap)
+                .take_while(|result| !matches!(result, StreamResult::EndOfStream))
+                .filter_map(|result| match result {
+                    StreamResult::Command(VgmCommand::Rf5c68U8Write(Instance::Secondary, spec)) => {
+                        Some((spec.offset, spec.value))
+                    }
+                    StreamResult::Command(VgmCommand::Rf5c164U8Write(
+                        Instance::Secondary,
+                        spec,
+                    )) => Some((spec.offset, spec.value)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(writes, expected);
+        }
+    }
+}
+
+#[test]
+fn dac_start_minus_one_preserves_previous_start_including_step_base() {
+    use soundlog::vgm::command::{LengthMode, SetStreamData, StartStream};
+
+    let mut builder = build_dac_setup_builder(vec![10, 20, 30, 40, 50], 44_100, 1, 1);
+    let start = |offset| StartStream {
+        stream_id: 0,
+        data_start_offset: offset,
+        length_mode: LengthMode::CommandCount {
+            reverse: false,
+            looped: false,
+        },
+        data_length: 1,
+    };
+    builder.add_vgm_command(start(2));
+    builder.add_vgm_command(WaitSamples(1));
+    builder.add_vgm_command(SetStreamData {
+        stream_id: 0,
+        data_bank_id: 0,
+        step_size: 1,
+        step_base: 0,
+    });
+    builder.add_vgm_command(start(-1));
+    builder.add_vgm_command(WaitSamples(1));
+    assert_eq!(collect_dac_writes(builder.finalize()), [40, 40]);
+}
+
 fn timed_dac_writes(doc: VgmDocument) -> Vec<(usize, u8)> {
     let mut time = 0;
     let mut writes = Vec::new();

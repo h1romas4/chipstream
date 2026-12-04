@@ -368,18 +368,11 @@ impl VgmBuilder {
         let data_offset: u32 = match self.document.header.data_offset {
             0 => {
                 let version_header_size =
-                    crate::vgm::header::VgmHeader::fallback_header_size_for_version(
+                    crate::vgm::header::VgmHeader::defined_header_size_for_version(
                         self.document.header.version,
-                    );
-                // For very old versions where header size < DataOffset, use 0x40 as minimum data start.
-                // This ensures data_offset is always valid (>= 0x0C for 0x40 data start).
-                if version_header_size < VgmHeaderField::DataOffset.offset() {
-                    // DataOffset + 0x0C = 0x40 (64 bytes, minimum VGM data start)
-                    0x0C
-                } else {
-                    (version_header_size as u32)
-                        .wrapping_sub(VgmHeaderField::DataOffset.offset() as u32)
-                }
+                    )
+                    .max(0x40);
+                (version_header_size - VgmHeaderField::DataOffset.offset()) as u32
             }
             v => v,
         };
@@ -550,17 +543,10 @@ impl VgmDocument {
             return None;
         }
 
-        let data_offset = if self.header.data_offset == 0 {
-            use crate::vgm::header::VgmHeader;
-            (VgmHeader::fallback_header_size_for_version(self.header.version)
-                .wrapping_sub(VgmHeaderField::DataOffset.offset())) as u32
-        } else {
-            self.header.data_offset
-        };
-
-        // Calculate actual header length from data_offset
-        // data_offset is relative to DataOffset, so actual header length is DataOffset + data_offset
-        let header_len = (VgmHeaderField::DataOffset.offset() as u32).wrapping_add(data_offset);
+        let header_len = crate::vgm::header::VgmHeader::command_start(
+            self.header.version,
+            self.header.data_offset,
+        ) as u32;
         let loop_abs_offset =
             (VgmHeaderField::LoopOffset.offset() as u32).wrapping_add(self.header.loop_offset);
         let loop_command_offset = loop_abs_offset.wrapping_sub(header_len);
