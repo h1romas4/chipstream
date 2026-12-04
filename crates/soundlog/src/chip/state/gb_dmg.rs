@@ -377,9 +377,9 @@ impl GbDmgState {
             // Master disable turns off all channels
             let mut events = Vec::new();
 
-            for channel in 0..4 {
-                if self.channels[channel].key_state == KeyState::On {
-                    self.channels[channel].key_state = KeyState::Off;
+            for (channel, state) in self.channels.iter_mut().enumerate() {
+                if state.key_state == KeyState::On {
+                    state.key_state = KeyState::Off;
                     events.push(StateEvent::KeyOff {
                         channel: channel as u8,
                     });
