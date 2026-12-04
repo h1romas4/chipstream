@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.20.0
 
 - Add advanced search for VGM header properties.
 - Improve VGM compatibility for older files and DAC streams with soundlog v0.20.0.
