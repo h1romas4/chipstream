@@ -87,11 +87,17 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Chip tags | Multiple chip tags require all listed chips. |
 | Format tags | `MDX` matches MDX; `VGM` matches VGM/VGZ; `XGM` matches XGM/XGZ; `S98` matches S98. |
 | `NanoDrive` tag | Matches chips advertised by a connected device; does not guarantee hardware routing. |
+| Advanced search | Use the sliders button to filter by VGM header details. The `Advanced` tag enables all selected conditions; remove it to disable them. |
 | Clear button | Removes all search text and tags. |
 
-Search text and tags are saved on exit and restored on startup. An invalid saved
-search is cleared with a notification. A restored NanoDrive tag remains active
-while disconnected and matches no tracks until a NanoDrive is connected.
+- VGM version uses an exact match; select a version or `Any`.
+- Search text and tags are restored on startup, except `Advanced`. Invalid
+  saved searches are cleared with a notification.
+- A restored `NanoDrive` tag matches no tracks while disconnected.
+- Advanced conditions are retained separately. Matching library files are
+  re-read during search, with progress and read errors reported.
+- **Clear conditions** resets the dialog; apply to save the reset and remove
+  the `Advanced` tag.
 
 ### Selection and actions
 

@@ -1,0 +1,327 @@
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use soundlog::vgm::header::VgmHeader;
+
+use crate::library;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedSearch {
+    pub version: Option<u32>,
+    pub t6w28: Option<bool>,
+    pub ym2610b: Option<bool>,
+    pub fds: Option<bool>,
+    pub es5506: Option<bool>,
+    pub ym2612_clock_reused: bool,
+    pub ym2151_clock_reused: bool,
+    pub extra_clocks: Option<bool>,
+    pub extra_volumes: Option<bool>,
+}
+
+impl AdvancedSearch {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn matches_path(&self, path: &Path) -> Result<bool> {
+        if library::track_format(path) != "VGM" {
+            return Ok(false);
+        }
+        let bytes = library::read_track(path)?;
+        let header = VgmHeader::from_bytes(&bytes).context("invalid VGM header")?;
+        if self
+            .version
+            .is_some_and(|version| version != header.version)
+        {
+            return Ok(false);
+        }
+        let misc = header.misc();
+        let option_matches = |expected: Option<bool>, actual: Option<bool>| {
+            expected.is_none_or(|expected| actual == Some(expected))
+        };
+        if !option_matches(self.t6w28, misc.t6w28_detected)
+            || !option_matches(self.ym2610b, misc.ym2610b_detected)
+            || !option_matches(self.fds, misc.fds_detected)
+            || !option_matches(self.es5506, misc.is_es5506)
+            || (self.ym2612_clock_reused
+                && !misc
+                    .use_ym2413_clock_for_ym2612
+                    .is_some_and(|clock| clock != 0))
+            || (self.ym2151_clock_reused
+                && !misc
+                    .use_ym2413_clock_for_ym2151
+                    .is_some_and(|clock| clock != 0))
+        {
+            return Ok(false);
+        }
+        if self.extra_clocks.is_some() || self.extra_volumes.is_some() {
+            let extra = header
+                .extra_header_from_bytes(&bytes)
+                .context("invalid VGM extra header")?;
+            if !option_matches(
+                self.extra_clocks,
+                Some(
+                    extra
+                        .as_ref()
+                        .is_some_and(|extra| !extra.chip_clocks.is_empty()),
+                ),
+            ) || !option_matches(
+                self.extra_volumes,
+                Some(
+                    extra
+                        .as_ref()
+                        .is_some_and(|extra| !extra.chip_volumes.is_empty()),
+                ),
+            ) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write;
+
+    use flate2::{Compression, write::GzEncoder};
+    use soundlog::chip::Chip;
+    use soundlog::vgm::VgmBuilder;
+    use soundlog::vgm::command::Instance;
+    use soundlog::vgm::header::{ChipClock, ChipId, ChipVolume, VgmExtraHeader};
+
+    use super::*;
+
+    #[test]
+    fn filters_by_exact_version_in_vgm_and_vgz() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut document = VgmBuilder::new().finalize();
+        document.header.version = 0x171;
+        let bytes = Vec::<u8>::try_from(document).unwrap();
+        for extension in ["vgm", "vgz"] {
+            let path = directory.path().join(format!("version.{extension}"));
+            let data = if extension == "vgz" {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(&bytes).unwrap();
+                encoder.finish().unwrap()
+            } else {
+                bytes.clone()
+            };
+            fs::write(&path, data).unwrap();
+            for (version, matches) in [(None, true), (Some(0x171), true), (Some(0x170), false)] {
+                let conditions = AdvancedSearch {
+                    version,
+                    extra_clocks: Some(false),
+                    ..Default::default()
+                };
+                assert_eq!(conditions.matches_path(&path).unwrap(), matches);
+            }
+            assert!(
+                !AdvancedSearch {
+                    version: Some(0x171),
+                    extra_clocks: Some(true),
+                    ..Default::default()
+                }
+                .matches_path(&path)
+                .unwrap()
+            );
+        }
+        assert!(
+            !AdvancedSearch {
+                version: Some(0x171),
+                ..Default::default()
+            }
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn searches_fresh_vgm_and_vgz_headers() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ym2151, Instance::Primary, 3_579_545);
+        builder.register_chip(Chip::Ym2151, Instance::Secondary, 3_579_545);
+        builder.register_chip(Chip::NesApu, Instance::Primary, 1_789_773);
+        builder.set_extra_header(VgmExtraHeader {
+            chip_clocks: vec![ChipClock::new(ChipId::Ym2151, 3_579_545)],
+            chip_volumes: vec![ChipVolume::new(ChipId::Ym2151, Instance::Primary, 256)],
+            ..Default::default()
+        });
+        let mut document = builder.finalize();
+        document.header.nes_apu_clock |= 0x8000_0000;
+        let bytes = Vec::<u8>::try_from(document).unwrap();
+        let conditions = AdvancedSearch {
+            fds: Some(true),
+            extra_clocks: Some(true),
+            extra_volumes: Some(true),
+            ..Default::default()
+        };
+        for extension in ["vgm", "vgz"] {
+            let path = directory.path().join(format!("track.{extension}"));
+            let data = if extension == "vgz" {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(&bytes).unwrap();
+                encoder.finish().unwrap()
+            } else {
+                bytes.clone()
+            };
+            fs::write(&path, data).unwrap();
+            assert!(conditions.matches_path(&path).unwrap());
+            let mut without_fds = conditions.clone();
+            without_fds.fds = Some(false);
+            assert!(!without_fds.matches_path(&path).unwrap());
+            for conditions in [
+                AdvancedSearch {
+                    extra_clocks: Some(false),
+                    ..Default::default()
+                },
+                AdvancedSearch {
+                    extra_volumes: Some(false),
+                    ..Default::default()
+                },
+            ] {
+                assert!(!conditions.matches_path(&path).unwrap());
+            }
+        }
+
+        let path = directory.path().join("track.vgm");
+        fs::write(
+            &path,
+            Vec::<u8>::try_from(VgmBuilder::new().finalize()).unwrap(),
+        )
+        .unwrap();
+        assert!(!conditions.matches_path(&path).unwrap());
+    }
+
+    #[test]
+    fn distinguishes_absent_unknown_and_non_vgm() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("track.vgm");
+        fs::write(
+            &path,
+            Vec::<u8>::try_from(VgmBuilder::new().finalize()).unwrap(),
+        )
+        .unwrap();
+        let absent = AdvancedSearch {
+            extra_clocks: Some(false),
+            extra_volumes: Some(false),
+            ..Default::default()
+        };
+        assert!(absent.matches_path(&path).unwrap());
+        assert!(
+            !AdvancedSearch {
+                fds: Some(false),
+                ..Default::default()
+            }
+            .matches_path(&path)
+            .unwrap()
+        );
+        assert!(
+            !absent
+                .matches_path(&directory.path().join("track.mdx"))
+                .unwrap()
+        );
+        fs::write(&path, b"invalid").unwrap();
+        assert!(absent.matches_path(&path).is_err());
+    }
+
+    #[test]
+    fn extra_clock_and_volume_conditions_are_independent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("extra.vgm");
+        for (clocks, volumes) in [(true, false), (false, true)] {
+            let mut builder = VgmBuilder::new();
+            builder.set_extra_header(VgmExtraHeader {
+                chip_clocks: if clocks {
+                    vec![ChipClock::new(ChipId::Ym2151, 3_579_545)]
+                } else {
+                    Vec::new()
+                },
+                chip_volumes: if volumes {
+                    vec![ChipVolume::new(ChipId::Ym2151, Instance::Primary, 256)]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            });
+            fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+            let conditions = AdvancedSearch {
+                extra_clocks: Some(clocks),
+                extra_volumes: Some(volumes),
+                ..Default::default()
+            };
+            assert!(conditions.matches_path(&path).unwrap());
+        }
+    }
+
+    #[test]
+    fn persists_conditions_independently_of_the_active_tag() {
+        let conditions = AdvancedSearch {
+            version: Some(0x171),
+            extra_volumes: Some(false),
+            ..Default::default()
+        };
+        let config = library::Config {
+            advanced_search: conditions.clone(),
+            music_search: None,
+            ..Default::default()
+        };
+        let restored: library::Config =
+            serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.advanced_search, conditions);
+        assert_eq!(restored.music_search, None);
+    }
+
+    #[test]
+    fn ignores_removed_conditions_when_restoring_settings() {
+        let config: library::Config = serde_json::from_value(serde_json::json!({
+            "directories": [],
+            "playlist": [],
+            "advanced_search": {
+                "chips": {"YM2151": "TwoOrMore"},
+                "extra_header": true,
+                "extra_clocks": false,
+                "extra_volumes": true
+            }
+        }))
+        .unwrap();
+        assert_eq!(config.advanced_search.extra_clocks, Some(false));
+        assert_eq!(config.advanced_search.extra_volumes, Some(true));
+        assert!(!config.advanced_search.is_empty());
+        let serialized = serde_json::to_value(&config.advanced_search).unwrap();
+        assert!(serialized.get("chips").is_none());
+        assert!(serialized.get("extra_header").is_none());
+        let removed_only: AdvancedSearch =
+            serde_json::from_value(serde_json::json!({"extra_header": true})).unwrap();
+        assert!(removed_only.is_empty());
+    }
+
+    #[test]
+    fn legacy_clock_reuse_uses_header_interpretation() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.vgm");
+        let mut document = VgmBuilder::new().finalize();
+        document.header.version = 0x101;
+        document.header.ym2413_clock = 7_670_454;
+        fs::write(&path, Vec::<u8>::try_from(document).unwrap()).unwrap();
+        assert!(
+            AdvancedSearch {
+                ym2612_clock_reused: true,
+                ..Default::default()
+            }
+            .matches_path(&path)
+            .unwrap()
+        );
+        assert!(
+            !AdvancedSearch {
+                ym2151_clock_reused: true,
+                ..Default::default()
+            }
+            .matches_path(&path)
+            .unwrap()
+        );
+    }
+}

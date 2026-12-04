@@ -1,3 +1,4 @@
+mod advanced_search;
 mod devices;
 mod devices_view;
 mod library_scan;
@@ -15,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -191,6 +193,12 @@ struct AlbumAnimation {
     to: f32,
 }
 
+struct AdvancedSearchProgress {
+    total: usize,
+    completed: Arc<AtomicUsize>,
+    displayed: usize,
+}
+
 impl AlbumAnimation {
     fn progress(&self, elapsed: Duration) -> f32 {
         let t = (elapsed.as_secs_f32() / ALBUM_ANIMATION_DURATION.as_secs_f32()).clamp(0., 1.);
@@ -354,6 +362,8 @@ struct AppView {
     panel_state: Entity<ResizableState>,
     keep_side_widths: Option<bool>,
     query: Entity<InputState>,
+    advanced_search_generation: Arc<AtomicU64>,
+    advanced_search_progress: Option<AdvancedSearchProgress>,
     available_chips: Vec<&'static str>,
     available_systems: Vec<String>,
     suggestion_index: usize,
@@ -591,6 +601,8 @@ impl AppView {
             panel_state: cx.new(|_| ResizableState::default()),
             keep_side_widths: None,
             query,
+            advanced_search_generation: Arc::new(AtomicU64::new(0)),
+            advanced_search_progress: None,
             available_chips: Vec::new(),
             available_systems: Vec::new(),
             suggestion_index: 0,
@@ -743,14 +755,77 @@ impl AppView {
     fn update_filter(&mut self, cx: &mut Context<Self>) {
         self.album_animation = None;
         let input = self.query.read(cx);
-        let (query, chips) = search_terms(&input.value(), input.tokens());
-        self.filtered_tracks = library::filter_indices_for_music(
+        let (query, mut chips) = search_terms(&input.value(), input.tokens());
+        let advanced = chips.iter().any(|tag| tag == search::ADVANCED_TAG);
+        chips.retain(|tag| tag != search::ADVANCED_TAG);
+        let indices = library::filter_indices_for_music(
             &self.tracks,
             &query,
             self.selected_directory.as_deref(),
             &chips,
             &nanodrive_chips(&self.device_status),
         );
+        let generation = self
+            .advanced_search_generation
+            .fetch_add(1, Ordering::Relaxed)
+            + 1;
+        self.advanced_search_progress = None;
+        if advanced && !self.config.advanced_search.is_empty() && !indices.is_empty() {
+            let candidates: Vec<_> = indices
+                .into_iter()
+                .map(|index| (index, self.tracks[index].path.clone()))
+                .collect();
+            let conditions = self.config.advanced_search.clone();
+            let current = self.advanced_search_generation.clone();
+            let completed = Arc::new(AtomicUsize::new(0));
+            self.advanced_search_progress = Some(AdvancedSearchProgress {
+                total: candidates.len(),
+                completed: completed.clone(),
+                displayed: 0,
+            });
+            self.filtered_tracks.clear();
+            self.rebuild_music_rows();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let result = cx
+                    .background_spawn(async move {
+                        search::scan_advanced(
+                            &candidates,
+                            &conditions,
+                            || current.load(Ordering::Relaxed) != generation,
+                            |count| completed.store(count, Ordering::Relaxed),
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.advanced_search_generation.load(Ordering::Relaxed) != generation {
+                        return;
+                    }
+                    if let Some((matches, errors)) = result {
+                        view.advanced_search_progress = None;
+                        view.set_filtered_tracks(matches);
+                        if !errors.is_empty() {
+                            view.pending_errors
+                                .push(notification::error_details_notification(
+                                    "Advanced search errors",
+                                    format!("{} files could not be searched", errors.len()),
+                                    errors,
+                                ));
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.set_filtered_tracks(indices);
+        }
+    }
+
+    fn set_filtered_tracks(&mut self, indices: Vec<usize>) {
+        self.filtered_tracks = indices;
         self.rebuild_music_rows();
         if !self.selected_tracks.is_empty() || self.track_anchor.is_some() {
             let visible: HashSet<_> = self
@@ -1814,6 +1889,13 @@ impl AppView {
 
     // Event polling.
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(progress) = &mut self.advanced_search_progress {
+            let completed = progress.completed.load(Ordering::Relaxed);
+            if progress.displayed != completed {
+                progress.displayed = completed;
+                cx.notify();
+            }
+        }
         self.poll_window(window, cx);
         self.poll_mame(cx);
         self.poll_devices(window, cx);

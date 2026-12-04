@@ -1,8 +1,40 @@
 use std::ops::Range;
+use std::path::PathBuf;
 
 use gpui_kit::component::input::{InlineToken, InlineTokenSpan, InputContent};
 
-use crate::library;
+use crate::{advanced_search::AdvancedSearch, library};
+
+pub(super) const ADVANCED_TAG: &str = "Advanced";
+
+pub(super) fn scan_advanced(
+    candidates: &[(usize, PathBuf)],
+    conditions: &AdvancedSearch,
+    is_cancelled: impl Fn() -> bool,
+    mut on_progress: impl FnMut(usize),
+) -> Option<(Vec<usize>, Vec<String>)> {
+    let mut matches = Vec::new();
+    let mut errors = Vec::new();
+    for (count, (index, path)) in candidates.iter().enumerate() {
+        if is_cancelled() {
+            return None;
+        }
+        match conditions.matches_path(path) {
+            Ok(true) => matches.push(*index),
+            Ok(false) => {}
+            Err(error) => errors.push(format!("{}: {error:#}", path.display())),
+        }
+        on_progress(count + 1);
+    }
+    Some((matches, errors))
+}
+
+pub(super) fn advanced_token_range(tokens: &[InlineTokenSpan]) -> Option<Range<usize>> {
+    tokens
+        .iter()
+        .find(|token| token.token().id().as_ref() == ADVANCED_TAG)
+        .map(InlineTokenSpan::range)
+}
 
 pub(super) fn search_terms(text: &str, tokens: &[InlineTokenSpan]) -> (String, Vec<String>) {
     if tokens.is_empty() {
@@ -26,22 +58,44 @@ pub(super) fn search_terms(text: &str, tokens: &[InlineTokenSpan]) -> (String, V
 }
 
 pub(super) fn snapshot_music_search(content: &InputContent) -> serde_json::Value {
-    let tokens: Vec<_> = content
-        .tokens()
-        .iter()
-        .map(|span| {
-            let range = span.range();
-            serde_json::json!({
-                "start": range.start,
-                "end": range.end,
+    let mut text = String::new();
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut removed_advanced = false;
+    for span in content.tokens() {
+        let range = span.range();
+        text.push_str(&content.text()[start..range.start]);
+        if span.token().id().as_ref() == ADVANCED_TAG {
+            text.push(' ');
+            removed_advanced = true;
+        } else {
+            let token_start = text.len();
+            text.push_str(&content.text()[range.clone()]);
+            tokens.push(serde_json::json!({
+                "start": token_start,
+                "end": text.len(),
                 "id": span.token().id().as_ref(),
-            })
-        })
-        .collect();
-    serde_json::json!({ "text": content.text().as_ref(), "tokens": tokens })
+            }));
+        }
+        start = range.end;
+    }
+    text.push_str(&content.text()[start..]);
+    if removed_advanced && tokens.is_empty() {
+        text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    serde_json::json!({ "text": text, "tokens": tokens })
 }
 
 pub(super) fn restore_music_search(value: &serde_json::Value) -> Result<InputContent, String> {
+    let content = parse_music_search(value)?;
+    if advanced_token_range(content.tokens()).is_some() {
+        parse_music_search(&snapshot_music_search(&content))
+    } else {
+        Ok(content)
+    }
+}
+
+fn parse_music_search(value: &serde_json::Value) -> Result<InputContent, String> {
     #[derive(serde::Deserialize)]
     struct SavedSearch {
         text: String,
@@ -175,6 +229,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn advanced_scan_reports_each_candidate_and_stops_when_cancelled() {
+        let directory = tempfile::tempdir().unwrap();
+        let valid = directory.path().join("valid.vgm");
+        let invalid = directory.path().join("invalid.vgm");
+        std::fs::write(
+            &valid,
+            Vec::<u8>::try_from(soundlog::vgm::VgmBuilder::new().finalize()).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&invalid, b"invalid").unwrap();
+        let candidates = vec![
+            (7, valid),
+            (8, invalid),
+            (9, directory.path().join("track.mdx")),
+        ];
+        let conditions = AdvancedSearch {
+            extra_clocks: Some(false),
+            ..Default::default()
+        };
+        let mut updates = Vec::new();
+        let (matches, errors) = scan_advanced(
+            &candidates,
+            &conditions,
+            || false,
+            |count| updates.push(count),
+        )
+        .unwrap();
+        assert_eq!(matches, [7]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(updates, [1, 2, 3]);
+
+        let completed = std::cell::Cell::new(0);
+        assert!(
+            scan_advanced(
+                &candidates,
+                &conditions,
+                || completed.get() == 1,
+                |count| completed.set(count),
+            )
+            .is_none()
+        );
+        assert_eq!(completed.get(), 1);
+    }
+
+    #[test]
     fn chip_suggestions_match_at_the_cursor_and_skip_existing_tokens() {
         let chips = ["Sega PCM", "YM2151", "YM2612"];
         let systems = vec!["Mega Drive".to_owned(), "Sharp X68000".to_owned()];
@@ -304,6 +403,74 @@ mod tests {
         assert_eq!(
             search_terms("two  spaces", &[]),
             ("two  spaces".into(), vec![])
+        );
+    }
+
+    #[test]
+    fn advanced_token_is_not_restored_but_other_search_terms_are() {
+        let content = InputContent::new("game Advanced")
+            .with_token(
+                5..13,
+                InlineToken::new(super::ADVANCED_TAG, super::ADVANCED_TAG),
+            )
+            .unwrap();
+        let restored =
+            super::restore_music_search(&super::snapshot_music_search(&content)).unwrap();
+        assert_eq!(
+            search_terms(restored.text(), restored.tokens()),
+            ("game".into(), vec![])
+        );
+        assert_eq!(super::advanced_token_range(content.tokens()), Some(5..13));
+        assert_eq!(super::advanced_token_range(&[]), None);
+
+        let content = InputContent::new("曲 YM2151 Advanced VGM")
+            .with_token(4..10, InlineToken::new("YM2151", "YM2151"))
+            .unwrap()
+            .with_token(
+                11..19,
+                InlineToken::new(super::ADVANCED_TAG, super::ADVANCED_TAG),
+            )
+            .unwrap()
+            .with_token(20..23, InlineToken::new("VGM", "VGM"))
+            .unwrap();
+        assert_eq!(super::advanced_token_range(content.tokens()), Some(11..19));
+        let restored =
+            super::restore_music_search(&super::snapshot_music_search(&content)).unwrap();
+        assert_eq!(
+            search_terms(restored.text(), restored.tokens()),
+            ("曲".into(), vec!["YM2151".into(), "VGM".into()])
+        );
+
+        let legacy = serde_json::json!({
+            "text": "曲 YM2151 Advanced VGM",
+            "tokens": [
+                {"start": 4, "end": 10, "id": "YM2151"},
+                {"start": 11, "end": 19, "id": "Advanced"},
+                {"start": 20, "end": 23, "id": "VGM"}
+            ]
+        });
+        assert_eq!(super::restore_music_search(&legacy).unwrap(), restored);
+
+        let adjacent = InputContent::new("beforeAdvancedafter")
+            .with_token(
+                6..14,
+                InlineToken::new(super::ADVANCED_TAG, super::ADVANCED_TAG),
+            )
+            .unwrap();
+        let restored =
+            super::restore_music_search(&super::snapshot_music_search(&adjacent)).unwrap();
+        assert_eq!(restored.text().as_ref(), "before after");
+
+        let spaced = InputContent::new("game   music Advanced")
+            .with_token(
+                13..21,
+                InlineToken::new(super::ADVANCED_TAG, super::ADVANCED_TAG),
+            )
+            .unwrap();
+        let restored = super::restore_music_search(&super::snapshot_music_search(&spaced)).unwrap();
+        assert_eq!(
+            search_terms(restored.text(), restored.tokens()).0,
+            "game music"
         );
     }
 

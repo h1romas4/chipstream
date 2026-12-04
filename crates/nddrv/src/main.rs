@@ -1,4 +1,5 @@
 mod adapter;
+mod advanced_search;
 mod app;
 mod artwork;
 mod audio;

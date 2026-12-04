@@ -1,3 +1,4 @@
+use gpui_kit::component::progress::Progress;
 use gpui_kit::*;
 
 use super::{
@@ -16,6 +17,8 @@ use super::{
 impl AppView {
     fn search_input(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let suggestions = self.chip_suggestions(window, cx).map(|(_, chips)| chips);
+        let query = self.query.clone();
+        let has_query = !self.query.read(cx).value().is_empty();
         div()
             .flex()
             .flex_col()
@@ -44,12 +47,47 @@ impl AppView {
             }))
             .child(
                 Input::new(&self.query)
-                    .cleanable(true)
+                    .suffix(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(has_query, move |row| {
+                                row.child(
+                                    Button::new("clear-search")
+                                        .icon(assets::IconName::X)
+                                        .text()
+                                        .xsmall()
+                                        .tab_stop(false)
+                                        .accessibility_label("Clear search")
+                                        .on_click(move |_, window, cx| {
+                                            query.update(cx, |query, cx| {
+                                                query.clean(window, cx);
+                                                query.focus(window, cx);
+                                            });
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new("advanced-search")
+                                    .icon(assets::IconName::SlidersHorizontal)
+                                    .text()
+                                    .xsmall()
+                                    .tab_stop(false)
+                                    .tooltip("Advanced search")
+                                    .accessibility_label("Advanced search")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.open_advanced_search(window, cx)
+                                    })),
+                            ),
+                    )
                     .token(|token, _, _| {
                         let id = token.token().id();
                         let ymfm = ChipTag::is_ymfm_name(id.as_ref());
-                        let format =
-                            matches!(id.as_ref(), "MDX" | "VGM" | "XGM" | "S98" | "NanoDrive");
+                        let format = matches!(
+                            id.as_ref(),
+                            "MDX" | "VGM" | "XGM" | "S98" | "NanoDrive" | "Advanced"
+                        );
                         let system = id.starts_with(library::SYSTEM_SEARCH_TAG_PREFIX);
                         let (background, foreground) = if system {
                             (0x3e2f24, 0xe0c3a0)
@@ -71,6 +109,29 @@ impl AppView {
                         )
                     }),
             )
+            .when_some(self.advanced_search_progress.as_ref(), |input, progress| {
+                let completed = progress.displayed;
+                let total = progress.total;
+                input.child(
+                    div()
+                        .pt_1()
+                        .child(
+                            Progress::new("advanced-search-progress")
+                                .xsmall()
+                                .color(rgb(ACCENT_COLOR))
+                                .loading(completed == 0)
+                                .value(completed as f32 * 100. / total as f32)
+                                .accessibility_label(format!(
+                                    "Searching files: {completed} of {total}"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(format!("Searching {completed}/{total}")),
+                        ),
+                )
+            })
             .when_some(suggestions, |input, chips| {
                 input.child(
                     div()

@@ -880,6 +880,8 @@ pub struct Config {
     #[serde(default)]
     pub music_search: Option<serde_json::Value>,
     #[serde(default)]
+    pub advanced_search: crate::advanced_search::AdvancedSearch,
+    #[serde(default)]
     pub selected_library_directory: Option<PathBuf>,
     #[serde(default)]
     pub music_all_albums_collapsed: bool,
@@ -901,6 +903,7 @@ impl Default for Config {
             vgm: VgmSettings::default(),
             window: None,
             music_search: None,
+            advanced_search: crate::advanced_search::AdvancedSearch::default(),
             selected_library_directory: None,
             music_all_albums_collapsed: false,
         }
@@ -2506,6 +2509,7 @@ mod tests {
             },
             window: None,
             music_search: None,
+            advanced_search: Default::default(),
             selected_library_directory: None,
             music_all_albums_collapsed: false,
         };
