@@ -273,7 +273,7 @@ fn backend_settings(chip: &Chip, header: &VgmHeader) -> ChipBackendSettings {
             })
         }
         Chip::Okim6295 => ChipBackendSettings::Okim6295 {
-            pin7_high: header.okim6295_clock & 0x8000_0000 != 0,
+            pin7_high: header.misc().okim6295_pin7_high == Some(true),
         },
         Chip::C140 => ChipBackendSettings::C140(match u8::from(header.c140_chip_type) {
             0 => C140Variant::System2,
@@ -287,7 +287,7 @@ fn backend_settings(chip: &Chip, header: &VgmHeader) -> ChipBackendSettings {
             } else {
                 u32::from(header.c352_clock_divider) * 4
             },
-            disable_rear: header.c352_clock & 0x8000_0000 != 0,
+            disable_rear: header.misc().c352_disable_rear == Some(true),
         },
         Chip::Es5503 => ChipBackendSettings::Es5503 {
             output_channels: header.es5503_output_channels,
@@ -302,7 +302,7 @@ fn backend_settings(chip: &Chip, header: &VgmHeader) -> ChipBackendSettings {
             reserved_flags: header.k054539_flags.reserved,
         },
         Chip::Upd7759 => ChipBackendSettings::Upd7759 {
-            slave: header.upd7759_clock & 0x8000_0000 != 0,
+            slave: header.misc().upd7759_slave == Some(true),
         },
         Chip::SegaPcm => ChipBackendSettings::SegaPcm {
             bank_shift: header.spcm_interface as u8,

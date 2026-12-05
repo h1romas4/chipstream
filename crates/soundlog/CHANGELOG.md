@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Interpret chip-specific VGM clock flags through `VgmHeader::misc()` and
+  `ChipClockFlag`, including clocks from extra headers.
+
 ## v0.20.0
 
 ### Breaking API Changes

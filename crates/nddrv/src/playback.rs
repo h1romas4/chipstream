@@ -2882,6 +2882,7 @@ mod tests {
             WonderSwanRegSpec, WonderSwanSpec,
         };
         use soundlog::vgm::command::{DataBlock, WaitSamples};
+        use soundlog::vgm::header::{ChipClockFlag, ChipId};
 
         let cases = [
             (Chip::Rf5c68, 12_500_000),
@@ -2911,6 +2912,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let plan = RoutingPlan::new(&[], VgmSettings::default());
         for (index, (chip, clock)) in cases.into_iter().enumerate() {
+            let fds = chip == Chip::NesApu
+                && matches!(
+                    ChipClockFlag::from_raw(ChipId::NesApu, clock),
+                    Some(ChipClockFlag::NesFds(true))
+                );
             let mut builder = soundlog::vgm::VgmBuilder::new();
             builder.register_chip(chip.clone(), Instance::Primary, clock);
             if chip == Chip::Es5503 {
@@ -3050,7 +3056,7 @@ mod tests {
                         .add_chip_write(Instance::Primary, WonderSwanRegSpec { register, value });
                 }
             }
-            if clock & 0x8000_0000 != 0 {
+            if fds {
                 for (register, value) in [
                     (0x89, 128),
                     (0x40, 63),
@@ -3097,7 +3103,7 @@ mod tests {
                     | Chip::Es5506U8
                     | Chip::GbDmg
                     | Chip::WonderSwan
-            ) || clock & 0x8000_0000 != 0
+            ) || fds
             {
                 assert!(
                     block.frames().iter().any(|frame| frame[0].abs() > 0.001),

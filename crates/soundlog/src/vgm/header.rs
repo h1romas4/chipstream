@@ -1751,7 +1751,7 @@ impl VgmHeader {
         push(self.es5503_clock, chip::Chip::Es5503);
         push(
             self.es5506_clock,
-            if self.es5506_clock & 0x8000_0000 != 0 {
+            if misc.is_es5506 == Some(true) {
                 chip::Chip::Es5506U8
             } else {
                 chip::Chip::Es5505
@@ -2053,6 +2053,82 @@ pub enum ChipId {
     Unknown(u8),
 }
 
+/// Meaning and value of bit 31 in a VGM chip clock.
+///
+/// The boolean is the stored bit value; it does not establish that the chip
+/// exists or that the remaining clock and dual-chip flags form a valid setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipClockFlag {
+    /// SN76489 clock: T6W28 mode, used together with the dual-chip flag.
+    T6w28(bool),
+    /// YM2413 clock: VRC7 instead of YM2413.
+    Vrc7(bool),
+    /// YM2612 clock: YM3438 instead of YM2612.
+    Ym3438(bool),
+    /// YM2151 clock: YM2164 instead of YM2151.
+    Ym2164(bool),
+    /// YM2610 clock: YM2610B instead of YM2610.
+    Ym2610b(bool),
+    /// YM3812 clock: hard-pan the two chips left and right.
+    Ym3812Stereo(bool),
+    /// NES APU clock: FDS expansion audio enabled.
+    NesFds(bool),
+    /// uPD7759 clock: slave rather than standalone mode.
+    Upd7759Slave(bool),
+    /// OKIM6295 clock: pin 7 is high.
+    Okim6295Pin7High(bool),
+    /// K051649 clock: K052539 rather than K051649.
+    K052539(bool),
+    /// ES550x clock: ES5506 rather than ES5505.
+    Es5506(bool),
+    /// C352 clock: disable rear outputs.
+    C352DisableRear(bool),
+}
+
+impl ChipClockFlag {
+    /// Decode bit 31 for a chip with a defined VGM clock flag.
+    ///
+    /// Returns `None` for chip IDs without a defined flag, including unknown
+    /// IDs. A zero clock still yields a clear flag for a supported chip; use
+    /// the clock frequency and header context separately to determine presence.
+    pub fn from_raw(chip_id: ChipId, clock: u32) -> Option<Self> {
+        let set = clock & 0x8000_0000 != 0;
+        Some(match chip_id {
+            ChipId::Sn76489 => Self::T6w28(set),
+            ChipId::Ym2413 => Self::Vrc7(set),
+            ChipId::Ym2612 => Self::Ym3438(set),
+            ChipId::Ym2151 => Self::Ym2164(set),
+            ChipId::Ym2610 => Self::Ym2610b(set),
+            ChipId::Ym3812 => Self::Ym3812Stereo(set),
+            ChipId::NesApu => Self::NesFds(set),
+            ChipId::Upd7759 => Self::Upd7759Slave(set),
+            ChipId::Okim6295 => Self::Okim6295Pin7High(set),
+            ChipId::K051649 => Self::K052539(set),
+            ChipId::Es5506 => Self::Es5506(set),
+            ChipId::C352 => Self::C352DisableRear(set),
+            _ => return None,
+        })
+    }
+
+    /// Return the stored state of bit 31.
+    pub fn is_set(self) -> bool {
+        match self {
+            Self::T6w28(set)
+            | Self::Vrc7(set)
+            | Self::Ym3438(set)
+            | Self::Ym2164(set)
+            | Self::Ym2610b(set)
+            | Self::Ym3812Stereo(set)
+            | Self::NesFds(set)
+            | Self::Upd7759Slave(set)
+            | Self::Okim6295Pin7High(set)
+            | Self::K052539(set)
+            | Self::Es5506(set)
+            | Self::C352DisableRear(set) => set,
+        }
+    }
+}
+
 impl ChipId {
     /// Create a `ChipId` from a raw u8 as stored in VGM extra-header and DAC Stream.
     /// This number is clock-order in VGM header.
@@ -2215,6 +2291,11 @@ impl ChipClock {
             },
             clock,
         }
+    }
+
+    /// Interpret this entry's chip-specific bit 31, if defined.
+    pub fn flag(&self) -> Option<ChipClockFlag> {
+        ChipClockFlag::from_raw(self.chip_id, self.clock)
     }
 }
 
@@ -2475,8 +2556,14 @@ impl VgmExtraHeader {
 /// stored clock/flag bit can change the effective meaning of another header field).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VgmHeaderMisc {
-    /// True when the header indicates the T6W28 PSG variant (Neo Geo Pocket).
+    /// State of the T6W28 bit; valid T6W28 headers also set the dual-chip bit.
     pub t6w28_detected: Option<bool>,
+    /// Whether the YM2413 clock selects VRC7.
+    pub vrc7_detected: Option<bool>,
+    /// Whether the YM2612 clock selects YM3438.
+    pub ym3438_detected: Option<bool>,
+    /// Whether the YM2151 clock selects YM2164.
+    pub ym2164_detected: Option<bool>,
     /// For old VGM versions (<= 1.01): when applicable, returns the YM2413
     /// clock value that should be used for YM2612. `None` = not applicable or
     /// undetermined, `Some(0)` = explicitly determined to not apply,
@@ -2488,20 +2575,31 @@ pub struct VgmHeaderMisc {
     pub use_ym2413_clock_for_ym2151: Option<u32>,
     /// Whether the YM2610 is the 'B' variant (bit 31 convention).
     pub ym2610b_detected: Option<bool>,
+    /// Whether the YM3812 clock requests hard-panned dual OPL2.
+    pub ym3812_stereo: Option<bool>,
     /// Whether the FDS sound addon is present/enabled (bit 31 convention).
     pub fds_detected: Option<bool>,
+    /// Whether the uPD7759 is in slave mode.
+    pub upd7759_slave: Option<bool>,
+    /// Whether the OKIM6295 pin 7 is high.
+    pub okim6295_pin7_high: Option<bool>,
+    /// Whether the K051649 clock selects K052539.
+    pub k052539_detected: Option<bool>,
     /// Whether the chip is ES5506 (bit 31 set) or ES5505 (bit 31 clear).
     /// `Some(true)` means ES5506, `Some(false)` means ES5505.
     pub is_es5506: Option<bool>,
+    /// Whether the C352 rear outputs are disabled.
+    pub c352_disable_rear: Option<bool>,
 }
 
 impl VgmHeader {
     /// Produce a `VgmHeaderMisc` by deriving interpretation hints from the raw header.
     ///
-    /// This is intentionally conservative: fields are `None` when the header
-    /// doesn't provide information for the given interpretation. Where the
-    /// header encodes a variant via the high bit (0x8000_0000) of a stored
-    /// clock field, this method exposes that as `Some(true/false)`.
+    /// Clock-flag fields are `None` if the corresponding raw main-header clock
+    /// is zero; otherwise they report the stored bit, even if the frequency is
+    /// zero or other flags make the configuration invalid. Extra-header
+    /// overrides are not applied. Use [`ChipClockFlag::from_raw`] to interpret
+    /// an effective per-instance clock after applying an override.
     pub fn misc(&self) -> VgmHeaderMisc {
         let mut misc = VgmHeaderMisc::default();
 
@@ -2534,27 +2632,23 @@ impl VgmHeader {
             }
         }
 
-        // YM2610B: bit 31 on the stored ym2610b_clock indicates B variant when present.
-        if self.ym2610b_clock != 0 {
-            misc.ym2610b_detected = Some((self.ym2610b_clock & 0x8000_0000) != 0);
-        }
-
-        // FDS addon: encoded in the NES APU clock high bit in some files.
-        if self.nes_apu_clock != 0 {
-            misc.fds_detected = Some((self.nes_apu_clock & 0x8000_0000) != 0);
-        }
-
-        // ES5506 vs ES5505: bit 31 of the ES550x clock selects the variant.
-        if self.es5506_clock != 0 {
-            misc.is_es5506 = Some((self.es5506_clock & 0x8000_0000) != 0);
-        }
-
-        // T6W28 detection: the SN76489 clock's high bit (0x8000_0000) is used as
-        // a dual-chip indicator for the T6W28 PSG variant. When the SN76489 clock
-        // field is present, expose the high-bit as the detected flag.
-        if self.sn76489_clock != 0 {
-            misc.t6w28_detected = Some((self.sn76489_clock & 0x8000_0000) != 0);
-        }
+        let flag = |chip, clock| {
+            (clock != 0)
+                .then(|| ChipClockFlag::from_raw(chip, clock).map(ChipClockFlag::is_set))
+                .flatten()
+        };
+        misc.t6w28_detected = flag(ChipId::Sn76489, self.sn76489_clock);
+        misc.vrc7_detected = flag(ChipId::Ym2413, self.ym2413_clock);
+        misc.ym3438_detected = flag(ChipId::Ym2612, self.ym2612_clock);
+        misc.ym2164_detected = flag(ChipId::Ym2151, self.ym2151_clock);
+        misc.ym2610b_detected = flag(ChipId::Ym2610, self.ym2610b_clock);
+        misc.ym3812_stereo = flag(ChipId::Ym3812, self.ym3812_clock);
+        misc.fds_detected = flag(ChipId::NesApu, self.nes_apu_clock);
+        misc.upd7759_slave = flag(ChipId::Upd7759, self.upd7759_clock);
+        misc.okim6295_pin7_high = flag(ChipId::Okim6295, self.okim6295_clock);
+        misc.k052539_detected = flag(ChipId::K051649, self.k051649_clock);
+        misc.is_es5506 = flag(ChipId::Es5506, self.es5506_clock);
+        misc.c352_disable_rear = flag(ChipId::C352, self.c352_clock);
 
         misc
     }

@@ -64,6 +64,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## VGM clock flags
+
+For VGM clock flags, `header.misc()` interprets the main header only. To
+interpret a secondary chip's effective clock, apply any extra-header override
+first and use `ChipClockFlag::from_raw`:
+
+```rust
+use soundlog::chip::Chip;
+use soundlog::vgm::command::Instance;
+use soundlog::vgm::header::{ChipClockFlag, ChipId, VgmExtraHeader, VgmHeader};
+
+let header = VgmHeader {
+    ym2610b_clock: 0xc000_0000 | 8_000_000,
+    ..Default::default()
+};
+let extra = VgmExtraHeader::default();
+let clock = extra.chip_clock(ChipId::Ym2610, Instance::Secondary)
+    .unwrap_or(header.get_chip_clock(&Chip::Ym2610b));
+assert_eq!(ChipClockFlag::from_raw(ChipId::Ym2610, clock),
+    Some(ChipClockFlag::Ym2610b(true)));
+```
+
 ## VgmStream overview
 
 `VgmStream` processes commands incrementally on the VGM timeline.

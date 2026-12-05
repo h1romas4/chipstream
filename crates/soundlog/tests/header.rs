@@ -1,10 +1,129 @@
 use soundlog::chip::Chip;
 use soundlog::vgm::command::Instance;
 use soundlog::vgm::header::{
-    Ay8910ChipType, Ay8910Flags, C140ChipType, ChipClock, ChipId, ChipVolume, K054539Flags,
-    Okim6258Flags, Sn76489Feedback, Sn76489Flags, Sn76489ShiftRegisterWidth, Ym2203AyFlags,
-    Ym2608AyFlags,
+    Ay8910ChipType, Ay8910Flags, C140ChipType, ChipClock, ChipClockFlag, ChipId, ChipVolume,
+    K054539Flags, Okim6258Flags, Sn76489Feedback, Sn76489Flags, Sn76489ShiftRegisterWidth,
+    Ym2203AyFlags, Ym2608AyFlags,
 };
+
+#[test]
+fn clock_flags_decode_by_chip_and_preserve_both_bit_values() {
+    type FlagConstructor = fn(bool) -> ChipClockFlag;
+    let cases: [(ChipId, FlagConstructor); 12] = [
+        (ChipId::Sn76489, ChipClockFlag::T6w28),
+        (ChipId::Ym2413, ChipClockFlag::Vrc7),
+        (ChipId::Ym2612, ChipClockFlag::Ym3438),
+        (ChipId::Ym2151, ChipClockFlag::Ym2164),
+        (ChipId::Ym2610, ChipClockFlag::Ym2610b),
+        (ChipId::Ym3812, ChipClockFlag::Ym3812Stereo),
+        (ChipId::NesApu, ChipClockFlag::NesFds),
+        (ChipId::Upd7759, ChipClockFlag::Upd7759Slave),
+        (ChipId::Okim6295, ChipClockFlag::Okim6295Pin7High),
+        (ChipId::K051649, ChipClockFlag::K052539),
+        (ChipId::Es5506, ChipClockFlag::Es5506),
+        (ChipId::C352, ChipClockFlag::C352DisableRear),
+    ];
+    for (chip, variant) in cases {
+        for set in [false, true] {
+            let raw = 4_000_000 | 0x4000_0000 | if set { 0x8000_0000 } else { 0 };
+            let flag = ChipClockFlag::from_raw(chip, raw);
+            assert_eq!(flag, Some(variant(set)));
+            assert_eq!(flag.map(ChipClockFlag::is_set), Some(set));
+            assert_eq!(ChipClock::new(chip, raw).flag(), flag);
+        }
+    }
+    assert_eq!(
+        ChipClockFlag::from_raw(ChipId::Ym2413, 0),
+        Some(ChipClockFlag::Vrc7(false))
+    );
+    assert_eq!(ChipClockFlag::from_raw(ChipId::Ym2203, u32::MAX), None);
+    assert_eq!(
+        ChipClockFlag::from_raw(ChipId::Unknown(0xff), u32::MAX),
+        None
+    );
+}
+
+#[test]
+fn misc_exposes_main_header_clock_flags_and_absence() {
+    let mut header = soundlog::vgm::VgmHeader {
+        version: 0x171,
+        ..Default::default()
+    };
+    let absent = header.misc();
+    assert_eq!(absent.vrc7_detected, None);
+    assert_eq!(absent.ym3438_detected, None);
+    assert_eq!(absent.ym2164_detected, None);
+    assert_eq!(absent.ym3812_stereo, None);
+    assert_eq!(absent.upd7759_slave, None);
+    assert_eq!(absent.okim6295_pin7_high, None);
+    assert_eq!(absent.k052539_detected, None);
+    assert_eq!(absent.c352_disable_rear, None);
+
+    for set in [false, true] {
+        let raw = 4_000_000 | if set { 0x8000_0000 } else { 0 };
+        header.sn76489_clock = raw;
+        header.ym2413_clock = raw;
+        header.ym2612_clock = raw;
+        header.ym2151_clock = raw;
+        header.ym2610b_clock = raw;
+        header.ym3812_clock = raw;
+        header.nes_apu_clock = raw;
+        header.upd7759_clock = raw;
+        header.okim6295_clock = raw;
+        header.k051649_clock = raw;
+        header.es5506_clock = raw;
+        header.c352_clock = raw;
+        let misc = header.misc();
+        assert_eq!(
+            [
+                misc.t6w28_detected,
+                misc.vrc7_detected,
+                misc.ym3438_detected,
+                misc.ym2164_detected,
+                misc.ym2610b_detected,
+                misc.ym3812_stereo,
+                misc.fds_detected,
+                misc.upd7759_slave,
+                misc.okim6295_pin7_high,
+                misc.k052539_detected,
+                misc.is_es5506,
+                misc.c352_disable_rear,
+            ],
+            [Some(set); 12]
+        );
+    }
+}
+
+#[test]
+fn extra_clock_flag_can_override_secondary_without_changing_main_header() {
+    let mut builder = soundlog::VgmBuilder::new();
+    builder.register_chip(Chip::Ym2610b, Instance::Primary, 8_000_000);
+    builder.register_chip(Chip::Ym2610b, Instance::Secondary, 8_000_000);
+    builder.add_vgm_command(soundlog::vgm::command::WaitSamples(1));
+    let extra = soundlog::vgm::VgmExtraHeader {
+        chip_clocks: vec![ChipClock::new(ChipId::Ym2610, 8_000_000)],
+        ..Default::default()
+    };
+    builder.set_extra_header(extra);
+    let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
+    let parsed = soundlog::VgmDocument::try_from(bytes.as_slice()).unwrap();
+    let header = parsed.header;
+    let extra = parsed.extra_header.unwrap();
+    for (instance, expected) in [(Instance::Primary, true), (Instance::Secondary, false)] {
+        let raw = extra
+            .chip_clock(ChipId::Ym2610, instance)
+            .unwrap_or(header.ym2610b_clock);
+        assert_eq!(
+            ChipClockFlag::from_raw(ChipId::Ym2610, raw),
+            Some(ChipClockFlag::Ym2610b(expected))
+        );
+    }
+    assert_eq!(header.misc().ym2610b_detected, Some(true));
+    assert_eq!(
+        extra.chip_clocks[0].flag(),
+        Some(ChipClockFlag::Ym2610b(false))
+    );
+}
 
 #[test]
 fn clock_variant_and_dual_chip_flags_are_independent() {
