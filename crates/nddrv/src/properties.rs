@@ -1,0 +1,507 @@
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use soundlog::mdx::compat::normalize_mdx_for_playback;
+use soundlog::mdx::header::MdxHeader;
+use soundlog::meta::Gd3;
+use soundlog::s98::S98Document;
+use soundlog::vgm::header::VgmHeader;
+use soundlog::xgm::XgmDocument;
+
+use crate::library;
+
+pub struct Section {
+    pub title: String,
+    pub rows: Vec<(String, String)>,
+}
+
+impl Section {
+    fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, name: impl Into<String>, value: impl ToString) {
+        self.rows.push((name.into(), value.to_string()));
+    }
+
+    fn optional(&mut self, name: &str, value: &Option<String>) {
+        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+            self.add(name, value);
+        }
+    }
+}
+
+pub struct Properties {
+    pub sections: Vec<Section>,
+}
+
+pub fn read(path: &Path) -> Result<Properties> {
+    let size = fs::metadata(path)
+        .with_context(|| format!("read file information: {}", path.display()))?
+        .len();
+    let bytes = library::read_track(path)?;
+    let mut file = Section::new("File");
+    file.add("Path", path.display());
+    file.add("Format", library::track_format(path));
+    file.add("File size", format!("{size} bytes"));
+    file.add("Decoded size", format!("{} bytes", bytes.len()));
+    let mut sections = vec![file];
+    match library::track_format(path) {
+        "VGM" => vgm(&bytes, &mut sections)?,
+        "MDX" => mdx(&bytes, &mut sections)?,
+        "XGM" => xgm(&bytes, &mut sections)?,
+        "S98" => s98(&bytes, &mut sections)?,
+        format => bail!("Unsupported format: {format}"),
+    }
+    Ok(Properties { sections })
+}
+
+fn gd3_section(title: impl Into<String>, gd3: &Gd3) -> Section {
+    let mut section = Section::new(title);
+    section.add(
+        "GD3 version",
+        format!("{:x}.{:02x}", gd3.version >> 8, gd3.version & 0xff),
+    );
+    section.optional("Title (English)", &gd3.track_name_en);
+    section.optional("Title (original)", &gd3.track_name_origin);
+    section.optional("Game (English)", &gd3.game_name_en);
+    section.optional("Game (original)", &gd3.game_name_origin);
+    section.optional("System (English)", &gd3.system_name_en);
+    section.optional("System (original)", &gd3.system_name_origin);
+    section.optional("Author (English)", &gd3.author_name_en);
+    section.optional("Author (original)", &gd3.author_name_origin);
+    section.optional("Release date", &gd3.release_date);
+    section.optional("Creator", &gd3.creator);
+    section.optional("Notes", &gd3.notes);
+    section
+}
+
+fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
+    let header = VgmHeader::from_bytes(bytes).context("invalid VGM header")?;
+    let mut info = Section::new("VGM header");
+    info.add(
+        "Version",
+        format!("{:x}.{:02x}", header.version >> 8, header.version & 0xff),
+    );
+    info.add("Total samples (44,100 Hz)", header.total_samples);
+    info.add("Loop samples (44,100 Hz)", header.loop_samples);
+    info.add(
+        "Duration from samples",
+        sample_duration(header.total_samples),
+    );
+    if header.loop_offset != 0 {
+        info.add(
+            "Loop duration from samples",
+            sample_duration(header.loop_samples),
+        );
+    }
+    info.add("Recording rate", format!("{} Hz", header.sample_rate));
+    info.add("Data offset", format!("0x{:08X}", header.data_offset));
+    info.add("GD3 offset", format!("0x{:08X}", header.gd3_offset));
+    info.add("Loop offset", format!("0x{:08X}", header.loop_offset));
+    info.add("EOF offset", format!("0x{:08X}", header.eof_offset));
+    info.add("Volume modifier", header.volume_modifier);
+    info.add("Loop base", header.loop_base);
+    info.add("Loop modifier", header.loop_modifier);
+    info.add("SN76489 feedback", format!("{:?}", header.sn76489_feedback));
+    info.add(
+        "SN76489 shift width",
+        format!("{:?}", header.sn76489_shift_register_width),
+    );
+    info.add("SN76489 flags", format!("{:?}", header.sn76489_flags));
+    info.add(
+        "Sega PCM interface",
+        format!("0x{:08X}", header.spcm_interface),
+    );
+    info.add("AY chip type", format!("{:?}", header.ay_chip_type));
+    info.add("AY flags", format!("{:?}", header.ay8910_flags));
+    info.add(
+        "YM2203 AY flags",
+        format!("{:?}", header.ym2203_ay8910_flags),
+    );
+    info.add(
+        "YM2608 AY flags",
+        format!("{:?}", header.ym2608_ay8910_flags),
+    );
+    info.add("OKIM6258 flags", format!("{:?}", header.okim6258_flags));
+    info.add("K054539 flags", format!("{:?}", header.k054539_flags));
+    info.add("C140 type", format!("{:?}", header.c140_chip_type));
+    info.add("ES5503 output channels", header.es5503_output_channels);
+    info.add("ES5506 output channels", header.es5506_output_channels);
+    info.add("C352 clock divider", header.c352_clock_divider);
+    sections.push(info);
+
+    let mut chips = Section::new("VGM chip clocks");
+    let misc = header.misc();
+    for (instance, chip, _) in header.chip_instances() {
+        let clock = header.get_chip_clock(&chip) & 0x3fff_ffff;
+        let derived = clock == 0;
+        let clock = if derived {
+            match chip {
+                soundlog::chip::Chip::Ym2612 => misc.use_ym2413_clock_for_ym2612,
+                soundlog::chip::Chip::Ym2151 => misc.use_ym2413_clock_for_ym2151,
+                _ => None,
+            }
+            .unwrap_or(0)
+        } else {
+            clock
+        };
+        chips.add(
+            format!("{} ({instance:?})", library::Track::chip_name(&chip)),
+            format!(
+                "{clock} Hz ({})",
+                if derived { "heuristic" } else { "main header" }
+            ),
+        );
+    }
+    if chips.rows.is_empty() {
+        chips.add("Chips", "None");
+    }
+    sections.push(chips);
+    let mut details = Section::new("VGM interpretation");
+    for (label, value) in [
+        ("T6W28", misc.t6w28_detected),
+        ("YM2610B", misc.ym2610b_detected),
+        ("FDS", misc.fds_detected),
+        ("ES5506", misc.is_es5506),
+    ] {
+        details.add(
+            label,
+            value.map_or("Unknown", |v| if v { "Yes" } else { "No" }),
+        );
+    }
+    for (label, value) in [
+        (
+            "YM2612 clock reuse (heuristic)",
+            misc.use_ym2413_clock_for_ym2612,
+        ),
+        (
+            "YM2151 clock reuse (heuristic)",
+            misc.use_ym2413_clock_for_ym2151,
+        ),
+    ] {
+        details.add(
+            label,
+            value.map_or_else(|| "Not indicated".to_string(), |v| format!("{v} Hz")),
+        );
+    }
+    sections.push(details);
+    let mut extra_section = Section::new("VGM extra header");
+    if let Some(extra) = header
+        .extra_header_from_bytes(bytes)
+        .context("invalid VGM extra header")?
+    {
+        extra_section.add("Header size", format!("{} bytes", extra.header_size));
+        extra_section.add("Clock offset", format!("0x{:08X}", extra.chip_clock_offset));
+        extra_section.add("Volume offset", format!("0x{:08X}", extra.chip_vol_offset));
+        for entry in extra.chip_clocks {
+            extra_section.add(
+                format!("{:?} secondary clock", entry.chip_id),
+                format!(
+                    "{} Hz (raw 0x{:08X})",
+                    entry.clock & 0x3fff_ffff,
+                    entry.clock
+                ),
+            );
+        }
+        for entry in extra.chip_volumes {
+            extra_section.add(
+                format!("{:?} {:?} volume", entry.chip_id, entry.instance),
+                format!(
+                    "{} ({}, paired: {})",
+                    entry.volume,
+                    if entry.relative {
+                        "relative"
+                    } else {
+                        "absolute"
+                    },
+                    entry.paired_chip
+                ),
+            );
+        }
+    } else {
+        extra_section.add("Present", "No");
+    }
+    sections.push(extra_section);
+    if header.gd3_offset != 0 {
+        let start = header
+            .gd3_offset
+            .checked_add(0x14)
+            .context("GD3 offset overflow")? as usize;
+        let data = bytes.get(start..).context("GD3 offset exceeds file")?;
+        sections.push(gd3_section(
+            "GD3 metadata",
+            &Gd3::parse(data).context("invalid GD3")?,
+        ));
+    }
+    Ok(())
+}
+
+fn sample_duration(samples: u32) -> String {
+    let milliseconds = u64::from(samples) * 1_000 / 44_100;
+    format!(
+        "{}:{:02}.{:03}",
+        milliseconds / 60_000,
+        milliseconds / 1_000 % 60,
+        milliseconds % 1_000
+    )
+}
+
+fn mdx(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
+    let normalized = normalize_mdx_for_playback(bytes).map_err(anyhow::Error::msg)?;
+    let (header, _) = MdxHeader::parse(&normalized).context("invalid MDX header")?;
+    let mut info = Section::new("MDX header (playback-normalized)");
+    info.add("Title", &header.title);
+    info.add("PDX", header.pdx_name.as_deref().unwrap_or("None"));
+    info.add("Track slots", header.track_count());
+    info.add("Base offset", format!("0x{:X}", header.base_offset));
+    info.add(
+        "Tone data offset",
+        format!("0x{:X}", header.tone_data_offset),
+    );
+    for (index, offset) in header.track_offsets.iter().enumerate() {
+        info.add(
+            format!("Track {} offset", index + 1),
+            offset.map_or_else(|| "Absent".to_string(), |value| format!("0x{value:04X}")),
+        );
+    }
+    sections.push(info);
+    Ok(())
+}
+
+fn xgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
+    let document = XgmDocument::parse(bytes).context("invalid XGM")?;
+    let mut info = Section::new("XGM header");
+    info.add("Version", "1");
+    info.add("Timing", format!("{:?}", document.header.timing));
+    let chip_header = document.header.timing.vgm_header();
+    for chip in [soundlog::chip::Chip::Ym2612, soundlog::chip::Chip::Sn76489] {
+        info.add(
+            format!("{} clock (timing)", library::Track::chip_name(&chip)),
+            format!("{} Hz", chip_header.get_chip_clock(&chip)),
+        );
+    }
+    info.add("Tracks", document.tracks.len());
+    info.add(
+        "Sample bank",
+        format!("{} bytes", document.sample_data.len()),
+    );
+    info.add(
+        "Defined samples",
+        document.header.samples.iter().flatten().count(),
+    );
+    for (index, sample) in document.header.samples.iter().enumerate() {
+        if let Some(sample) = sample {
+            info.add(
+                format!("Sample {}", index + 1),
+                format!("offset 0x{:X}, {} bytes", sample.offset, sample.length),
+            );
+        }
+    }
+    sections.push(info);
+    for (index, track) in document.tracks.iter().enumerate() {
+        if let Some(gd3) = &track.gd3 {
+            sections.push(gd3_section(
+                format!("Track {} GD3 metadata", index + 1),
+                gd3,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn s98(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
+    let document = S98Document::parse(bytes).context("invalid S98")?;
+    let mut info = Section::new("S98 header");
+    info.add("Version", format!("{:?}", document.header.version));
+    info.add("Timer numerator (raw)", document.header.timer_numerator);
+    info.add("Timer denominator (raw)", document.header.timer_denominator);
+    info.add(
+        "Loop command index",
+        document
+            .loop_index
+            .map_or_else(|| "None".to_string(), |index| index.to_string()),
+    );
+    let implicit = document.header.devices.is_empty();
+    for (index, device) in document.header.effective_devices().iter().enumerate() {
+        info.add(
+            format!(
+                "Device {}{}",
+                index + 1,
+                if implicit { " (default)" } else { "" }
+            ),
+            format!(
+                "{:?}, {} Hz, pan 0x{:08X}, reserved 0x{:08X}",
+                device.kind, device.clock, device.pan, device.reserved
+            ),
+        );
+    }
+    sections.push(info);
+    if let Some(tag) = document.tag_text().context("invalid S98 tag")? {
+        let mut metadata = Section::new("S98 tags");
+        metadata.add("Tags", tag);
+        sections.push(metadata);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use flate2::{Compression, write::GzEncoder};
+    use soundlog::chip::Chip;
+    use soundlog::mdx::document::MdxBuilder;
+    use soundlog::s98::{S98Builder, S98Header, S98Version};
+    use soundlog::vgm::VgmBuilder;
+    use soundlog::vgm::command::Instance;
+    use soundlog::vgm::header::{ChipClock, ChipId, ChipVolume, VgmExtraHeader};
+    use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
+
+    use super::*;
+
+    fn value<'a>(properties: &'a Properties, section: &str, name: &str) -> &'a str {
+        properties
+            .sections
+            .iter()
+            .find(|s| s.title == section)
+            .unwrap()
+            .rows
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap()
+            .1
+            .as_str()
+    }
+
+    fn write_track(dir: &Path, extension: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = dir.join(format!("track.{extension}"));
+        let bytes = if matches!(extension, "vgz" | "xgz") {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(bytes).unwrap();
+            encoder.finish().unwrap()
+        } else {
+            bytes.to_vec()
+        };
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn vgm_properties_include_gd3_and_extra_entries_for_compressed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ym2151, Instance::Primary, 3_579_545);
+        builder.register_chip(Chip::Ym2151, Instance::Secondary, 3_579_545);
+        builder.set_gd3(Gd3 {
+            track_name_origin: Some("Original".into()),
+            creator: Some("Creator".into()),
+            ..Default::default()
+        });
+        builder.set_extra_header(VgmExtraHeader {
+            chip_clocks: vec![ChipClock::new(ChipId::Ym2151, 4_000_000)],
+            chip_volumes: vec![ChipVolume::new_relative(
+                ChipId::Ym2151,
+                Instance::Secondary,
+                128,
+            )],
+            ..Default::default()
+        });
+        let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        for extension in ["vgm", "vgz"] {
+            let path = write_track(dir.path(), extension, &bytes);
+            let info = read(&path).unwrap();
+            assert_eq!(
+                value(&info, "VGM chip clocks", "YM2151 (Primary)"),
+                "3579545 Hz (main header)"
+            );
+            assert_eq!(
+                value(&info, "VGM extra header", "Ym2151 secondary clock"),
+                "4000000 Hz (raw 0x003D0900)"
+            );
+            assert_eq!(
+                value(&info, "VGM extra header", "Ym2151 Secondary volume"),
+                "128 (relative, paired: false)"
+            );
+            assert_eq!(value(&info, "GD3 metadata", "Title (original)"), "Original");
+            assert_eq!(value(&info, "GD3 metadata", "Creator"), "Creator");
+        }
+        assert_eq!(sample_duration(44_100 * 61 + 22_050), "1:01.500");
+    }
+
+    #[test]
+    fn mdx_xgm_and_s98_properties_use_their_own_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mdx_builder = MdxBuilder::new();
+        mdx_builder
+            .set_title("MDX title")
+            .set_pdx_name(Some("bank"));
+        let path = write_track(
+            dir.path(),
+            "mdx",
+            &mdx_builder.finalize().unwrap().to_bytes().unwrap(),
+        );
+        let info = read(&path).unwrap();
+        assert_eq!(
+            value(&info, "MDX header (playback-normalized)", "Title"),
+            "MDX title"
+        );
+        assert_eq!(
+            value(&info, "MDX header (playback-normalized)", "PDX"),
+            "bank"
+        );
+
+        let mut xgm_builder = XgmBuilder::new(XgmTiming::Pal);
+        xgm_builder.set_sample(1, &[0; 256]).unwrap();
+        xgm_builder.add_track(XgmTrack {
+            commands: vec![XgmCommand::End],
+            gd3: Some(Gd3 {
+                track_name_en: Some("XGM title".into()),
+                ..Default::default()
+            }),
+        });
+        let bytes = xgm_builder.finalize().unwrap().to_bytes().unwrap();
+        for extension in ["xgm", "xgz"] {
+            let info = read(&write_track(dir.path(), extension, &bytes)).unwrap();
+            assert_eq!(value(&info, "XGM header", "Timing"), "Pal");
+            assert_eq!(
+                value(&info, "XGM header", "YM2612 clock (timing)"),
+                "7600489 Hz"
+            );
+            assert_eq!(
+                value(&info, "XGM header", "Sample 1"),
+                "offset 0x0, 256 bytes"
+            );
+            assert_eq!(
+                value(&info, "Track 1 GD3 metadata", "Title (English)"),
+                "XGM title"
+            );
+        }
+
+        let mut s98_builder = S98Builder::new(S98Header::new(S98Version::V3));
+        s98_builder.set_tag(b"[S98]title=S98 title".to_vec());
+        let bytes = s98_builder.finalize().unwrap().to_bytes().unwrap();
+        let info = read(&write_track(dir.path(), "s98", &bytes)).unwrap();
+        assert_eq!(value(&info, "S98 header", "Version"), "V3");
+        assert!(value(&info, "S98 header", "Device 1 (default)").contains("7987200 Hz"));
+        assert_eq!(value(&info, "S98 tags", "Tags"), "title=S98 title");
+    }
+
+    #[test]
+    fn missing_invalid_and_malformed_metadata_report_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read(&dir.path().join("missing.vgm")).is_err());
+        assert!(read(&write_track(dir.path(), "mdx", b"invalid")).is_err());
+        let mut bytes = Vec::<u8>::try_from(VgmBuilder::new().finalize()).unwrap();
+        bytes[0x14..0x18].copy_from_slice(&0xfffffff0_u32.to_le_bytes());
+        let error = read(&write_track(dir.path(), "vgm", &bytes))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("GD3 offset"), "{error}");
+    }
+}

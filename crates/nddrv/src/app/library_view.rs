@@ -1052,7 +1052,16 @@ impl AppView {
                     },
                 ));
                 if single {
+                    let property_path = menu_path.clone();
+                    let property_view = view.clone();
                     menu.item(copy_path_menu_item(menu_path.clone(), view.clone()))
+                        .item(
+                            PopupMenuItem::new("Properties").on_click(move |_, window, cx| {
+                                let _ = property_view.update(cx, |view, cx| {
+                                    view.open_properties(property_path.clone(), window, cx)
+                                });
+                            }),
+                        )
                 } else {
                     menu
                 }

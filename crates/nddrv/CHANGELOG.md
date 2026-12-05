@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add a file properties dialog for Music tracks.
+
 ## v0.20.0
 
 - Add advanced search for VGM header properties.

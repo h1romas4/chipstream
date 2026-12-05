@@ -10,6 +10,7 @@ mod library;
 mod mame;
 mod patchbay;
 mod playback;
+mod properties;
 mod recording;
 mod routing;
 mod update;

@@ -5,6 +5,7 @@ mod library_scan;
 mod library_view;
 mod notification;
 mod piano_view;
+mod properties;
 mod search;
 mod selection;
 mod settings_view;

@@ -110,12 +110,15 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Select all visible rows | Focus Music or Playlist and press Ctrl+A (Command+A on macOS) |
 | Add selected Music tracks to Playlist | Focus Music and press Enter |
 | Remove selected Playlist entries | Focus Playlist and press Delete |
-| Music context menu | Right-click a row to add selected tracks or copy its path. |
+| Music context menu | Right-click to add selected tracks; a single track also offers its path and properties. |
 | Playlist context menu | Right-click selected rows to remove them or clear the playlist. |
 
 Album rows animate when expanded or collapsed, unless reduced motion is enabled.
 
 Track Info shows available metadata and loads artwork from the track's folder.
+Properties reads the selected file again and displays file details and available
+format-specific headers, chip information, and metadata. Right-click a property
+to copy its value.
 
 For multi-track XGM files, NDDRV currently lists and plays the first track.
 XGZ is gzip-compressed XGM. Input and decompressed data are limited to 64 MiB;
