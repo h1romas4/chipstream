@@ -91,6 +91,8 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Clear button | Removes all search text and tags. |
 
 - VGM version uses an exact match; select a version or `Any`.
+- Clock-flag conditions inspect the main header, not extra-header overrides;
+  a selected state requires a nonzero raw clock field.
 - Search text and tags are restored on startup, except `Advanced`. Invalid
   saved searches are cleared with a notification.
 - A restored `NanoDrive` tag matches no tracks while disconnected.

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add a file properties dialog for Music tracks.
+- Add VGM clock-flag conditions to advanced search.
 
 ## v0.20.0
 

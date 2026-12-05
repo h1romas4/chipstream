@@ -11,9 +11,17 @@ use crate::library;
 pub struct AdvancedSearch {
     pub version: Option<u32>,
     pub t6w28: Option<bool>,
+    pub vrc7: Option<bool>,
+    pub ym3438: Option<bool>,
+    pub ym2164: Option<bool>,
     pub ym2610b: Option<bool>,
+    pub ym3812_stereo: Option<bool>,
     pub fds: Option<bool>,
+    pub upd7759_slave: Option<bool>,
+    pub okim6295_pin7_high: Option<bool>,
+    pub k052539: Option<bool>,
     pub es5506: Option<bool>,
+    pub c352_disable_rear: Option<bool>,
     pub ym2612_clock_reused: bool,
     pub ym2151_clock_reused: bool,
     pub extra_clocks: Option<bool>,
@@ -42,9 +50,17 @@ impl AdvancedSearch {
             expected.is_none_or(|expected| actual == Some(expected))
         };
         if !option_matches(self.t6w28, misc.t6w28_detected)
+            || !option_matches(self.vrc7, misc.vrc7_detected)
+            || !option_matches(self.ym3438, misc.ym3438_detected)
+            || !option_matches(self.ym2164, misc.ym2164_detected)
             || !option_matches(self.ym2610b, misc.ym2610b_detected)
+            || !option_matches(self.ym3812_stereo, misc.ym3812_stereo)
             || !option_matches(self.fds, misc.fds_detected)
+            || !option_matches(self.upd7759_slave, misc.upd7759_slave)
+            || !option_matches(self.okim6295_pin7_high, misc.okim6295_pin7_high)
+            || !option_matches(self.k052539, misc.k052539_detected)
             || !option_matches(self.es5506, misc.is_es5506)
+            || !option_matches(self.c352_disable_rear, misc.c352_disable_rear)
             || (self.ym2612_clock_reused
                 && !misc
                     .use_ym2413_clock_for_ym2612
@@ -94,6 +110,80 @@ mod tests {
     use soundlog::vgm::header::{ChipClock, ChipId, ChipVolume, VgmExtraHeader};
 
     use super::*;
+
+    #[test]
+    fn filters_new_clock_flags_by_main_header_state() {
+        type Condition = fn(&mut AdvancedSearch) -> &mut Option<bool>;
+        type Clock = fn(&mut VgmHeader) -> &mut u32;
+        let cases: [(Condition, Clock); 8] = [
+            (|s| &mut s.vrc7, |h| &mut h.ym2413_clock),
+            (|s| &mut s.ym3438, |h| &mut h.ym2612_clock),
+            (|s| &mut s.ym2164, |h| &mut h.ym2151_clock),
+            (|s| &mut s.ym3812_stereo, |h| &mut h.ym3812_clock),
+            (|s| &mut s.upd7759_slave, |h| &mut h.upd7759_clock),
+            (|s| &mut s.okim6295_pin7_high, |h| &mut h.okim6295_clock),
+            (|s| &mut s.k052539, |h| &mut h.k051649_clock),
+            (|s| &mut s.c352_disable_rear, |h| &mut h.c352_clock),
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("flags.vgm");
+        for (condition, clock) in cases {
+            for (raw, actual) in [
+                (0, None),
+                (4_000_000, Some(false)),
+                (0x8000_0000 | 4_000_000, Some(true)),
+                (0x8000_0000, Some(true)),
+            ] {
+                let mut document = VgmBuilder::new().finalize();
+                document.header.version = 0x171;
+                *clock(&mut document.header) = raw;
+                fs::write(&path, Vec::<u8>::try_from(document).unwrap()).unwrap();
+                for expected in [None, Some(false), Some(true)] {
+                    let mut search = AdvancedSearch::default();
+                    *condition(&mut search) = expected;
+                    assert_eq!(
+                        search.matches_path(&path).unwrap(),
+                        expected.is_none() || expected == actual,
+                        "raw={raw:#x}, expected={expected:?}"
+                    );
+                    let restored: AdvancedSearch =
+                        serde_json::from_slice(&serde_json::to_vec(&search).unwrap()).unwrap();
+                    assert_eq!(restored, search);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clock_flag_search_combines_conditions_and_ignores_extra_clock_overrides() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("flags.vgz");
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ym2151, Instance::Primary, 3_579_545);
+        builder.register_chip(Chip::Ym2151, Instance::Secondary, 3_579_545);
+        builder.set_extra_header(VgmExtraHeader {
+            chip_clocks: vec![ChipClock::new(ChipId::Ym2151, 0x8000_0000 | 3_579_545)],
+            ..Default::default()
+        });
+        let mut document = builder.finalize();
+        document.header.ym2413_clock = 0x8000_0000 | 3_579_545;
+        let bytes = Vec::<u8>::try_from(document).unwrap();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&bytes).unwrap();
+        fs::write(&path, encoder.finish().unwrap()).unwrap();
+
+        let mut search = AdvancedSearch {
+            vrc7: Some(true),
+            ym2164: Some(false),
+            ..Default::default()
+        };
+        assert!(search.matches_path(&path).unwrap());
+        search.ym2164 = Some(true);
+        assert!(!search.matches_path(&path).unwrap());
+        search.ym2164 = None;
+        search.vrc7 = Some(false);
+        assert!(!search.matches_path(&path).unwrap());
+    }
 
     #[test]
     fn filters_by_exact_version_in_vgm_and_vgz() {
