@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a Windows initial library scan tip to the empty-library message.
 - Prevent opening multiple library directory selection dialogs.
 - Add an advanced search condition for nonzero VGM Volume Modifier values.
 - Show the SHA-1 hash of the original file in Music properties.

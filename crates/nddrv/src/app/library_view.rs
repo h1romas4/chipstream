@@ -1380,7 +1380,36 @@ impl AppView {
                                                             )
                                                             .w_full()
                                                             .max_w_full()
-                                                            .child("Add a music folder."),
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_2()
+                                                                    .whitespace_normal()
+                                                                    .child("Add a music folder.")
+                                                                    .when(
+                                                                        cfg!(any(target_os = "windows", target_os = "linux")),
+                                                                        |content| {
+                                                                            content.child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_start()
+                                                                                    .gap_1()
+                                                                                    .text_xs()
+                                                                                    .child(
+                                                                                        div().mt(px(3.)).flex_shrink_0().child(
+                                                                                            Icon::new(assets::IconName::Lightbulb).size_3(),
+                                                                                        ),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div().flex_1().min_w_0().child(
+                                                                                            "Windows: If the initial scan is slow, restarting NDDRV or temporarily excluding a trusted music folder from Microsoft Defender may help. Remove the exclusion afterward.",
+                                                                                        ),
+                                                                                    ),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            ),
                                                     )
                                                     .child(
                                                         div().text_color(rgb(0xc792ea)).child(
