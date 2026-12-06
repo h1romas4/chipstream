@@ -91,6 +91,8 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Clear button | Removes all search text and tags. |
 
 - VGM version uses an exact match; select a version or `Any`.
+- Chip tags include VGM clock-selected variants as well as their base chip names;
+  secondary extra-header clock overrides are reflected.
 - Clock-flag conditions inspect the main header, not extra-header overrides;
   a selected state requires a nonzero raw clock field.
 - Search text and tags are restored on startup, except `Advanced`. Invalid
@@ -204,6 +206,8 @@ configuration.
 ## Piano Roll
 
 Open the full-window Piano Roll with the piano icon.
+Chip labels reflect VGM clock-selected variants per instance; they describe
+the file's requested chip, not a guarantee of hardware compatibility.
 
 | Control or display | Behavior |
 | --- | --- |
@@ -258,6 +262,7 @@ NanoDrive routing is experimental.
 
 | Topic | Behavior |
 | --- | --- |
+| Chip variants | Sequencer and emulation labels list clock-selected variants alongside their base chips. These are shared routing labels, not the current track's selected variant or a guarantee of hardware compatibility. |
 | Hardware audio | Comes from the device and must be mixed externally with software output. |
 | Timing | Best-effort; playback may not be sample-accurate. |
 | Pause | Unavailable while a hardware route is active. |

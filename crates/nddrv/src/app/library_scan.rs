@@ -160,7 +160,7 @@ impl AppView {
                 view.available_chips = view
                     .tracks
                     .iter()
-                    .flat_map(|track| track.chips.iter().map(|chip| chip.name))
+                    .flat_map(|track| track.chips.iter().flat_map(|chip| chip.search_names()))
                     .collect();
                 view.available_chips.sort_unstable();
                 view.available_chips.dedup();

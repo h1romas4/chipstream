@@ -3156,6 +3156,7 @@ mod tests {
             ymfm: matches!(name, "YM2151" | "YM2612"),
             ym2149_compatible: [false; 2],
             native_ay8910_compatible: [false; 2],
+            variant_names: [None; 2],
         };
         let devices = vec![
             Device {
@@ -3226,6 +3227,7 @@ mod tests {
         let hardware = GainSource {
             chip: Chip::Ym2151,
             instance: Instance::Primary,
+            variant_name: None,
             hardware: true,
             visual_only: false,
             target: Some(Target::Hardware {
@@ -3238,6 +3240,7 @@ mod tests {
         let software = GainSource {
             chip: Chip::Okim6258,
             instance: Instance::Primary,
+            variant_name: None,
             hardware: false,
             visual_only: false,
             target: Some(Target::Software {
@@ -3398,6 +3401,7 @@ mod tests {
         let mut source = GainSource {
             chip: Chip::Ay8910,
             instance: Instance::Primary,
+            variant_name: None,
             hardware: true,
             visual_only: false,
             target: Some(Target::Hardware {
@@ -3454,6 +3458,7 @@ mod tests {
         let hardware = GainSource {
             chip: Chip::Ay8910,
             instance: Instance::Primary,
+            variant_name: None,
             hardware: true,
             visual_only: false,
             target: Some(Target::Hardware {
@@ -3466,6 +3471,7 @@ mod tests {
         let software = GainSource {
             chip: Chip::Ay8910,
             instance: Instance::Secondary,
+            variant_name: None,
             hardware: false,
             visual_only: false,
             target: Some(Target::Software {
@@ -3632,6 +3638,7 @@ mod tests {
             ymfm: false,
             ym2149_compatible: [true; 2],
             native_ay8910_compatible: [true; 2],
+            variant_names: [None; 2],
         };
         let dual_ay = ChipTag {
             instances: 2,
@@ -3643,6 +3650,7 @@ mod tests {
             ymfm: false,
             ym2149_compatible: [false; 2],
             native_ay8910_compatible: [false; 2],
+            variant_names: [None; 2],
         };
         let ym = ChipTag {
             name: "YM2151",
@@ -3650,6 +3658,7 @@ mod tests {
             ymfm: true,
             ym2149_compatible: [false; 2],
             native_ay8910_compatible: [false; 2],
+            variant_names: [None; 2],
         };
         let capability = ndsif::CapabilityEntry {
             write_id: 0xa0,

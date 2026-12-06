@@ -41,6 +41,54 @@ pub struct ChipTag {
     pub ymfm: bool,
     pub ym2149_compatible: [bool; 2],
     pub native_ay8910_compatible: [bool; 2],
+    pub variant_names: [Option<&'static str>; 2],
+}
+
+const VGM_VARIANT_NAMES: [&str; 9] = [
+    "T6W28", "VRC7", "YM3438", "YM2164", "YM2610", "YM2610B", "K052539", "ES5505", "ES5506",
+];
+
+pub(crate) fn vgm_variant_name(
+    header: &VgmHeader,
+    extra: Option<&soundlog::VgmExtraHeader>,
+    chip: &Chip,
+    instance: soundlog::vgm::command::Instance,
+) -> Option<&'static str> {
+    use soundlog::vgm::header::{ChipClockFlag, ChipId};
+
+    let id = match chip {
+        Chip::Sn76489 => ChipId::Sn76489,
+        Chip::Ym2413 => ChipId::Ym2413,
+        Chip::Ym2612 => ChipId::Ym2612,
+        Chip::Ym2151 => ChipId::Ym2151,
+        Chip::Ym2610b => ChipId::Ym2610,
+        Chip::K051649 => ChipId::K051649,
+        Chip::Es5505 | Chip::Es5506U8 | Chip::Es5506U16 => ChipId::Es5506,
+        _ => return None,
+    };
+    let misc = header.misc();
+    let main_clock = match chip {
+        Chip::Ym2612 => misc
+            .use_ym2413_clock_for_ym2612
+            .unwrap_or(header.ym2612_clock),
+        Chip::Ym2151 => misc
+            .use_ym2413_clock_for_ym2151
+            .unwrap_or(header.ym2151_clock),
+        _ => header.get_chip_clock(chip),
+    };
+    let clock = extra
+        .and_then(|extra| extra.chip_clock(id, instance))
+        .unwrap_or(main_clock);
+    match ChipClockFlag::from_raw(id, clock)? {
+        ChipClockFlag::T6w28(true) => Some("T6W28"),
+        ChipClockFlag::Vrc7(true) => Some("VRC7"),
+        ChipClockFlag::Ym3438(true) => Some("YM3438"),
+        ChipClockFlag::Ym2164(true) => Some("YM2164"),
+        ChipClockFlag::Ym2610b(is_b) => Some(if is_b { "YM2610B" } else { "YM2610" }),
+        ChipClockFlag::K052539(true) => Some("K052539"),
+        ChipClockFlag::Es5506(is_5506) => Some(if is_5506 { "ES5506" } else { "ES5505" }),
+        _ => None,
+    }
 }
 
 fn cached_chip_name(name: &str) -> Result<&'static str> {
@@ -61,11 +109,13 @@ impl ChipTag {
             ymfm: YMFM_CHIPS.contains(chip),
             ym2149_compatible: [false; 2],
             native_ay8910_compatible: [false; 2],
+            variant_names: [None; 2],
         }
     }
 
     pub fn is_ymfm_name(name: &str) -> bool {
-        YMFM_CHIPS.iter().any(|chip| Track::chip_name(chip) == name)
+        matches!(name, "VRC7" | "YM3438" | "YM2164" | "YM2610" | "YM2610B")
+            || YMFM_CHIPS.iter().any(|chip| Track::chip_name(chip) == name)
     }
 
     pub fn software_supported(&self) -> bool {
@@ -82,6 +132,10 @@ impl ChipTag {
         } else {
             self.name.to_string()
         }
+    }
+
+    pub fn search_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        std::iter::once(self.name).chain(self.variant_names.iter().flatten().copied())
     }
 }
 
@@ -224,13 +278,9 @@ impl Track {
             Ok(chips)
         } else {
             let header = VgmHeader::from_bytes(bytes).context("invalid VGM header")?;
-            let extra = if header.ay8910_clock & 0x3fff_ffff != 0 {
-                header
-                    .extra_header_from_bytes(bytes)
-                    .context("invalid VGM extra header")?
-            } else {
-                None
-            };
+            let extra = header
+                .extra_header_from_bytes(bytes)
+                .context("invalid VGM extra header")?;
             Ok(Self::chips_from_header(&header, extra.as_ref()))
         }
     }
@@ -242,6 +292,7 @@ impl Track {
         let mut chips: Vec<ChipTag> = Vec::new();
         for (instance, chip, _) in header.chip_instances() {
             let mut tag = ChipTag::new(&chip);
+            tag.variant_names[instance as usize] = vgm_variant_name(header, extra, &chip, instance);
             if chip == Chip::Ay8910 {
                 use soundlog::vgm::header::ChipId;
                 let clock = extra
@@ -263,6 +314,7 @@ impl Track {
                     tag.ym2149_compatible[instance as usize];
                 existing.native_ay8910_compatible[instance as usize] =
                     tag.native_ay8910_compatible[instance as usize];
+                existing.variant_names[instance as usize] = tag.variant_names[instance as usize];
             } else {
                 chips.push(tag);
             }
@@ -393,9 +445,12 @@ pub fn filter_indices_with_chips(
     let mut indices = filter_indices(tracks, query, directory);
     if !chips.is_empty() {
         indices.retain(|&index| {
-            chips
-                .iter()
-                .all(|chip| tracks[index].chips.iter().any(|tag| tag.name == chip))
+            chips.iter().all(|chip| {
+                tracks[index]
+                    .chips
+                    .iter()
+                    .any(|tag| tag.search_names().any(|name| name == chip))
+            })
         });
     }
     indices
@@ -546,6 +601,8 @@ struct CachedChip {
     ymfm: bool,
     ym2149_compatible: [bool; 2],
     native_ay8910_compatible: [bool; 2],
+    #[serde(default)]
+    variant_names: [Option<String>; 2],
 }
 
 impl From<&ChipTag> for CachedChip {
@@ -556,6 +613,7 @@ impl From<&ChipTag> for CachedChip {
             ymfm: chip.ymfm,
             ym2149_compatible: chip.ym2149_compatible,
             native_ay8910_compatible: chip.native_ay8910_compatible,
+            variant_names: chip.variant_names.map(|name| name.map(str::to_owned)),
         }
     }
 }
@@ -564,12 +622,24 @@ impl TryFrom<CachedChip> for ChipTag {
     type Error = anyhow::Error;
 
     fn try_from(chip: CachedChip) -> Result<Self> {
+        let [primary, secondary] = chip.variant_names;
+        let resolve_variant = |name: Option<String>| {
+            name.map(|name| {
+                VGM_VARIANT_NAMES
+                    .iter()
+                    .copied()
+                    .find(|candidate| *candidate == name)
+                    .with_context(|| format!("unknown chip variant: {name}"))
+            })
+            .transpose()
+        };
         Ok(Self {
             name: cached_chip_name(&chip.name)?,
             instances: chip.instances,
             ymfm: chip.ymfm,
             ym2149_compatible: chip.ym2149_compatible,
             native_ay8910_compatible: chip.native_ay8910_compatible,
+            variant_names: [resolve_variant(primary)?, resolve_variant(secondary)?],
         })
     }
 }
@@ -582,7 +652,7 @@ struct LibraryCache {
     directories: Vec<DirectoryEntry>,
 }
 
-const LIBRARY_CACHE_VERSION: u32 = 2;
+const LIBRARY_CACHE_VERSION: u32 = 3;
 
 pub fn load_library_cache(path: &Path, roots: &[PathBuf]) -> Result<Option<ScanResult>> {
     let file = match File::open(path) {
@@ -1331,6 +1401,7 @@ mod tests {
         let mut scanned = scan(&roots);
         assert!(scanned.errors.is_empty());
         scanned.tracks[0].chips.push(ChipTag::new(&Chip::Ym2151));
+        scanned.tracks[0].chips[0].variant_names[0] = Some("YM2164");
         let mut ay = ChipTag::new(&Chip::Ay8910);
         ay.instances = 2;
         ay.ym2149_compatible = [true, false];
@@ -1404,6 +1475,29 @@ mod tests {
             .unwrap();
         fs::write(&path, encoder.finish().unwrap()).unwrap();
         assert!(load_library_cache(&path, &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn library_cache_rejects_previous_schema_with_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-cache.json.gz");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(br#"{"version":2,"roots":[],"tracks":[{"path":"song.vgm","metadata":{"title":null,"artist":null,"album":null,"system_name":null,"release_date":null,"comment":null},"original_metadata":null,"chips":[{"name":"YM2151","instances":1,"ymfm":true,"ym2149_compatible":[false,false],"native_ay8910_compatible":[false,false]}]}],"directories":[]}"#).unwrap();
+        fs::write(&path, encoder.finish().unwrap()).unwrap();
+        assert!(load_library_cache(&path, &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn library_cache_rejects_unknown_variant_names() {
+        let cached = CachedChip {
+            name: "YM2151".into(),
+            instances: 1,
+            ymfm: true,
+            ym2149_compatible: [false; 2],
+            native_ay8910_compatible: [false; 2],
+            variant_names: [Some("unknown".into()), None],
+        };
+        assert!(ChipTag::try_from(cached).is_err());
     }
 
     #[test]
@@ -2446,6 +2540,78 @@ mod tests {
         );
         assert!(Track::track_chips(b"broken", true).is_err());
         assert!(Track::track_chips(b"broken", false).is_err());
+    }
+
+    #[test]
+    fn variant_tags_match_effective_clocks_without_losing_base_names() {
+        use soundlog::vgm::command::Instance;
+        use soundlog::vgm::header::{ChipClock, ChipId};
+
+        for (chip, id, flag_name, clear_name) in [
+            (Chip::Sn76489, ChipId::Sn76489, "T6W28", None),
+            (Chip::Ym2413, ChipId::Ym2413, "VRC7", None),
+            (Chip::Ym2612, ChipId::Ym2612, "YM3438", None),
+            (Chip::Ym2151, ChipId::Ym2151, "YM2164", None),
+            (Chip::Ym2610b, ChipId::Ym2610, "YM2610B", Some("YM2610")),
+            (Chip::K051649, ChipId::K051649, "K052539", None),
+            (Chip::Es5506U8, ChipId::Es5506, "ES5506", Some("ES5505")),
+        ] {
+            let clock = 4_000_000;
+            let mut builder = soundlog::vgm::VgmBuilder::new();
+            builder.register_chip(chip.clone(), Instance::Primary, clock);
+            builder.register_chip(chip.clone(), Instance::Secondary, clock);
+            builder.set_extra_header(soundlog::VgmExtraHeader {
+                chip_clocks: vec![ChipClock::new(id, clock)],
+                ..Default::default()
+            });
+            let mut document = builder.finalize();
+            document
+                .header
+                .set_chip_clock(chip.clone(), Instance::Primary, clock | 0x8000_0000);
+            let bytes = Vec::<u8>::try_from(document).unwrap();
+            let tags = Track::track_chips(&bytes, false).unwrap();
+            assert_eq!(tags.len(), 1, "{chip:?}");
+            let tag = &tags[0];
+            assert_eq!(tag.variant_names, [Some(flag_name), clear_name], "{chip:?}");
+            let track = Track::new(PathBuf::from("music.vgm"), TrackMetadata::default(), tags);
+            for name in [Some(Track::chip_name(&chip)), Some(flag_name), clear_name]
+                .into_iter()
+                .flatten()
+            {
+                assert_eq!(
+                    filter_indices_with_chips(
+                        std::slice::from_ref(&track),
+                        "",
+                        None,
+                        &[name.into()]
+                    ),
+                    [0],
+                    "{chip:?}: {name}"
+                );
+            }
+
+            let mut document = soundlog::vgm::VgmDocument::parse(&bytes).unwrap();
+            let main_clock = match chip {
+                Chip::Sn76489 => &mut document.header.sn76489_clock,
+                Chip::Ym2413 => &mut document.header.ym2413_clock,
+                Chip::Ym2612 => &mut document.header.ym2612_clock,
+                Chip::Ym2151 => &mut document.header.ym2151_clock,
+                Chip::Ym2610b => &mut document.header.ym2610b_clock,
+                Chip::K051649 => &mut document.header.k051649_clock,
+                Chip::Es5506U8 => &mut document.header.es5506_clock,
+                _ => unreachable!(),
+            };
+            *main_clock &= !0x8000_0000;
+            document.extra_header.as_mut().unwrap().chip_clocks =
+                vec![ChipClock::new(id, clock | 0x8000_0000)];
+            let bytes = Vec::<u8>::try_from(document).unwrap();
+            let tags = Track::track_chips(&bytes, false).unwrap();
+            assert_eq!(
+                tags[0].variant_names,
+                [clear_name, Some(flag_name)],
+                "{chip:?}"
+            );
+        }
     }
 
     #[test]

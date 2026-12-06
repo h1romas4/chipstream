@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use super::{
     ACCENT_COLOR, AppView, Button, ButtonVariants, Chip, Disableable, FluentBuilder, GainPart,
-    HashSet, ScrollableElement, Slider, SliderValue, Tooltip, Track, VolumeMode, channel_mute,
+    HashSet, ScrollableElement, Slider, SliderValue, Tooltip, VolumeMode, channel_mute,
     error_notification, piano_channel_panel_height, piano_gain_panel_height,
     piano_gain_route_label, piano_route_label, piano_transition_ready, playback_progress,
     playback_time_parts, visualizer,
@@ -23,7 +23,7 @@ impl AppView {
                 let chip_id = visualizer::source_color_index(index, source.instance as u8);
                 let title = format!(
                     "{} #{}{}",
-                    Track::chip_name(&source.chip),
+                    source.display_name(),
                     source.instance as u8 + 1,
                     if source.visual_only {
                         " (visual only)"
@@ -96,7 +96,7 @@ impl AppView {
                                 .tooltip(if hidden { "Show notes" } else { "Hide notes" })
                                 .accessibility_label(format!(
                                     "{} instance {} channel {} notes",
-                                    Track::chip_name(&source.chip),
+                                    source.display_name(),
                                     source.instance as u8 + 1,
                                     color_channel + 1
                                 ))
@@ -183,7 +183,7 @@ impl AppView {
                                     })
                                     .accessibility_label(format!(
                                         "{} instance {} {} mute",
-                                        Track::chip_name(&source.chip),
+                                        source.display_name(),
                                         instance as u8 + 1,
                                         channel_name
                                     ))
@@ -219,7 +219,7 @@ impl AppView {
                                     })
                                     .accessibility_label(format!(
                                         "{} instance {} {} solo",
-                                        Track::chip_name(&source.chip),
+                                        source.display_name(),
                                         instance as u8 + 1,
                                         channel_name
                                     ))
@@ -315,7 +315,16 @@ impl AppView {
                 let software = sources.iter().any(|other| {
                     other.chip == source.chip && !other.hardware && !other.visual_only
                 });
-                let name = Track::chip_name(&source.chip);
+                let mut names = Vec::new();
+                for other in sources
+                    .iter()
+                    .filter(|other| other.chip == source.chip && !other.visual_only)
+                {
+                    if !names.contains(&other.display_name()) {
+                        names.push(other.display_name());
+                    }
+                }
+                let name = names.join(" / ");
                 chip_rows += 1;
                 rows.push(
                     div()
@@ -333,7 +342,7 @@ impl AppView {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(name),
+                                .child(name.clone()),
                         )
                         .when_some(
                             piano_gain_route_label(&source.chip, sources),

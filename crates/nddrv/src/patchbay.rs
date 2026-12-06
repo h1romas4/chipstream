@@ -46,7 +46,7 @@ pub const WIDTH: f32 = DEVICE_X + DEVICE_WIDTH + 16.;
 pub const SOURCE_X: f32 = 336.;
 pub const SOURCE_WIDTH: f32 = DEVICE_WIDTH;
 pub const TARGET_X: f32 = 16.;
-pub const TARGET_WIDTH: f32 = 200.;
+pub const TARGET_WIDTH: f32 = 232.;
 pub const DEVICE_X: f32 = 740.;
 pub const DEVICE_WIDTH: f32 = 300.;
 pub const HEADER: f32 = 40.;
@@ -112,6 +112,15 @@ impl Source {
         let (name, instance) = match self {
             Self::Hardware(chip, instance) => (chip.name(), instance),
             Self::Software(name, instance) => (name, instance),
+        };
+        let name = match name {
+            "SN76489" => "SN76489 / T6W28",
+            "YM2413" => "YM2413 / VRC7",
+            "YM2612" => "YM2612 / YM3438",
+            "YM2151" => "YM2151 / YM2164",
+            "YM2610/B" => "YM2610 / YM2610B",
+            "K051649" => "K051649 / K052539",
+            _ => name,
         };
         format!("{name} #{}", instance.number() + 1)
     }
@@ -399,6 +408,41 @@ pub fn build(
 mod tests {
     use super::*;
     use crate::routing::{Connection, SessionRouting};
+
+    #[test]
+    fn source_labels_include_clock_selected_variants_without_changing_sources() {
+        for (chip, label) in [
+            (HardwareChip::Sn76489, "SN76489 / T6W28"),
+            (HardwareChip::Ym2413, "YM2413 / VRC7"),
+            (HardwareChip::Ym2612, "YM2612 / YM3438"),
+            (HardwareChip::Ym2151, "YM2151 / YM2164"),
+            (HardwareChip::Ym2610b, "YM2610 / YM2610B"),
+        ] {
+            for instance in ChipInstance::ALL {
+                let source = Source::Hardware(chip, instance);
+                assert_eq!(
+                    source.label(),
+                    format!("{label} #{}", instance.number() + 1)
+                );
+            }
+        }
+        assert_eq!(
+            Source::Software("K051649", ChipInstance::Secondary).label(),
+            "K051649 / K052539 #2"
+        );
+        assert_eq!(
+            Source::Software("ES5505", ChipInstance::Primary).label(),
+            "ES5505 #1"
+        );
+        assert_eq!(
+            Source::Software("ES5506", ChipInstance::Secondary).label(),
+            "ES5506 #2"
+        );
+        assert_eq!(
+            Source::Hardware(HardwareChip::Ym2203, ChipInstance::Primary).label(),
+            "YM2203 #1"
+        );
+    }
 
     #[test]
     fn capability_labels_deduplicate_pages_and_keep_unknown_targets() {

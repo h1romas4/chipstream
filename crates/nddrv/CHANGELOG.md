@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show clock-selected chip variant names on the routing page without changing
+  routing assignments.
+- Show VGM clock-selected chip variants in Piano Roll and offer them as chip
+  search tags, including secondary extra-header overrides.
 - Add a file properties dialog for Music tracks.
 - Add VGM clock-flag conditions to advanced search.
 - Support VGM YM3438, YM2164, YM3812 stereo, K052539, and AY ZX-stereo flags

@@ -184,10 +184,18 @@ impl GainPart {
 pub struct GainSource {
     pub chip: Chip,
     pub instance: Instance,
+    pub variant_name: Option<&'static str>,
     pub hardware: bool,
     pub visual_only: bool,
     pub target: Option<crate::routing::Target>,
     pub target_device_name: Option<String>,
+}
+
+impl GainSource {
+    pub fn display_name(&self) -> &'static str {
+        self.variant_name
+            .unwrap_or_else(|| crate::library::Track::chip_name(&self.chip))
+    }
 }
 
 #[derive(Default)]
@@ -770,7 +778,7 @@ impl IdlePreview {
                     }
                     let mut sources = Sequencer::gain_sources(&sequencer, &routes);
                     sequencer.add_spectrum_taps(&sources, &state.spectrum)?;
-                    add_visual_ay_sources(&path, &routes, &mut sources)?;
+                    prepare_visual_sources(&path, &routes, &mut sources)?;
                     set_source_targets(&mut sources, &routing, plan_for_preview.as_ref());
                     run_preview(&path, rate, looped, &state, &state.cancel, Some(sources))
                 })();
@@ -1024,7 +1032,7 @@ pub fn measure_duration(
     Ok(duration)
 }
 
-fn add_visual_ay_sources(
+fn prepare_visual_sources(
     path: &Path,
     routes: &[chipstream_ndsif::NdsifRoute],
     sources: &mut Vec<GainSource>,
@@ -1038,6 +1046,17 @@ fn add_visual_ay_sources(
     } else {
         soundlog::vgm::VgmHeader::from_bytes(&bytes)?
     };
+    if track_format(path) != "S98" {
+        let extra = header.extra_header_from_bytes(&bytes)?;
+        for source in sources.iter_mut() {
+            source.variant_name = crate::library::vgm_variant_name(
+                &header,
+                extra.as_ref(),
+                &source.chip,
+                source.instance,
+            );
+        }
+    }
     for (instance, chip, _) in header.chip_instances().iter() {
         if *chip == Chip::Ay8910
             && !sources
@@ -1050,6 +1069,7 @@ fn add_visual_ay_sources(
             sources.push(GainSource {
                 chip: chip.clone(),
                 instance: *instance,
+                variant_name: None,
                 hardware,
                 visual_only: !hardware,
                 target: None,
@@ -1554,6 +1574,7 @@ impl Sequencer {
                     .any(|route| route.chip == chip && route.source == instance),
                 chip,
                 instance,
+                variant_name: None,
                 visual_only: false,
                 target: None,
                 target_device_name: None,
@@ -2567,7 +2588,7 @@ fn run_inner(
     };
     let mut sources = Sequencer::gain_sources(&sequencer, routes);
     sequencer.add_spectrum_taps(&sources, &control.spectrum)?;
-    add_visual_ay_sources(path, routes, &mut sources)?;
+    prepare_visual_sources(path, routes, &mut sources)?;
     set_source_targets(&mut sources, &routing, playback_plan);
     sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
     *control
@@ -4290,6 +4311,7 @@ mod tests {
         let source = GainSource {
             chip: Chip::Ym2203,
             instance: Instance::Primary,
+            variant_name: None,
             hardware: false,
             visual_only: false,
             target: None,
@@ -6178,6 +6200,32 @@ mod tests {
     }
 
     #[test]
+    fn piano_source_names_follow_per_instance_vgm_variants() {
+        use soundlog::vgm::header::{ChipClock, ChipId};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("variants.vgm");
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        for instance in [Instance::Primary, Instance::Secondary] {
+            builder.register_chip(Chip::Ym2413, instance, 3_579_545);
+        }
+        builder.set_extra_header(soundlog::VgmExtraHeader {
+            chip_clocks: vec![ChipClock::new(ChipId::Ym2413, 3_579_545 | 0x8000_0000)],
+            ..Default::default()
+        });
+        std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+
+        let sequencer = Sequencer::new(&path, 44_100, false).unwrap();
+        let mut sources = Sequencer::gain_sources(&sequencer, &[]);
+        prepare_visual_sources(&path, &[], &mut sources).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].display_name(), "YM2413");
+        assert_eq!(sources[1].display_name(), "VRC7");
+        assert_eq!(sources[0].chip, Chip::Ym2413);
+        assert_eq!(sources[1].chip, Chip::Ym2413);
+    }
+
+    #[test]
     fn ay_preview_and_trail_follow_volume_clocks_and_routes() {
         use soundlog::chip::Ay8910Spec;
         use soundlog::vgm::command::WaitSamples;
@@ -6240,7 +6288,7 @@ mod tests {
             std::fs::write(&path, Vec::<u8>::try_from(document).unwrap()).unwrap();
 
             let mut sources = Vec::new();
-            add_visual_ay_sources(&path, &[], &mut sources).unwrap();
+            prepare_visual_sources(&path, &[], &mut sources).unwrap();
             assert_eq!(sources.len(), 2);
             assert!(
                 sources
@@ -6254,7 +6302,7 @@ mod tests {
                 target: Instance::Secondary,
             };
             let mut routed = Vec::new();
-            add_visual_ay_sources(&path, &[route], &mut routed).unwrap();
+            prepare_visual_sources(&path, &[route], &mut routed).unwrap();
             assert!(
                 routed
                     .iter()
@@ -6368,7 +6416,7 @@ mod tests {
             target: Instance::Secondary,
         };
         let mut sources = Sequencer::gain_sources(&sequencer, std::slice::from_ref(&route));
-        add_visual_ay_sources(&path, &[route], &mut sources).unwrap();
+        prepare_visual_sources(&path, &[route], &mut sources).unwrap();
         assert_eq!(sources.len(), 1);
         assert!(sources[0].hardware && !sources[0].visual_only);
         while sequencer.render().unwrap().is_some() {}
@@ -6428,6 +6476,7 @@ mod tests {
             GainSource {
                 chip: Chip::Ay8910,
                 instance: Instance::Primary,
+                variant_name: None,
                 hardware: true,
                 visual_only: false,
                 target: None,
@@ -6436,6 +6485,7 @@ mod tests {
             GainSource {
                 chip: Chip::Ay8910,
                 instance: Instance::Secondary,
+                variant_name: None,
                 hardware: true,
                 visual_only: false,
                 target: None,
@@ -6444,6 +6494,7 @@ mod tests {
             GainSource {
                 chip: Chip::Ym2151,
                 instance: Instance::Primary,
+                variant_name: None,
                 hardware: false,
                 visual_only: false,
                 target: None,
@@ -6641,7 +6692,7 @@ mod tests {
                     assert!(sources.iter().any(|s| s.instance == Instance::Secondary
                         && !s.hardware
                         && !s.visual_only));
-                    add_visual_ay_sources(&path, routes, &mut sources).unwrap();
+                    prepare_visual_sources(&path, routes, &mut sources).unwrap();
                     set_source_targets(&mut sources, &routing, plan.as_ref());
                     assert_targets(&sources, hardware, enabled);
                     let mut peak = 0.0_f32;

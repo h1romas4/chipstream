@@ -237,11 +237,23 @@ impl AppView {
                 .rounded_sm()
                 .child(
                     div()
+                        .ml_4()
+                        .flex_1()
+                        .min_w_0()
                         .text_sm()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
                         .when(silent, |label| label.text_color(rgb(0x9aabb5)))
                         .child(target_label),
                 )
-                .child(div().size(px(8.)).rounded_full().bg(rgb(0x6a8e9c)))
+                .child(
+                    div()
+                        .size(px(8.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rgb(0x6a8e9c)),
+                )
                 .when(silent, |node| {
                     node.tooltip(|window, cx| {
                         Tooltip::new("No software route is available").build(window, cx)
