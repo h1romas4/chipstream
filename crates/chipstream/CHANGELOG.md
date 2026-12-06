@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Honor VGM YM3438, YM2164, YM3812 stereo, K052539, and AY ZX-stereo flags.
+- Pass the per-instance YM2612, YM2151, YM3812, and K051649 settings to factories.
+- Reject YMFM snapshots from a different chip variant.
+
 ## v0.3.0
 
 ### Breaking API Changes

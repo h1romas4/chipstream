@@ -35,11 +35,12 @@ impl Default for Channel {
 
 /// Konami K051649 with SCC and SCC+ waveform write ports.
 ///
-/// The native mono sample rate equals the input clock. Port 0 writes the
-/// shared SCC waveform RAM; port 4 writes the independent SCC+ waveform RAM.
+/// The native mono sample rate equals the input clock. Port 4 writes
+/// independent SCC+ waveform RAM. Port 0 uses shared SCC RAM by default.
 #[derive(Clone)]
 pub struct K051649 {
     clock: u32,
+    is_k052539: bool,
     channels: [Channel; 5],
     test: u8,
 }
@@ -47,11 +48,17 @@ pub struct K051649 {
 impl K051649 {
     /// Create a K051649 using the input clock in hertz.
     pub fn new(clock: u32) -> Result<Self, ChipError> {
+        Self::with_k052539(clock, false)
+    }
+
+    /// Create an SCC or SCC+ chip, selecting the waveform behavior of port 0.
+    pub fn with_k052539(clock: u32, is_k052539: bool) -> Result<Self, ChipError> {
         if clock == 0 {
             return Err(ChipError::InvalidClock { clock, minimum: 1 });
         }
         Ok(Self {
             clock,
+            is_k052539,
             channels: [Channel::default(); 5],
             test: 0,
         })
@@ -64,17 +71,19 @@ impl K051649 {
         };
         match port {
             0 | 4 => {
-                if register >= if port == 0 { 0x80 } else { 0xa0 } {
+                let independent = port == 4 || self.is_k052539;
+                if register >= if independent { 0xa0 } else { 0x80 } {
                     return Err(invalid_register());
                 }
-                if self.test & 0x40 != 0 || (port == 0 && self.test & 0x80 != 0 && register >= 0x60)
+                if self.test & 0x40 != 0
+                    || (!independent && self.test & 0x80 != 0 && register >= 0x60)
                 {
                     return Ok(());
                 }
                 let channel = usize::from(register >> 5);
                 let index = usize::from(register & 31);
                 self.channels[channel].wave[index] = value as i8;
-                if port == 0 && channel == 3 {
+                if !independent && channel == 3 {
                     self.channels[4].wave[index] = value as i8;
                 }
             }
@@ -184,6 +193,12 @@ impl SoundChip for K051649 {
     }
 
     fn restore_state(&mut self, state: &dyn super::SoundChipState) -> Result<(), ChipError> {
+        let Some(snapshot) = state.as_any().downcast_ref::<Self>() else {
+            return Err(ChipError::InvalidStateSnapshot(Chip::K051649));
+        };
+        if snapshot.is_k052539 != self.is_k052539 {
+            return Err(ChipError::InvalidStateSnapshot(Chip::K051649));
+        }
         super::restore_cloned_state(self, state, Chip::K051649)
     }
 }

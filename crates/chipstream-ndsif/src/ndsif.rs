@@ -137,6 +137,7 @@ impl<T: NdsifTransport> NdsifSoundChip<T> {
                 || settings.output.ym_pin26_low
                 || settings.output.discrete_output
                 || settings.output.raw_output
+                || settings.output.zx_stereo
                 || settings.output.reserved_flags != 0
             {
                 return Err(ChipError::InvalidConfiguration {

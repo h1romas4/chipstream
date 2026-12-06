@@ -1399,6 +1399,7 @@ mod tests {
             (0x79, 0x08),
             (0x79, 0x10),
             (0x79, 0x20),
+            (0x79, 0x80),
         ] {
             let mut builder = VgmBuilder::new();
             builder.register_chip(Chip::Ay8910, Instance::Primary, 2_000_000);

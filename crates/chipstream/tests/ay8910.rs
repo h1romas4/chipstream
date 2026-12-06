@@ -190,6 +190,46 @@ fn native_factory_honors_stereo_mask_and_checkpoint() {
 }
 
 #[test]
+fn zx_stereo_routes_abc_and_stereo_commands_override_it() {
+    for (channel, left, right) in [(0, true, false), (1, true, true), (2, false, true)] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ay8910, Instance::Primary, 1_764_000);
+        for (register, value) in [(7, 0x3f), (8 + channel, 15)] {
+            builder.add_chip_write(Instance::Primary, Ay8910Spec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(200));
+        builder.add_vgm_command(Ay8910StereoMask::from_mask(0x3f));
+        builder.add_vgm_command(WaitSamples(200));
+        let mut document = builder.finalize();
+        document.header.ay_chip_type = Ay8910ChipType::Ay8910;
+        document.header.ay8910_flags.zx_stereo = true;
+        let bytes = Vec::<u8>::try_from(document).unwrap();
+        let mut factories = ChipFactoryRegistry::new();
+        factories.register_native_ay8910();
+        let mut player =
+            VgmSequencer::from_vgm_with_factories(bytes, 44_100, 64, Default::default(), factories)
+                .unwrap();
+        let first = player.render().unwrap().unwrap();
+        assert_eq!(first.frames().iter().any(|frame| frame[0] > 0.001), left);
+        assert_eq!(first.frames().iter().any(|frame| frame[1] > 0.001), right);
+        let checkpoint = player.checkpoint().unwrap();
+        let second = player.render().unwrap().unwrap();
+        player.restore_checkpoint(&checkpoint).unwrap();
+        assert_eq!(player.render().unwrap().unwrap().frames(), second.frames());
+        let mut overridden = false;
+        while let Some(block) = player.render().unwrap() {
+            if block.frames().iter().any(|frame| frame[0] > 0.001)
+                && block.frames().iter().any(|frame| frame[1] > 0.001)
+            {
+                overridden = true;
+                break;
+            }
+        }
+        assert!(overridden);
+    }
+}
+
+#[test]
 fn native_fallback_preserves_an_existing_factory() {
     let mut builder = VgmBuilder::new();
     for instance in [Instance::Primary, Instance::Secondary] {

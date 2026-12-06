@@ -27,6 +27,7 @@ pub struct YmfmChip {
     chip_type: Chip,
     clock: u32,
     native_clock: u32,
+    native_kind: ChipType,
     banks: u8,
     inner: ChipPtr,
 }
@@ -35,6 +36,7 @@ struct YmfmStateSnapshot {
     chip_type: Chip,
     clock: u32,
     native_clock: u32,
+    native_kind: ChipType,
     banks: u8,
     native: Vec<u8>,
 }
@@ -134,6 +136,46 @@ impl YmfmChip {
         )
     }
 
+    /// Create a YM2612 or YM3438 with external callbacks.
+    pub fn with_ym2612_variant(
+        clock: u32,
+        is_ym3438: bool,
+        handler: InterfaceHandler,
+    ) -> Result<Self, ChipError> {
+        Self::create(
+            Chip::Ym2612,
+            clock,
+            handler,
+            if is_ym3438 {
+                ChipType::Ym3438
+            } else {
+                ChipType::Ym2612
+            },
+            144,
+            2,
+        )
+    }
+
+    /// Create a YM2151 or YM2164 with external callbacks.
+    pub fn with_ym2151_variant(
+        clock: u32,
+        is_ym2164: bool,
+        handler: InterfaceHandler,
+    ) -> Result<Self, ChipError> {
+        Self::create(
+            Chip::Ym2151,
+            clock,
+            handler,
+            if is_ym2164 {
+                ChipType::Ym2164
+            } else {
+                ChipType::Ym2151
+            },
+            64,
+            1,
+        )
+    }
+
     /// Validate the clock and create a YMFM backend with memory callbacks.
     fn create(
         chip: Chip,
@@ -158,6 +200,7 @@ impl YmfmChip {
             chip_type: chip,
             clock,
             native_clock: clock,
+            native_kind: kind,
             banks,
             inner,
         })
@@ -237,6 +280,7 @@ impl SoundChip for YmfmChip {
             chip_type: self.chip_type.clone(),
             clock: self.clock,
             native_clock: self.native_clock,
+            native_kind: self.native_kind,
             banks: self.banks,
             native,
         }))
@@ -252,6 +296,7 @@ impl SoundChip for YmfmChip {
         if state.chip_type != self.chip_type
             || state.clock != self.clock
             || state.native_clock != self.native_clock
+            || state.native_kind != self.native_kind
         {
             return Err(super::ChipError::InvalidStateSnapshot(
                 self.chip_type.clone(),

@@ -188,8 +188,9 @@ NanoDrive routes take priority per instance; unrouted instances use the selected
 software backend. AY8910 and YM2149 sound different. Native emulation supports
 AY-3-8910/8912/8913; YM-family models require the YM2149 option or hardware.
 AY8930, AY8914, raw/discrete output, and reserved AY flags are not supported by
-either software backend. YM2149 clock division and per-channel stereo masks are
-supported. Music and Playlist indicators reflect each track's configuration.
+either software backend. YM2149 clock division, AY ZX stereo, and per-channel
+stereo masks are supported. Music and Playlist indicators reflect each track's
+configuration.
 
 ### Linux audio devices
 

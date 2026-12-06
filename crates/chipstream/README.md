@@ -734,6 +734,10 @@ or the corresponding [`MdxSequencer`] constructor.
 The factory receives a [`ChipFactoryConfig`](sequencer::ChipFactoryConfig) with the chip, instance, clock,
 output rate, and chip-specific settings. See its rustdoc for all accessors.
 
+VGM YM3438, YM2164, YM3812 stereo, and K052539 flags use the effective
+per-instance clock, including secondary extra-header overrides. Factories receive
+these settings; the sequencer applies YM3812 stereo routing to their outputs.
+
 [`register_optional`](sequencer::ChipFactoryRegistry::register_optional) can select the built-in backend for individual instances
 by returning `Ok(None)`; errors are propagated rather than triggering fallback.
 [`register_fallback`](sequencer::ChipFactoryRegistry::register_fallback) can add a backend for instances declined by an existing
@@ -749,7 +753,9 @@ playback. See [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) and the
 For YM2149 approximation, register a `Chip::Ay8910` factory using
 [`YmfmChip::new_ym2149`](chip::YmfmChip::new_ym2149) and validate its settings with
 [`Ay8910Settings::ym2149_clock_divider`](sequencer::Ay8910Settings::ym2149_clock_divider). Its three outputs support VGM
-per-channel stereo masks.
+per-channel stereo masks. The VGM AY ZX-stereo flag initially routes A left,
+B center, and C right; a subsequent stereo-mask command replaces that routing.
+ZX stereo requires a backend with three separate channel outputs.
 
 YMFM-backed chip types can be replaced individually:
 

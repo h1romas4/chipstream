@@ -4,6 +4,8 @@
 
 - Add a file properties dialog for Music tracks.
 - Add VGM clock-flag conditions to advanced search.
+- Support VGM YM3438, YM2164, YM3812 stereo, K052539, and AY ZX-stereo flags
+  in software playback.
 
 ## v0.20.0
 

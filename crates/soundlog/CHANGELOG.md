@@ -4,6 +4,7 @@
 
 - Interpret chip-specific VGM clock flags through `VgmHeader::misc()` and
   `ChipClockFlag`, including clocks from extra headers.
+- Expose AY flag bit 7 as `zx_stereo`; `reserved` now contains bits 5–6.
 
 ## v0.20.0
 

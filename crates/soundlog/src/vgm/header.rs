@@ -512,7 +512,9 @@ pub struct Ay8910Flags {
     pub raw_output: bool,
     /// bit 4: YMxxxx pin 26 (clock divider) low
     pub ym_pin26_low: bool,
-    /// bit 5-7: reserved
+    /// bit 7: ZX Spectrum-style A/B/C stereo.
+    pub zx_stereo: bool,
+    /// bit 5-6: reserved
     pub reserved: u8,
 }
 
@@ -523,13 +525,15 @@ impl From<u8> for Ay8910Flags {
         let discrete_output = (value & (1 << 2)) != 0;
         let raw_output = (value & (1 << 3)) != 0;
         let ym_pin26_low = (value & (1 << 4)) != 0;
-        let reserved = value >> 5;
+        let zx_stereo = (value & (1 << 7)) != 0;
+        let reserved = (value >> 5) & 0x03;
         Ay8910Flags {
             legacy_output,
             single_output,
             discrete_output,
             raw_output,
             ym_pin26_low,
+            zx_stereo,
             reserved,
         }
     }
@@ -553,7 +557,10 @@ impl From<Ay8910Flags> for u8 {
         if flags.ym_pin26_low {
             value |= 1 << 4;
         }
-        value |= flags.reserved << 5;
+        value |= (flags.reserved & 0x03) << 5;
+        if flags.zx_stereo {
+            value |= 1 << 7;
+        }
         value
     }
 }
@@ -1085,6 +1092,7 @@ impl Default for VgmHeader {
                 discrete_output: false,
                 raw_output: false,
                 ym_pin26_low: false,
+                zx_stereo: false,
                 reserved: 0,
             },
             ym2203_ay8910_flags: Ym2203AyFlags {
@@ -1093,6 +1101,7 @@ impl Default for VgmHeader {
                 discrete_output: false,
                 raw_output: false,
                 ym_pin26_low: false,
+                zx_stereo: false,
                 reserved: 0,
             },
             ym2608_ay8910_flags: Ym2608AyFlags {
@@ -1101,6 +1110,7 @@ impl Default for VgmHeader {
                 discrete_output: false,
                 raw_output: false,
                 ym_pin26_low: false,
+                zx_stereo: false,
                 reserved: 0,
             },
             volume_modifier: 0,

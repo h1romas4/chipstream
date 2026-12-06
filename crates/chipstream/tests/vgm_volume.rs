@@ -5,7 +5,7 @@ use soundlog::chip::Okim6258Spec;
 use soundlog::vgm::VgmBuilder;
 use soundlog::vgm::VgmDocument;
 use soundlog::vgm::command::{Ay8910StereoMask, Instance, VgmCommand, WaitSamples};
-use soundlog::vgm::header::{ChipId, ChipVolume, VgmExtraHeader};
+use soundlog::vgm::header::{ChipClock, ChipId, ChipVolume, VgmExtraHeader};
 
 fn render(document: VgmDocument) -> Vec<[f32; 2]> {
     render_with_muted(document, None)
@@ -36,6 +36,57 @@ fn assert_scaled(actual: &[[f32; 2]], original: &[[f32; 2]], left: f32, right: f
             );
         }
     }
+}
+
+#[test]
+fn ym3812_dual_hard_pan_uses_instance_clock_flags() {
+    let original =
+        VgmDocument::try_from(&include_bytes!("../assets/vgm/ym3812_fm_a4.vgm")[..]).unwrap();
+    let baseline = render(original.clone());
+    for instance in [Instance::Primary, Instance::Secondary] {
+        let mut document = original.clone();
+        document.header.ym3812_clock |= 0xc000_0000;
+        if instance == Instance::Secondary {
+            for command in &mut document.commands {
+                if let VgmCommand::Ym3812Write(target, _) = command {
+                    *target = Instance::Secondary;
+                }
+            }
+        }
+        let stereo = render(document.clone());
+        let (left, right) = if instance == Instance::Primary {
+            (1.0, 0.0)
+        } else {
+            (0.0, 1.0)
+        };
+        assert_scaled(&stereo, &baseline, left, right);
+        if instance == Instance::Secondary {
+            document.extra_header = Some(VgmExtraHeader {
+                chip_clocks: vec![ChipClock::new(
+                    ChipId::Ym3812,
+                    document.header.ym3812_clock & 0x3fff_ffff,
+                )],
+                ..Default::default()
+            });
+            assert_scaled(&render(document), &baseline, 1.0, 1.0);
+        }
+    }
+}
+
+#[test]
+fn ym3438_clock_flag_changes_builtin_output() {
+    let mut document =
+        VgmDocument::try_from(&include_bytes!("../assets/vgm/ym2612_a4.vgm")[..]).unwrap();
+    let ym2612 = render(document.clone());
+    document.header.ym2612_clock |= 0x8000_0000;
+    let ym3438 = render(document);
+    assert_eq!(ym2612.len(), ym3438.len());
+    assert!(
+        ym2612
+            .iter()
+            .zip(&ym3438)
+            .any(|(a, b)| { (a[0] - b[0]).abs() > 0.00001 || (a[1] - b[1]).abs() > 0.00001 })
+    );
 }
 
 fn centered_rms(audio: &[[f32; 2]]) -> f32 {

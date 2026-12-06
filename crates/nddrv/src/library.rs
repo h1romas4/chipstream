@@ -582,7 +582,7 @@ struct LibraryCache {
     directories: Vec<DirectoryEntry>,
 }
 
-const LIBRARY_CACHE_VERSION: u32 = 1;
+const LIBRARY_CACHE_VERSION: u32 = 2;
 
 pub fn load_library_cache(path: &Path, roots: &[PathBuf]) -> Result<Option<ScanResult>> {
     let file = match File::open(path) {
@@ -1392,6 +1392,18 @@ mod tests {
         fs::write(&cache, "{").unwrap();
         assert!(load_library_cache(&cache, &[]).is_err());
         assert!(cached_chip_name("unknown").is_err());
+    }
+
+    #[test]
+    fn library_cache_rejects_pre_zx_stereo_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-cache.json.gz");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(br#"{"version":1,"roots":[],"tracks":[],"directories":[]}"#)
+            .unwrap();
+        fs::write(&path, encoder.finish().unwrap()).unwrap();
+        assert!(load_library_cache(&path, &[]).unwrap().is_none());
     }
 
     #[test]
@@ -2347,6 +2359,9 @@ mod tests {
         document.header.ay8910_flags = Ay8910Flags::from(0);
         document.header.ay8910_clock = 536_870_912 | 0x4000_0000;
         assert_eq!(compatibility(&document), [false, false]);
+        document.header.ay8910_clock = 1_792_000 | 0x4000_0000;
+        document.header.ay8910_flags = Ay8910Flags::from(0x80);
+        assert_eq!(compatibility(&document), [true, false]);
     }
 
     #[test]
@@ -2385,6 +2400,8 @@ mod tests {
             document.header.ay8910_flags = Ay8910Flags::from(flags);
             assert_eq!(compatibility(&document), [false, false]);
         }
+        document.header.ay8910_flags = Ay8910Flags::from(0x80);
+        assert_eq!(compatibility(&document), [true, false]);
     }
 
     #[test]

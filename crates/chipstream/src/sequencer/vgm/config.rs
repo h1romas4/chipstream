@@ -78,6 +78,22 @@ impl<'a> ChipConfiguration<'a> {
                         effective_header.ym2610b_clock = effective_raw;
                         chip.clone()
                     }
+                    Chip::Ym2612 => {
+                        effective_header.ym2612_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::Ym2151 => {
+                        effective_header.ym2151_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::Ym3812 => {
+                        effective_header.ym3812_clock = effective_raw;
+                        chip.clone()
+                    }
+                    Chip::K051649 => {
+                        effective_header.k051649_clock = effective_raw;
+                        chip.clone()
+                    }
                     Chip::Okim6295 => {
                         effective_header.okim6295_clock = effective_raw;
                         chip.clone()
@@ -232,6 +248,7 @@ impl From<Ay8910Flags> for AyOutputSettings {
             discrete_output: flags.discrete_output,
             raw_output: flags.raw_output,
             ym_pin26_low: flags.ym_pin26_low,
+            zx_stereo: flags.zx_stereo,
             reserved_flags: flags.reserved,
         }
     }
@@ -316,6 +333,18 @@ fn backend_settings(chip: &Chip, header: &VgmHeader) -> ChipBackendSettings {
         },
         Chip::Ym2610b => ChipBackendSettings::Ym2610 {
             is_b: header.misc().ym2610b_detected == Some(true),
+        },
+        Chip::Ym2612 => ChipBackendSettings::Ym2612 {
+            is_ym3438: header.misc().ym3438_detected == Some(true),
+        },
+        Chip::Ym2151 => ChipBackendSettings::Ym2151 {
+            is_ym2164: header.misc().ym2164_detected == Some(true),
+        },
+        Chip::Ym3812 => ChipBackendSettings::Ym3812 {
+            stereo: header.misc().ym3812_stereo == Some(true),
+        },
+        Chip::K051649 => ChipBackendSettings::K051649 {
+            is_k052539: header.misc().k052539_detected == Some(true),
         },
         _ => ChipBackendSettings::Standard,
     }

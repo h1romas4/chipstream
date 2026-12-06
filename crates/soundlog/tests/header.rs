@@ -7,6 +7,16 @@ use soundlog::vgm::header::{
 };
 
 #[test]
+fn ay_zx_stereo_bit_roundtrips_independently_of_reserved_bits() {
+    for raw in 0..=u8::MAX {
+        let flags = Ay8910Flags::from(raw);
+        assert_eq!(flags.zx_stereo, raw & 0x80 != 0);
+        assert_eq!(flags.reserved, (raw >> 5) & 3);
+        assert_eq!(u8::from(flags), raw);
+    }
+}
+
+#[test]
 fn clock_flags_decode_by_chip_and_preserve_both_bit_values() {
     type FlagConstructor = fn(bool) -> ChipClockFlag;
     let cases: [(ChipId, FlagConstructor); 12] = [

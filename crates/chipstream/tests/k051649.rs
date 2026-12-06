@@ -91,6 +91,71 @@ fn shared_and_independent_wave_ram_and_test_registers() {
 }
 
 #[test]
+fn k052539_uses_independent_wave_ram_on_port_zero() {
+    let mut chip = K051649::with_k052539(3_579_545, true).unwrap();
+    for (port, register, value) in [
+        (0, 0x60, 32),
+        (0, 0x80, 224),
+        (5, 0, 0x80),
+        (0, 0x80, 64),
+        (2, 4, 15),
+        (3, 0, 16),
+        (1, 8, 9),
+    ] {
+        write(&mut chip, port, register, value);
+    }
+    let mut sample = [0];
+    chip.generate(&mut sample).unwrap();
+    assert_eq!(sample[0], 1920);
+    write(&mut chip, 5, 0, 0x40);
+    write(&mut chip, 0, 0x80, 224);
+    write(&mut chip, 1, 8, 9);
+    chip.generate(&mut sample).unwrap();
+    assert_eq!(sample[0], 1920);
+    let snapshot = chip.save_state().unwrap();
+    assert!(matches!(
+        K051649::new(3_579_545)
+            .unwrap()
+            .restore_state(snapshot.as_ref()),
+        Err(ChipError::InvalidStateSnapshot(Chip::K051649))
+    ));
+}
+
+#[test]
+fn vgm_extra_clock_selects_k052539_for_secondary() {
+    use soundlog::vgm::header::{ChipClock, ChipId, VgmExtraHeader};
+
+    let mut builder = VgmBuilder::new();
+    for instance in [Instance::Primary, Instance::Secondary] {
+        builder.register_chip(Chip::K051649, instance, 3_579_545);
+        for (port, register, value) in [(0, 0x60, 64), (2, 4, 15), (3, 0, 16), (1, 8, 9)] {
+            builder.add_chip_write(
+                instance,
+                Scc1Spec {
+                    port,
+                    register,
+                    value,
+                },
+            );
+        }
+    }
+    builder.set_extra_header(VgmExtraHeader {
+        chip_clocks: vec![ChipClock::new(ChipId::K051649, 0x8000_0000 | 3_579_545)],
+        ..Default::default()
+    });
+    builder.add_vgm_command(WaitSamples(500));
+    let document = builder.finalize();
+    for muted in [Instance::Primary, Instance::Secondary] {
+        let mut player =
+            VgmSequencer::new(document.clone(), 44_100, 128, Default::default()).unwrap();
+        player.set_chip_gain(Chip::K051649, muted, 0.0).unwrap();
+        let block = player.render().unwrap().unwrap();
+        let audible = block.frames().iter().any(|frame| frame[0].abs() > 0.001);
+        assert_eq!(audible, muted == Instance::Secondary);
+    }
+}
+
+#[test]
 fn snapshot_reset_and_invalid_writes() {
     assert!(K051649::new(0).is_err());
     let mut chip = K051649::new(1_000_000).unwrap();

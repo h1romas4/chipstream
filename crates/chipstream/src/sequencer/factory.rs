@@ -58,6 +58,8 @@ pub struct AyOutputSettings {
     pub raw_output: bool,
     /// YM-family pin 26 is low.
     pub ym_pin26_low: bool,
+    /// Route channels A, B and C left, center and right.
+    pub zx_stereo: bool,
     /// Unrecognized source flags.
     pub reserved_flags: u8,
 }
@@ -253,6 +255,26 @@ pub enum ChipBackendSettings {
     Ym2610 {
         /// Select the YM2610B variant when true.
         is_b: bool,
+    },
+    /// YM2612 variant selection.
+    Ym2612 {
+        /// Select the YM3438 variant when true.
+        is_ym3438: bool,
+    },
+    /// YM2151 variant selection.
+    Ym2151 {
+        /// Select the YM2164 variant when true.
+        is_ym2164: bool,
+    },
+    /// YM3812 dual-chip output routing.
+    Ym3812 {
+        /// Hard-pan the first chip left and the second chip right.
+        stereo: bool,
+    },
+    /// K051649 waveform RAM variant.
+    K051649 {
+        /// Interpret VGM waveform writes as K052539 when true.
+        is_k052539: bool,
     },
 }
 

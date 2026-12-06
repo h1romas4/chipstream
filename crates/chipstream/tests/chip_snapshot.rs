@@ -1,4 +1,4 @@
-use chipstream::chip::{SoundChip, YmfmChip};
+use chipstream::chip::{ChipError, SoundChip, YmfmChip};
 use soundlog::chip::Chip;
 
 #[cfg(feature = "okim6258")]
@@ -32,6 +32,31 @@ fn assert_restore_replays_identically(chip: &mut dyn SoundChip) {
 fn ymfm_state_can_be_restored() {
     let mut chip = YmfmChip::new(Chip::Ym2151, 4_000_000).unwrap();
     assert_restore_replays_identically(&mut chip);
+}
+
+#[test]
+fn ymfm_variant_snapshots_cannot_be_restored_into_a_different_variant() {
+    for (mut original, mut other) in [
+        (
+            YmfmChip::with_ym2612_variant(7_670_454, false, Default::default()).unwrap(),
+            YmfmChip::with_ym2612_variant(7_670_454, true, Default::default()).unwrap(),
+        ),
+        (
+            YmfmChip::with_ym2151_variant(4_000_000, false, Default::default()).unwrap(),
+            YmfmChip::with_ym2151_variant(4_000_000, true, Default::default()).unwrap(),
+        ),
+        (
+            YmfmChip::with_ym2610_variant(8_000_000, false, Default::default()).unwrap(),
+            YmfmChip::with_ym2610_variant(8_000_000, true, Default::default()).unwrap(),
+        ),
+    ] {
+        assert_restore_replays_identically(&mut other);
+        let state = original.save_state().unwrap();
+        assert!(matches!(
+            other.restore_state(state.as_ref()),
+            Err(ChipError::InvalidStateSnapshot(_))
+        ));
+    }
 }
 
 #[cfg(feature = "c140")]

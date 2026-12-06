@@ -1521,7 +1521,16 @@ impl<'a> VgmSequencer<'a> {
         } else if chip == Chip::Saa1099 {
             feature_backend!("saa1099", chip, Box::new(Saa1099::new(clock)?))
         } else if chip == Chip::K051649 {
-            feature_backend!("k051649", chip, Box::new(K051649::new(clock)?))
+            feature_backend!("k051649", chip, {
+                let ChipBackendSettings::K051649 { is_k052539 } = factory_config.settings() else {
+                    return Err(ChipError::InvalidConfiguration {
+                        chip: chip.clone(),
+                        reason: "missing K051649 settings",
+                    }
+                    .into());
+                };
+                Box::new(K051649::with_k052539(clock, *is_k052539)?)
+            })
         } else if chip == Chip::Huc6280 {
             feature_backend!("huc6280", chip, Box::new(Huc6280::new(clock)?))
         } else if chip == Chip::Pokey {
@@ -1666,17 +1675,17 @@ impl<'a> VgmSequencer<'a> {
                 })),
                 ..Default::default()
             };
-            if chip == Chip::Ym2610b {
-                let ChipBackendSettings::Ym2610 { is_b } = factory_config.settings() else {
-                    return Err(ChipError::InvalidConfiguration {
-                        chip: chip.clone(),
-                        reason: "missing YM2610 settings",
-                    }
-                    .into());
-                };
-                Box::new(YmfmChip::with_ym2610_variant(clock, *is_b, handler)?)
-            } else {
-                Box::new(YmfmChip::with_handler(chip.clone(), clock, handler)?)
+            match factory_config.settings() {
+                ChipBackendSettings::Ym2610 { is_b } if chip == Chip::Ym2610b => {
+                    Box::new(YmfmChip::with_ym2610_variant(clock, *is_b, handler)?)
+                }
+                ChipBackendSettings::Ym2612 { is_ym3438 } if chip == Chip::Ym2612 => {
+                    Box::new(YmfmChip::with_ym2612_variant(clock, *is_ym3438, handler)?)
+                }
+                ChipBackendSettings::Ym2151 { is_ym2164 } if chip == Chip::Ym2151 => {
+                    Box::new(YmfmChip::with_ym2151_variant(clock, *is_ym2164, handler)?)
+                }
+                _ => Box::new(YmfmChip::with_handler(chip.clone(), clock, handler)?),
             }
         };
         let global = volume::global_gain(header.volume_modifier);
@@ -1708,6 +1717,20 @@ impl<'a> VgmSequencer<'a> {
             ],
             Chip::Ym2608 | Chip::Ym2610b => vec![[main, 0.0], [0.0, main], [paired, paired]],
             Chip::Ym2413 => vec![[main, main]; 2],
+            Chip::Ym3812
+                if matches!(
+                    factory_config.settings(),
+                    ChipBackendSettings::Ym3812 { stereo: true }
+                ) =>
+            {
+                let level = if dual { main } else { main * 2.0 };
+                let coefficients = if instance == Instance::Primary {
+                    [level, 0.0]
+                } else {
+                    [0.0, level]
+                };
+                vec![coefficients; backend.channels()]
+            }
             Chip::Ymf262 => vec![[main, 0.0], [0.0, main], [main, 0.0], [0.0, main]],
             Chip::Ymf271 => vec![
                 [main, 0.0],
@@ -1740,6 +1763,29 @@ impl<'a> VgmSequencer<'a> {
             _ if backend.channels() == 1 => vec![[main, main]],
             _ => vec![[main, 0.0], [0.0, main]],
         };
+        let base_coefficients = coefficients.clone();
+        let mut output_masks = vec![[true; 2]; backend.channels()];
+        let mut coefficients = coefficients;
+        if matches!(
+            factory_config.settings(),
+            ChipBackendSettings::Ay8910(settings) if settings.output.zx_stereo
+        ) {
+            if backend.channels() != 3 {
+                return Err(ChipError::InvalidConfiguration {
+                    chip: Chip::Ay8910,
+                    reason: "AY8910 ABC stereo requires three separate channel outputs",
+                }
+                .into());
+            }
+            output_masks = vec![[true, false], [true, true], [false, true]];
+            for (coefficient, mask) in coefficients.iter_mut().zip(&output_masks) {
+                for side in 0..2 {
+                    if !mask[side] {
+                        coefficient[side] = 0.0;
+                    }
+                }
+            }
+        }
         let matrix = StereoMatrix::new(coefficients)?;
         let expected_channels = if chip == Chip::Ay8910 && backend.channels() == 3 {
             3
@@ -1756,8 +1802,6 @@ impl<'a> VgmSequencer<'a> {
             timing.bounds(&chip, instance, clock, backend.sample_rate_ratio());
         let output_gains = vec![1.0; backend.channels()];
         let effects = EffectRack::new(backend.channels());
-        let output_masks = vec![[true; 2]; backend.channels()];
-        let base_coefficients = matrix.coefficients().to_vec();
         let resampler = if matches!(
             chip,
             Chip::Es5503 | Chip::Es5505 | Chip::Es5506U8 | Chip::Es5506U16

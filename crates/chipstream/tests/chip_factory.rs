@@ -146,6 +146,80 @@ fn extra_clock_variant_flags_apply_to_secondary_only() {
     }
 }
 
+#[test]
+fn new_variant_flags_reach_factories_per_instance() {
+    let cases = [
+        (Chip::Ym2612, ChipId::Ym2612, 7_670_454),
+        (Chip::Ym2151, ChipId::Ym2151, 4_000_000),
+        (Chip::Ym3812, ChipId::Ym3812, 3_579_545),
+        (Chip::K051649, ChipId::K051649, 3_579_545),
+    ];
+    let mut builder = VgmBuilder::new();
+    for (chip, _, clock) in &cases {
+        builder.register_chip(chip.clone(), Instance::Primary, *clock | 0x8000_0000);
+        builder.register_chip(chip.clone(), Instance::Secondary, *clock);
+    }
+    builder.set_extra_header(VgmExtraHeader {
+        chip_clocks: cases
+            .iter()
+            .map(|(_, id, clock)| ChipClock::new(*id, *clock))
+            .collect(),
+        ..Default::default()
+    });
+    builder.add_vgm_command(WaitSamples(10));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut factories = ChipFactoryRegistry::new();
+    for (chip, _, _) in cases {
+        let seen = Arc::clone(&seen);
+        factories.register(chip, move |config| {
+            seen.lock().unwrap().push((
+                config.chip().clone(),
+                config.instance(),
+                *config.settings(),
+            ));
+            Ok(Box::new(FakeChip::new(
+                config.chip().clone(),
+                config.clock(),
+                Arc::new(Mutex::new(Vec::new())),
+            )))
+        });
+    }
+    VgmSequencer::new_with_factories(
+        builder.finalize(),
+        44_100,
+        64,
+        Default::default(),
+        factories,
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    for (chip, primary, secondary) in [
+        (
+            Chip::Ym2612,
+            ChipBackendSettings::Ym2612 { is_ym3438: true },
+            ChipBackendSettings::Ym2612 { is_ym3438: false },
+        ),
+        (
+            Chip::Ym2151,
+            ChipBackendSettings::Ym2151 { is_ym2164: true },
+            ChipBackendSettings::Ym2151 { is_ym2164: false },
+        ),
+        (
+            Chip::Ym3812,
+            ChipBackendSettings::Ym3812 { stereo: true },
+            ChipBackendSettings::Ym3812 { stereo: false },
+        ),
+        (
+            Chip::K051649,
+            ChipBackendSettings::K051649 { is_k052539: true },
+            ChipBackendSettings::K051649 { is_k052539: false },
+        ),
+    ] {
+        assert!(seen.contains(&(chip.clone(), Instance::Primary, primary)));
+        assert!(seen.contains(&(chip, Instance::Secondary, secondary)));
+    }
+}
+
 #[derive(Debug)]
 struct Commands(std::vec::IntoIter<VgmCommand>);
 
