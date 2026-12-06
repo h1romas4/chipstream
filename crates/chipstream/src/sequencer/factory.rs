@@ -251,6 +251,11 @@ pub enum ChipBackendSettings {
         /// Embedded PSG output configuration.
         ssg: AyOutputSettings,
     },
+    /// YM2413 variant selection.
+    Ym2413 {
+        /// Select the DS1001 approximation of VRC7 when true.
+        is_vrc7: bool,
+    },
     /// YM2610 variant selection.
     Ym2610 {
         /// Select the YM2610B variant when true.

@@ -136,6 +136,28 @@ impl YmfmChip {
         )
     }
 
+    /// Create a YM2413 or DS1001 with external callbacks.
+    ///
+    /// DS1001 approximates VRC7 using ymfm's built-in substitute instruments.
+    pub fn with_ym2413_variant(
+        clock: u32,
+        is_vrc7: bool,
+        handler: InterfaceHandler,
+    ) -> Result<Self, ChipError> {
+        Self::create(
+            Chip::Ym2413,
+            clock,
+            handler,
+            if is_vrc7 {
+                ChipType::Ds1001
+            } else {
+                ChipType::Ym2413
+            },
+            72,
+            1,
+        )
+    }
+
     /// Create a YM2612 or YM3438 with external callbacks.
     pub fn with_ym2612_variant(
         clock: u32,

@@ -78,6 +78,10 @@ impl<'a> ChipConfiguration<'a> {
                         effective_header.ym2610b_clock = effective_raw;
                         chip.clone()
                     }
+                    Chip::Ym2413 => {
+                        effective_header.ym2413_clock = effective_raw;
+                        chip.clone()
+                    }
                     Chip::Ym2612 => {
                         effective_header.ym2612_clock = effective_raw;
                         chip.clone()
@@ -330,6 +334,9 @@ fn backend_settings(chip: &Chip, header: &VgmHeader) -> ChipBackendSettings {
         },
         Chip::Ym2608 => ChipBackendSettings::Ym2608 {
             ssg: header.ym2608_ay8910_flags.into(),
+        },
+        Chip::Ym2413 => ChipBackendSettings::Ym2413 {
+            is_vrc7: header.misc().vrc7_detected == Some(true),
         },
         Chip::Ym2610b => ChipBackendSettings::Ym2610 {
             is_b: header.misc().ym2610b_detected == Some(true),

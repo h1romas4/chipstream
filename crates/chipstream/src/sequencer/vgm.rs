@@ -1676,6 +1676,9 @@ impl<'a> VgmSequencer<'a> {
                 ..Default::default()
             };
             match factory_config.settings() {
+                ChipBackendSettings::Ym2413 { is_vrc7 } if chip == Chip::Ym2413 => {
+                    Box::new(YmfmChip::with_ym2413_variant(clock, *is_vrc7, handler)?)
+                }
                 ChipBackendSettings::Ym2610 { is_b } if chip == Chip::Ym2610b => {
                     Box::new(YmfmChip::with_ym2610_variant(clock, *is_b, handler)?)
                 }

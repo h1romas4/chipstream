@@ -734,9 +734,11 @@ or the corresponding [`MdxSequencer`] constructor.
 The factory receives a [`ChipFactoryConfig`](sequencer::ChipFactoryConfig) with the chip, instance, clock,
 output rate, and chip-specific settings. See its rustdoc for all accessors.
 
-VGM YM3438, YM2164, YM3812 stereo, and K052539 flags use the effective
+VGM VRC7, YM3438, YM2164, YM3812 stereo, and K052539 flags use the effective
 per-instance clock, including secondary extra-header overrides. Factories receive
 these settings; the sequencer applies YM3812 stereo routing to their outputs.
+VRC7 uses ymfm's DS1001 approximation and its built-in substitute instruments;
+it retains ymfm's shared nine-channel OPLL behavior.
 
 [`register_optional`](sequencer::ChipFactoryRegistry::register_optional) can select the built-in backend for individual instances
 by returning `Ok(None)`; errors are propagated rather than triggering fallback.

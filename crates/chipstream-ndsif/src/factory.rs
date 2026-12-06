@@ -165,10 +165,13 @@ pub fn create_automatic_transport_factories_with_policy<T: NdsifRoutingTransport
                     options,
                 )?))
             } else {
-                Ok(Box::new(YmfmChip::new(
-                    registered_chip.clone(),
-                    config.clock(),
-                )?))
+                let backend = match config.settings() {
+                    ChipBackendSettings::Ym2413 { is_vrc7 } => {
+                        YmfmChip::with_ym2413_variant(config.clock(), *is_vrc7, Default::default())?
+                    }
+                    _ => YmfmChip::new(registered_chip.clone(), config.clock())?,
+                };
+                Ok(Box::new(backend))
             }
         });
     }

@@ -38,6 +38,10 @@ fn ymfm_state_can_be_restored() {
 fn ymfm_variant_snapshots_cannot_be_restored_into_a_different_variant() {
     for (mut original, mut other) in [
         (
+            YmfmChip::with_ym2413_variant(3_579_545, false, Default::default()).unwrap(),
+            YmfmChip::with_ym2413_variant(3_579_545, true, Default::default()).unwrap(),
+        ),
+        (
             YmfmChip::with_ym2612_variant(7_670_454, false, Default::default()).unwrap(),
             YmfmChip::with_ym2612_variant(7_670_454, true, Default::default()).unwrap(),
         ),

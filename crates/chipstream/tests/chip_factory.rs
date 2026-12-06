@@ -149,6 +149,7 @@ fn extra_clock_variant_flags_apply_to_secondary_only() {
 #[test]
 fn new_variant_flags_reach_factories_per_instance() {
     let cases = [
+        (Chip::Ym2413, ChipId::Ym2413, 3_579_545),
         (Chip::Ym2612, ChipId::Ym2612, 7_670_454),
         (Chip::Ym2151, ChipId::Ym2151, 4_000_000),
         (Chip::Ym3812, ChipId::Ym3812, 3_579_545),
@@ -194,6 +195,11 @@ fn new_variant_flags_reach_factories_per_instance() {
     .unwrap();
     let seen = seen.lock().unwrap();
     for (chip, primary, secondary) in [
+        (
+            Chip::Ym2413,
+            ChipBackendSettings::Ym2413 { is_vrc7: true },
+            ChipBackendSettings::Ym2413 { is_vrc7: false },
+        ),
         (
             Chip::Ym2612,
             ChipBackendSettings::Ym2612 { is_ym3438: true },

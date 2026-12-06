@@ -21,11 +21,44 @@ use ndsif_transport::{
 };
 use soundlog::{
     chip::{
-        Okim6258Spec, PsgSpec, Ym2151Spec, Ym2608Spec, Ym2610Spec, Ym2612Spec, Ymf262Spec,
-        Ymf278bSpec,
+        Okim6258Spec, PsgSpec, Ym2151Spec, Ym2413Spec, Ym2608Spec, Ym2610Spec, Ym2612Spec,
+        Ymf262Spec, Ymf278bSpec,
     },
     vgm::{VgmBuilder, command::WaitSamples},
 };
+
+#[test]
+fn automatic_vrc7_emulation_fallback_matches_builtin() {
+    for vrc7 in [false, true] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(
+            Chip::Ym2413,
+            Instance::Primary,
+            3_579_545 | if vrc7 { 0x8000_0000 } else { 0 },
+        );
+        for (register, value) in [(0x30, 0x10), (0x10, 0x80), (0x20, 0x15)] {
+            builder.add_chip_write(Instance::Primary, Ym2413Spec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(2_000));
+        let document = builder.finalize();
+        let factories = chipstream_ndsif::create_chip_factories(&[]).unwrap();
+        let mut builtin =
+            VgmSequencer::new(document.clone(), 48_000, 256, Default::default()).unwrap();
+        let mut fallback =
+            VgmSequencer::new_with_factories(document, 48_000, 256, Default::default(), factories)
+                .unwrap();
+        let render = |player: &mut VgmSequencer<'_>| {
+            let mut frames = Vec::new();
+            while let Some(block) = player.render().unwrap() {
+                frames.extend_from_slice(block.frames());
+            }
+            frames
+        };
+        let expected = render(&mut builtin);
+        assert!(expected.iter().flatten().any(|sample| sample.abs() > 0.001));
+        assert_eq!(render(&mut fallback), expected);
+    }
+}
 
 #[test]
 fn automatic_okim6258_emulation_fallback_matches_builtin_decoder() {

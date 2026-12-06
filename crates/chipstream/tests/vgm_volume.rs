@@ -1,7 +1,7 @@
 use chipstream::audio::{AudioError, Gain, StereoBalance};
 use chipstream::sequencer::{EffectError, NativeOutput, VgmSequencer, VgmSequencerError};
 use soundlog::chip::Chip;
-use soundlog::chip::Okim6258Spec;
+use soundlog::chip::{Okim6258Spec, Ym2413Spec};
 use soundlog::vgm::VgmBuilder;
 use soundlog::vgm::VgmDocument;
 use soundlog::vgm::command::{Ay8910StereoMask, Instance, VgmCommand, WaitSamples};
@@ -86,6 +86,57 @@ fn ym3438_clock_flag_changes_builtin_output() {
             .iter()
             .zip(&ym3438)
             .any(|(a, b)| { (a[0] - b[0]).abs() > 0.00001 || (a[1] - b[1]).abs() > 0.00001 })
+    );
+}
+
+#[test]
+fn vrc7_flag_selects_ds1001_for_each_instance() {
+    let make_document = |instance, main_vrc7, secondary_vrc7| {
+        let mut builder = VgmBuilder::new();
+        let clock = 3_579_545;
+        builder.register_chip(
+            Chip::Ym2413,
+            Instance::Primary,
+            clock | if main_vrc7 { 0x8000_0000 } else { 0 },
+        );
+        if instance == Instance::Secondary {
+            builder.register_chip(Chip::Ym2413, Instance::Secondary, clock);
+            builder.set_extra_header(VgmExtraHeader {
+                chip_clocks: vec![ChipClock::new(
+                    ChipId::Ym2413,
+                    clock | if secondary_vrc7 { 0x8000_0000 } else { 0 },
+                )],
+                ..Default::default()
+            });
+        }
+        for (register, value) in [(0x30, 0x10), (0x10, 0x80), (0x20, 0x15)] {
+            builder.add_chip_write(instance, Ym2413Spec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(2_000));
+        builder.finalize()
+    };
+
+    let ym2413 = render(make_document(Instance::Primary, false, false));
+    let vrc7 = render(make_document(Instance::Primary, true, false));
+    assert!(ym2413.iter().flatten().any(|sample| sample.abs() > 0.001));
+    assert!(vrc7.iter().flatten().any(|sample| sample.abs() > 0.001));
+    assert_ne!(ym2413, vrc7);
+    let bytes: Vec<u8> = make_document(Instance::Secondary, false, true)
+        .try_into()
+        .unwrap();
+    let mut player = VgmSequencer::from_vgm(bytes, 48_000, 256, Default::default()).unwrap();
+    let mut decoded = Vec::new();
+    while let Some(block) = player.render().unwrap() {
+        decoded.extend_from_slice(block.frames());
+    }
+    assert_eq!(decoded, vrc7);
+    assert_eq!(
+        render(make_document(Instance::Secondary, false, true)),
+        vrc7
+    );
+    assert_eq!(
+        render(make_document(Instance::Secondary, true, false)),
+        ym2413
     );
 }
 

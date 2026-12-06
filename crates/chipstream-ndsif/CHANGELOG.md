@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Honor the VGM VRC7 flag in automatic software fallback using ymfm's DS1001
+  approximation and substitute instruments.
+
 ## v0.3.0
 
 ### Updated
