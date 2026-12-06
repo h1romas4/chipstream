@@ -1417,9 +1417,12 @@ impl AppView {
                                         }),
                                 )
                                 .child(
-                                    Button::new("add-folder").label("+ Add directory").on_click(
-                                        cx.listener(|view, _, _, cx| view.add_directory(cx)),
-                                    ),
+                                    Button::new("add-folder")
+                                        .label("+ Add directory")
+                                        .disabled(self.directory_picker_open)
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| view.add_directory(cx)),
+                                        ),
                                 )
                                 .child(
                                     Button::new("rescan")

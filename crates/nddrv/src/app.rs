@@ -355,6 +355,7 @@ struct AppView {
     visible_directories: Vec<usize>,
     expanded_directories: HashMap<PathBuf, HashSet<PathBuf>>,
     selected_directory: Option<PathBuf>,
+    directory_picker_open: bool,
     pending_library_selection: Option<PathBuf>,
     pending_music_all_albums_collapsed: Option<bool>,
     library_scroll: ListState,
@@ -594,6 +595,7 @@ impl AppView {
             visible_directories: Vec::new(),
             expanded_directories,
             selected_directory: None,
+            directory_picker_open: false,
             pending_library_selection,
             pending_music_all_albums_collapsed,
             library_scroll: ListState::new(0, ListAlignment::Top, px(100.)),
@@ -1189,29 +1191,35 @@ impl AppView {
     }
 
     fn add_directory(&mut self, cx: &mut Context<Self>) {
+        if self.directory_picker_open {
+            return;
+        }
+        self.directory_picker_open = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let selection = cx
                 .background_spawn(async { rfd::FileDialog::new().pick_folder() })
                 .await;
-            let Some(path) = selection else {
-                return;
-            };
-            let _ = this.update(cx, |view, cx| match path.canonicalize() {
-                Ok(path) if !view.config.directories.contains(&path) => {
-                    view.config.directories.push(path);
-                    view.save();
-                    view.scan(ScanOrigin::Add, cx);
-                }
-                Ok(_) => {
-                    view.status = "Directory is already registered".into();
-                    cx.notify();
-                }
-                Err(error) => {
-                    view.pending_errors.push(error_notification(
-                        "Cannot open directory",
-                        error.to_string(),
-                    ));
-                    cx.notify();
+            let _ = this.update(cx, |view, cx| {
+                view.directory_picker_open = false;
+                cx.notify();
+                if let Some(path) = selection {
+                    match path.canonicalize() {
+                        Ok(path) if !view.config.directories.contains(&path) => {
+                            view.config.directories.push(path);
+                            view.save();
+                            view.scan(ScanOrigin::Add, cx);
+                        }
+                        Ok(_) => {
+                            view.status = "Directory is already registered".into();
+                        }
+                        Err(error) => {
+                            view.pending_errors.push(error_notification(
+                                "Cannot open directory",
+                                error.to_string(),
+                            ));
+                        }
+                    }
                 }
             });
         })
