@@ -853,6 +853,17 @@ The coefficients control routing and scaling; mixing does not clip. Mix
 additional stereo sources into the bus after aligning their rates and frame
 counts. [`Gain`](audio::Gain) and [`StereoBalance`](audio::StereoBalance) provide additional processing.
 
+## VGM compatibility
+
+The following VGM header settings have partial software playback support:
+
+| Header setting | Supported | Limitation |
+|---|---|---|
+| YM2413 VRC7 clock flag | DS1001 approximation | Uses ymfm's substitute instruments rather than the original VRC7 instruments. |
+| AY flags (`0x79`) | ZX stereo and YM2149 clock division | The provided AY backends reject raw and discrete output modes. AY playback requires an explicitly registered backend. |
+| YM2203 / YM2608 SSG flags (`0x7A` / `0x7B`) | Passed to custom factories | The built-in YMFM backend does not apply these flags. |
+| OKIM6258 flags (`0x94`) | Clock division and output precision | 3-bit ADPCM is decoded as 4-bit; native 3-bit decoding is not supported. |
+
 ## Build
 
 For `wasm32-unknown-unknown` and `wasm32-wasip1` targets, see the
