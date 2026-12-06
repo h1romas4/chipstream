@@ -1403,7 +1403,7 @@ impl AppView {
                                                                                     )
                                                                                     .child(
                                                                                         div().flex_1().min_w_0().child(
-                                                                                            "Windows: If the initial scan is slow, restarting NDDRV or temporarily excluding a trusted music folder from Microsoft Defender may help. Remove the exclusion afterward.",
+                                                                                            "Windows: If the initial scan is slow, restarting NDDRV or temporarily excluding a trusted music folder from Microsoft Defender may help. Remove the exclusion afterward. NDDRV does not write to your music folder during library scanning.",
                                                                                         ),
                                                                                     ),
                                                                             )
