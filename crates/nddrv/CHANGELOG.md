@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the SHA-1 hash of the original file in Music properties.
+- Add a Copy button to copy all Music properties.
 - Show VGM clock flag interpretations in Music properties for applicable
   main-header and secondary extra-header clock entries.
 - Show clock-selected chip variant names on the routing page without changing

@@ -121,10 +121,13 @@ Album rows animate when expanded or collapsed, unless reduced motion is enabled.
 
 Track Info shows available metadata and loads artwork from the track's folder.
 Properties reads the selected file again and displays file details and available
-format-specific headers, chip information, and metadata. Right-click a property
-to copy its value. VGM clock flags are shown for nonzero main-header clock
-fields and for applicable secondary extra-header clock entries; these describe
-the stored bits and do not establish chip presence or playback compatibility.
+format-specific headers, chip information, and metadata. Use **Copy** to copy
+all displayed properties, or right-click a property to copy its value. VGM clock
+flags are shown for nonzero main-header clock fields and for applicable
+secondary extra-header clock entries; these describe the stored bits and do not
+establish chip presence or playback compatibility. The SHA-1 value covers the
+original file bytes, including compression for VGZ and XGZ; it is not a
+cryptographic integrity guarantee.
 
 For multi-track XGM files, NDDRV currently lists and plays the first track.
 XGZ is gzip-compressed XGM. Input and decompressed data are limited to 64 MiB;

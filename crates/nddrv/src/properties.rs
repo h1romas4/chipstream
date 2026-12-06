@@ -1,7 +1,7 @@
-use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use sha1_smol::Sha1;
 use soundlog::mdx::compat::normalize_mdx_for_playback;
 use soundlog::mdx::header::MdxHeader;
 use soundlog::meta::Gd3;
@@ -39,15 +39,38 @@ pub struct Properties {
     pub sections: Vec<Section>,
 }
 
+impl Properties {
+    pub fn clipboard_text(&self) -> String {
+        self.sections
+            .iter()
+            .map(|section| {
+                std::iter::once(format!("[{}]", section.title))
+                    .chain(
+                        section
+                            .rows
+                            .iter()
+                            .map(|(name, value)| format!("{name}: {value}")),
+                    )
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
 pub fn read(path: &Path) -> Result<Properties> {
-    let size = fs::metadata(path)
-        .with_context(|| format!("read file information: {}", path.display()))?
-        .len();
-    let bytes = library::read_track(path)?;
+    let raw = library::read_track_file(path)?;
+    let size = raw.len();
+    let mut sha1 = Sha1::new();
+    sha1.update(&raw);
+    let sha1 = sha1.digest();
+    let bytes = library::decode_track(path, raw)?;
     let mut file = Section::new("File");
     file.add("Path", path.display());
     file.add("Format", library::track_format(path));
     file.add("File size", format!("{size} bytes"));
+    file.add("SHA-1", sha1);
     file.add("Decoded size", format!("{} bytes", bytes.len()));
     let mut sections = vec![file];
     match library::track_format(path) {
@@ -393,6 +416,7 @@ fn s98(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::Write;
 
     use flate2::{Compression, write::GzEncoder};
@@ -405,6 +429,33 @@ mod tests {
     use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
 
     use super::*;
+
+    #[test]
+    fn clipboard_text_includes_sections_rows_and_multiline_values_in_order() {
+        let properties = Properties {
+            sections: vec![
+                Section {
+                    title: "File".into(),
+                    rows: vec![
+                        ("Path".into(), "/music/song.vgm".into()),
+                        ("Format".into(), "VGM".into()),
+                    ],
+                },
+                Section {
+                    title: "Metadata".into(),
+                    rows: vec![
+                        ("Title".into(), "曲名".into()),
+                        ("Notes".into(), "first line\nsecond line".into()),
+                        ("Notes".into(), String::new()),
+                    ],
+                },
+            ],
+        };
+        assert_eq!(
+            properties.clipboard_text(),
+            "[File]\nPath: /music/song.vgm\nFormat: VGM\n\n[Metadata]\nTitle: 曲名\nNotes: first line\nsecond line\nNotes: "
+        );
+    }
 
     fn value<'a>(properties: &'a Properties, section: &str, name: &str) -> &'a str {
         properties
@@ -431,6 +482,47 @@ mod tests {
         };
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn file_sha1_hashes_original_vgm_and_compressed_vgz_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vgm = vec![0; 65];
+        vgm[..4].copy_from_slice(b"Vgm ");
+        vgm[4..8].copy_from_slice(&61_u32.to_le_bytes());
+        vgm[8..12].copy_from_slice(&0x100_u32.to_le_bytes());
+        vgm[64] = 0x66;
+        let vgz = [
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 11, 75, 207, 85, 176, 101, 0, 2, 70, 6, 178, 64, 26,
+            0, 192, 36, 196, 122, 65, 0, 0, 0,
+        ];
+        for (extension, bytes, expected) in [
+            (
+                "vgm",
+                vgm.as_slice(),
+                "eeb532863ad923be8121627a13e05e01fc18551e",
+            ),
+            (
+                "vgz",
+                vgz.as_slice(),
+                "4168092c479fa227ccdae3731765104300abfdaf",
+            ),
+        ] {
+            let path = dir.path().join(format!("digest.{extension}"));
+            fs::write(&path, bytes).unwrap();
+            let properties = read(&path).unwrap();
+            assert_eq!(value(&properties, "File", "SHA-1"), expected);
+            assert_eq!(
+                value(&properties, "File", "File size"),
+                format!("{} bytes", bytes.len())
+            );
+            assert_eq!(value(&properties, "File", "Decoded size"), "65 bytes");
+            assert!(
+                properties
+                    .clipboard_text()
+                    .contains(&format!("SHA-1: {expected}"))
+            );
+        }
     }
 
     #[test]

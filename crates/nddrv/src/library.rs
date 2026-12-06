@@ -1061,11 +1061,11 @@ pub fn read_bounded(reader: impl Read) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_track_file(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_track_file(path: &Path) -> Result<Vec<u8>> {
     read_bounded(File::open(path).with_context(|| format!("open {}", path.display()))?)
 }
 
-fn decode_track(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn decode_track(path: &Path, bytes: Vec<u8>) -> Result<Vec<u8>> {
     if matches!(extension(path).as_str(), "vgz" | "xgz") || bytes.starts_with(&[0x1f, 0x8b]) {
         read_bounded(GzDecoder::new(Cursor::new(bytes))).context("decompress gzip input")
     } else {
