@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
+
+### Updated
+
+- Updated the `chipstream` dependency to v0.4.0 and `soundlog` to v0.21.0.
+
+### Changed
 
 - Honor the VGM VRC7 flag in automatic software fallback using ymfm's DS1001
   approximation and substitute instruments.

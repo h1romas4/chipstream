@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
+
+### Breaking API Changes
+
+- Updated the `soundlog` dependency to v0.21.0.
+- Added `AyOutputSettings::zx_stereo` and new `ChipBackendSettings` variants.
+
+### Changed
 
 - Convert legacy SCSP sample-rate clocks to input clocks for all backends.
 - Honor VGM YM3438, YM2164, YM3812 stereo, K052539, and AY ZX-stereo flags.
