@@ -10,6 +10,7 @@ use crate::library;
 #[serde(default)]
 pub struct AdvancedSearch {
     pub version: Option<u32>,
+    pub volume_modifier_nonzero: bool,
     pub t6w28: Option<bool>,
     pub vrc7: Option<bool>,
     pub ym3438: Option<bool>,
@@ -42,6 +43,7 @@ impl AdvancedSearch {
         if self
             .version
             .is_some_and(|version| version != header.version)
+            || (self.volume_modifier_nonzero && header.volume_modifier == 0)
         {
             return Ok(false);
         }
@@ -110,6 +112,89 @@ mod tests {
     use soundlog::vgm::header::{ChipClock, ChipId, ChipVolume, VgmExtraHeader};
 
     use super::*;
+
+    #[test]
+    fn filters_nonzero_volume_modifier_in_vgm_and_vgz() {
+        let directory = tempfile::tempdir().unwrap();
+        let conditions = AdvancedSearch {
+            volume_modifier_nonzero: true,
+            ..Default::default()
+        };
+        assert!(!conditions.is_empty());
+        let restored: AdvancedSearch =
+            serde_json::from_slice(&serde_json::to_vec(&conditions).unwrap()).unwrap();
+        assert_eq!(restored, conditions);
+        assert!(
+            !serde_json::from_str::<AdvancedSearch>("{}")
+                .unwrap()
+                .volume_modifier_nonzero
+        );
+
+        for raw in [0, 0x01, 0x20, 0xc1, 0xe0] {
+            let mut document = VgmBuilder::new().finalize();
+            document.header.version = 0x171;
+            document.header.volume_modifier = raw;
+            let bytes = Vec::<u8>::try_from(document).unwrap();
+            for extension in ["vgm", "vgz"] {
+                let path = directory.path().join(format!("volume.{extension}"));
+                let data = if extension == "vgz" {
+                    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                    encoder.write_all(&bytes).unwrap();
+                    encoder.finish().unwrap()
+                } else {
+                    bytes.clone()
+                };
+                fs::write(&path, data).unwrap();
+                assert!(AdvancedSearch::default().matches_path(&path).unwrap());
+                assert_eq!(conditions.matches_path(&path).unwrap(), raw != 0);
+                assert!(
+                    !AdvancedSearch {
+                        volume_modifier_nonzero: true,
+                        version: Some(0x170),
+                        ..Default::default()
+                    }
+                    .matches_path(&path)
+                    .unwrap()
+                );
+            }
+        }
+        assert!(
+            !conditions
+                .matches_path(&directory.path().join("song.mdx"))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn volume_modifier_search_respects_legacy_header_boundaries() {
+        use soundlog::vgm::command::WaitSamples;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.vgm");
+        let conditions = AdvancedSearch {
+            volume_modifier_nonzero: true,
+            ..Default::default()
+        };
+        let mut document = VgmBuilder::new().finalize();
+        document.header.version = 0x171;
+        document.header.volume_modifier = 0x20;
+        let mut bytes = Vec::<u8>::try_from(document).unwrap();
+        bytes[8..12].copy_from_slice(&0x150_u32.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(conditions.matches_path(&path).unwrap());
+
+        let mut builder = VgmBuilder::new();
+        for _ in 0..50 {
+            builder.add_vgm_command(WaitSamples(123));
+        }
+        let mut document = builder.finalize();
+        document.header.version = 0x150;
+        document.header.data_offset = 0x0c;
+        let bytes = Vec::<u8>::try_from(document).unwrap();
+        assert_ne!(bytes[0x7c], 0);
+        fs::write(&path, bytes).unwrap();
+        assert!(!conditions.matches_path(&path).unwrap());
+    }
 
     #[test]
     fn filters_new_clock_flags_by_main_header_state() {

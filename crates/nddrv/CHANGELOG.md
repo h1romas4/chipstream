@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an advanced search condition for nonzero VGM Volume Modifier values.
 - Show the SHA-1 hash of the original file in Music properties.
 - Add a Copy button to copy all Music properties.
 - Show VGM clock flag interpretations in Music properties for applicable

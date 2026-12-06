@@ -91,6 +91,8 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Clear button | Removes all search text and tags. |
 
 - VGM version uses an exact match; select a version or `Any`.
+- **Volume Modifier is nonzero** matches VGM/VGZ files whose parsed header
+  volume modifier is not zero.
 - Chip tags include VGM clock-selected variants as well as their base chip names;
   secondary extra-header clock overrides are reflected.
 - Clock-flag conditions inspect the main header, not extra-header overrides;

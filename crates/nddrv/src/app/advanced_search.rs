@@ -138,7 +138,7 @@ fn option_field(
     })
 }
 
-fn clock_field(
+fn checkbox_field(
     label: &'static str,
     draft: Draft,
     field: fn(&mut AdvancedSearch) -> &mut bool,
@@ -177,6 +177,9 @@ impl AppView {
         window.open_dialog(cx, move |dialog, _, _| {
             let vgm = vec![
                 version_field(draft.clone()),
+                checkbox_field("Volume Modifier is nonzero", draft.clone(), |s| {
+                    &mut s.volume_modifier_nonzero
+                }),
                 option_field("T6W28", draft.clone(), |s| &mut s.t6w28, ("Yes", "No")),
                 option_field(
                     "YM2413 variant",
@@ -239,12 +242,12 @@ impl AppView {
                     |s| &mut s.c352_disable_rear,
                     ("Disabled", "Enabled"),
                 ),
-                clock_field(
+                checkbox_field(
                     "Legacy YM2612 clock reuse (heuristic)",
                     draft.clone(),
                     |s| &mut s.ym2612_clock_reused,
                 ),
-                clock_field(
+                checkbox_field(
                     "Legacy YM2151 clock reuse (heuristic)",
                     draft.clone(),
                     |s| &mut s.ym2151_clock_reused,
