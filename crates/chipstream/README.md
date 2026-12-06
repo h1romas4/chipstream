@@ -859,6 +859,7 @@ The following VGM header settings have partial software playback support:
 
 | Header setting | Supported | Limitation |
 |---|---|---|
+| VGM 1.00 / 1.01 FM clock | YM2612 / YM2151 inferred from the clock value | Does not inspect commands; unusual clocks may select the wrong chip. The YM2413 instance is retained. |
 | YM2413 VRC7 clock flag | DS1001 approximation | Uses ymfm's substitute instruments rather than the original VRC7 instruments. |
 | AY flags (`0x79`) | ZX stereo and YM2149 clock division | The provided AY backends reject raw and discrete output modes. AY playback requires an explicitly registered backend. |
 | YM2203 / YM2608 SSG flags (`0x7A` / `0x7B`) | Passed to custom factories | The built-in YMFM backend does not apply these flags. |
