@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show VGM clock flag interpretations in Music properties for applicable
+  main-header and secondary extra-header clock entries.
 - Show clock-selected chip variant names on the routing page without changing
   routing assignments.
 - Show VGM clock-selected chip variants in Piano Roll and offer them as chip

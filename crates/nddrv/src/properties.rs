@@ -6,7 +6,7 @@ use soundlog::mdx::compat::normalize_mdx_for_playback;
 use soundlog::mdx::header::MdxHeader;
 use soundlog::meta::Gd3;
 use soundlog::s98::S98Document;
-use soundlog::vgm::header::VgmHeader;
+use soundlog::vgm::header::{ChipClockFlag, ChipId, VgmHeader};
 use soundlog::xgm::XgmDocument;
 
 use crate::library;
@@ -78,6 +78,24 @@ fn gd3_section(title: impl Into<String>, gd3: &Gd3) -> Section {
     section.optional("Creator", &gd3.creator);
     section.optional("Notes", &gd3.notes);
     section
+}
+
+fn clock_flag_details(flag: ChipClockFlag) -> (&'static str, &'static str) {
+    let (label, set, clear) = match flag {
+        ChipClockFlag::T6w28(_) => ("T6W28", "Yes", "No"),
+        ChipClockFlag::Vrc7(_) => ("YM2413 variant", "VRC7", "YM2413"),
+        ChipClockFlag::Ym3438(_) => ("YM2612 variant", "YM3438", "YM2612"),
+        ChipClockFlag::Ym2164(_) => ("YM2151 variant", "YM2164", "YM2151"),
+        ChipClockFlag::Ym2610b(_) => ("YM2610 variant", "YM2610B", "YM2610"),
+        ChipClockFlag::Ym3812Stereo(_) => ("YM3812 hard-panned stereo", "Enabled", "Disabled"),
+        ChipClockFlag::NesFds(_) => ("FDS", "Present", "Absent"),
+        ChipClockFlag::Upd7759Slave(_) => ("uPD7759 mode", "Slave", "Standalone"),
+        ChipClockFlag::Okim6295Pin7High(_) => ("OKIM6295 pin 7", "High", "Low"),
+        ChipClockFlag::K052539(_) => ("K051649 variant", "K052539", "K051649"),
+        ChipClockFlag::Es5506(_) => ("ES550x variant", "ES5506", "ES5505"),
+        ChipClockFlag::C352DisableRear(_) => ("C352 rear outputs", "Disabled", "Enabled"),
+    };
+    (label, if flag.is_set() { set } else { clear })
 }
 
 fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
@@ -162,18 +180,32 @@ fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
         chips.add("Chips", "None");
     }
     sections.push(chips);
-    let mut details = Section::new("VGM interpretation");
-    for (label, value) in [
-        ("T6W28", misc.t6w28_detected),
-        ("YM2610B", misc.ym2610b_detected),
-        ("FDS", misc.fds_detected),
-        ("ES5506", misc.is_es5506),
+    let mut flags = Section::new("VGM clock flags (main header)");
+    for (id, clock) in [
+        (ChipId::Sn76489, header.sn76489_clock),
+        (ChipId::Ym2413, header.ym2413_clock),
+        (ChipId::Ym2612, header.ym2612_clock),
+        (ChipId::Ym2151, header.ym2151_clock),
+        (ChipId::Ym2610, header.ym2610b_clock),
+        (ChipId::Ym3812, header.ym3812_clock),
+        (ChipId::NesApu, header.nes_apu_clock),
+        (ChipId::Upd7759, header.upd7759_clock),
+        (ChipId::Okim6295, header.okim6295_clock),
+        (ChipId::K051649, header.k051649_clock),
+        (ChipId::Es5506, header.es5506_clock),
+        (ChipId::C352, header.c352_clock),
     ] {
-        details.add(
-            label,
-            value.map_or("Unknown", |v| if v { "Yes" } else { "No" }),
-        );
+        if clock != 0
+            && let Some(flag) = ChipClockFlag::from_raw(id, clock)
+        {
+            let (label, value) = clock_flag_details(flag);
+            flags.add(label, value);
+        }
     }
+    if !flags.rows.is_empty() {
+        sections.push(flags);
+    }
+    let mut details = Section::new("VGM interpretation");
     for (label, value) in [
         (
             "YM2612 clock reuse (heuristic)",
@@ -195,6 +227,16 @@ fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
         .extra_header_from_bytes(bytes)
         .context("invalid VGM extra header")?
     {
+        let mut extra_flags = Section::new("VGM clock flags (extra header, secondary)");
+        for entry in &extra.chip_clocks {
+            if let Some(flag) = ChipClockFlag::from_raw(entry.chip_id, entry.clock) {
+                let (label, value) = clock_flag_details(flag);
+                extra_flags.add(label, value);
+            }
+        }
+        if !extra_flags.rows.is_empty() {
+            sections.push(extra_flags);
+        }
         extra_section.add("Header size", format!("{} bytes", extra.header_size));
         extra_section.add("Clock offset", format!("0x{:08X}", extra.chip_clock_offset));
         extra_section.add("Volume offset", format!("0x{:08X}", extra.chip_vol_offset));
@@ -389,6 +431,124 @@ mod tests {
         };
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn vgm_clock_flags_show_only_nonzero_main_header_fields() {
+        type Clock = fn(&mut VgmHeader) -> &mut u32;
+        let cases: [(Clock, &str, &str, &str); 12] = [
+            (|h| &mut h.sn76489_clock, "T6W28", "Yes", "No"),
+            (|h| &mut h.ym2413_clock, "YM2413 variant", "VRC7", "YM2413"),
+            (
+                |h| &mut h.ym2612_clock,
+                "YM2612 variant",
+                "YM3438",
+                "YM2612",
+            ),
+            (
+                |h| &mut h.ym2151_clock,
+                "YM2151 variant",
+                "YM2164",
+                "YM2151",
+            ),
+            (
+                |h| &mut h.ym2610b_clock,
+                "YM2610 variant",
+                "YM2610B",
+                "YM2610",
+            ),
+            (
+                |h| &mut h.ym3812_clock,
+                "YM3812 hard-panned stereo",
+                "Enabled",
+                "Disabled",
+            ),
+            (|h| &mut h.nes_apu_clock, "FDS", "Present", "Absent"),
+            (
+                |h| &mut h.upd7759_clock,
+                "uPD7759 mode",
+                "Slave",
+                "Standalone",
+            ),
+            (|h| &mut h.okim6295_clock, "OKIM6295 pin 7", "High", "Low"),
+            (
+                |h| &mut h.k051649_clock,
+                "K051649 variant",
+                "K052539",
+                "K051649",
+            ),
+            (
+                |h| &mut h.es5506_clock,
+                "ES550x variant",
+                "ES5506",
+                "ES5505",
+            ),
+            (
+                |h| &mut h.c352_clock,
+                "C352 rear outputs",
+                "Disabled",
+                "Enabled",
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for (clock, label, set, clear) in cases {
+            for (raw, expected) in [
+                (0, None),
+                (4_000_000, Some(clear)),
+                (0x8000_0000 | 4_000_000, Some(set)),
+                (0x8000_0000, Some(set)),
+            ] {
+                let mut document = VgmBuilder::new().finalize();
+                document.header.version = 0x171;
+                *clock(&mut document.header) = raw;
+                let bytes = Vec::<u8>::try_from(document).unwrap();
+                let properties = read(&write_track(dir.path(), "vgm", &bytes)).unwrap();
+                let section = properties
+                    .sections
+                    .iter()
+                    .find(|s| s.title == "VGM clock flags (main header)");
+                match expected {
+                    Some(expected) => {
+                        let rows = &section.unwrap().rows;
+                        assert_eq!(rows, &[(label.to_string(), expected.to_string())]);
+                    }
+                    None => assert!(section.is_none(), "{label}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vgm_extra_clock_flags_are_shown_separately_from_main_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ym2151, Instance::Primary, 3_579_545);
+        builder.register_chip(Chip::Ym2151, Instance::Secondary, 3_579_545);
+        builder.set_extra_header(VgmExtraHeader {
+            chip_clocks: vec![
+                ChipClock::new(ChipId::Ym2151, 0x8000_0000 | 4_000_000),
+                ChipClock::new(ChipId::Ym2203, 4_000_000),
+            ],
+            ..Default::default()
+        });
+        let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        for extension in ["vgm", "vgz"] {
+            let properties = read(&write_track(dir.path(), extension, &bytes)).unwrap();
+            assert_eq!(
+                value(
+                    &properties,
+                    "VGM clock flags (main header)",
+                    "YM2151 variant"
+                ),
+                "YM2151"
+            );
+            let section = properties
+                .sections
+                .iter()
+                .find(|s| s.title == "VGM clock flags (extra header, secondary)")
+                .unwrap();
+            assert_eq!(section.rows, [("YM2151 variant".into(), "YM2164".into())]);
+        }
     }
 
     #[test]
