@@ -123,16 +123,11 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 
 Album rows animate when expanded or collapsed, unless reduced motion is enabled.
 
-Track Info shows available metadata and loads artwork from the track's folder.
-Properties reads the selected file again and displays file details and available
-format-specific headers, chip information, and metadata. Use **Copy** to copy
-all displayed properties, or right-click a property to copy its value. VGM clock
-flags and chip-specific settings are shown only for chips with a nonzero clock;
-secondary extra-header flags also require an enabled secondary instance and a
-nonzero override clock. These describe the stored bits and do not guarantee
-playback compatibility. The SHA-1 value covers the
-original file bytes, including compression for VGZ and XGZ; it is not a
-cryptographic integrity guarantee.
+Track Info shows metadata and folder artwork. Properties shows file details,
+metadata, and active VGM chip settings. Displayed flags do not guarantee
+playback compatibility. SHA-1 identifies the original file, including VGZ/XGZ
+compression; it is not a security guarantee. Use **Copy** for all properties,
+or right-click a property to copy its value.
 
 For multi-track XGM files, NDDRV currently lists and plays the first track.
 XGZ is gzip-compressed XGM. Input and decompressed data are limited to 64 MiB;
