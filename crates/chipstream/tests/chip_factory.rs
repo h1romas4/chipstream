@@ -542,6 +542,7 @@ impl FakeChip {
             | Chip::Pwm
             | Chip::Sn76489
             | Chip::C140
+            | Chip::Scsp
             | Chip::SegaPcm => 2,
             _ => 1,
         };
@@ -1130,6 +1131,67 @@ fn legacy_vgm_clock_aliases_reach_the_correct_factories() {
             assert_eq!(
                 writes.lock().unwrap().as_slice(),
                 std::slice::from_ref(&alias)
+            );
+        }
+    }
+}
+
+#[test]
+fn scsp_legacy_clocks_are_normalized_per_instance_for_factories() {
+    for (primary, secondary, expected_primary, expected_secondary) in [
+        (999_999, 1_000_000, 999_999 * 512, 1_000_000),
+        (1_000_000, 44_100, 1_000_000, 22_579_200),
+    ] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Scsp, Instance::Primary, primary);
+        builder.register_chip(Chip::Scsp, Instance::Secondary, primary);
+        builder.set_extra_header(VgmExtraHeader {
+            chip_clocks: vec![ChipClock::new(ChipId::Scsp, secondary)],
+            ..Default::default()
+        });
+        builder.add_vgm_command(WaitSamples(10));
+        let document = builder.finalize();
+        let bytes: Vec<u8> = document.clone().try_into().unwrap();
+        for from_bytes in [false, true] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut factories = ChipFactoryRegistry::new();
+            let captured = Arc::clone(&seen);
+            factories.register(Chip::Scsp, move |config| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push((config.instance(), config.clock()));
+                Ok(Box::new(FakeChip::new(
+                    config.chip().clone(),
+                    config.clock(),
+                    Arc::new(Mutex::new(Vec::new())),
+                )))
+            });
+            if from_bytes {
+                VgmSequencer::from_vgm_with_factories(
+                    bytes.clone(),
+                    44_100,
+                    64,
+                    Default::default(),
+                    factories,
+                )
+                .unwrap();
+            } else {
+                VgmSequencer::new_with_factories(
+                    document.clone(),
+                    44_100,
+                    64,
+                    Default::default(),
+                    factories,
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    (Instance::Primary, expected_primary),
+                    (Instance::Secondary, expected_secondary),
+                ]
             );
         }
     }

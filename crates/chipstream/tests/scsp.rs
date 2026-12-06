@@ -3,8 +3,8 @@
 use chipstream::chip::{Scsp, SoundChip};
 use chipstream::sequencer::VgmSequencer;
 use soundlog::chip::{Chip, ScspSpec};
-use soundlog::vgm::VgmBuilder;
 use soundlog::vgm::command::{DataBlock, Instance, WaitSamples};
+use soundlog::vgm::{VgmBuilder, VgmDocument};
 
 const SAMPLES: [i16; 8] = [1000, -1000, 2000, -2000, 3000, -3000, 4000, -4000];
 
@@ -342,6 +342,60 @@ fn vgm_secondary_instance_receives_ram_and_register_writes() {
         let actual = b.render().unwrap().unwrap();
         assert_eq!(expected, actual);
         audible |= actual.frames().iter().any(|frame| frame[0].abs() > 0.001);
+    }
+    assert!(audible);
+}
+
+#[test]
+fn vgm_legacy_sample_rate_clock_matches_modern_clock() {
+    fn document(clock: u32) -> VgmDocument {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Scsp, Instance::Primary, clock);
+        let mut data = 0_u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&samples());
+        builder.add_vgm_command(DataBlock {
+            marker: 0x66,
+            chip_instance: 0,
+            data_type: 0xe0,
+            size: data.len() as u32,
+            data,
+        });
+        for (offset, value) in [
+            (0x400, 15_u16),
+            (0x006, 8),
+            (0x00c, 0x100),
+            (0x016, 0xe000),
+            (0x000, 0x1820),
+        ] {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                builder.add_chip_write(
+                    Instance::Primary,
+                    ScspSpec {
+                        offset: offset + i as u16,
+                        value: byte,
+                    },
+                );
+            }
+        }
+        builder.add_vgm_command(WaitSamples(1000));
+        builder.finalize()
+    }
+
+    let mut modern =
+        VgmSequencer::new(document(22_579_200), 44_100, 128, Default::default()).unwrap();
+    let legacy = document(44_100);
+    let bytes = Vec::<u8>::try_from(legacy.clone()).unwrap();
+    let mut players = [
+        VgmSequencer::new(legacy, 44_100, 128, Default::default()).unwrap(),
+        VgmSequencer::from_vgm(bytes, 44_100, 128, Default::default()).unwrap(),
+    ];
+    let mut audible = false;
+    for _ in 0..5 {
+        let expected = modern.render().unwrap().unwrap();
+        audible |= expected.frames().iter().any(|frame| frame[0].abs() > 0.001);
+        for player in &mut players {
+            assert_eq!(player.render().unwrap().unwrap(), expected);
+        }
     }
     assert!(audible);
 }

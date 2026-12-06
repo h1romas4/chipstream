@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Convert legacy SCSP sample-rate clocks to input clocks for all backends.
 - Honor VGM YM3438, YM2164, YM3812 stereo, K052539, and AY ZX-stereo flags.
 - Approximate VGM VRC7 with ymfm's DS1001 and its substitute instruments.
 - Pass the per-instance YM2413, YM2612, YM2151, YM3812, and K051649 settings to factories.

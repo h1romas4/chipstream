@@ -882,7 +882,8 @@ impl Voice {
 /// backend queues data and applies a 20 Hz DC blocker. YMF271 routes its first
 /// two outputs to stereo, while ES5505/ES5506 output pairs are mixed to stereo.
 /// QSound supports VGM ROM blocks and legacy 4 MHz key-on behavior. MultiPCM
-/// legacy `/180` clocks are converted to `/224` for all backends.
+/// legacy `/180` clocks are converted to `/224`, and SCSP clocks below 1 MHz
+/// are converted from sample rates to input clocks, for all backends.
 ///
 /// YMFM writes are paced per chip, so bursts may delay writes. Queue overflow
 /// is an error; pending writes are applied at the final boundary without
@@ -1432,6 +1433,8 @@ impl<'a> VgmSequencer<'a> {
             }
         } else if chip == Chip::K054539 && clock < 1_000_000 {
             clock * 384
+        } else if chip == Chip::Scsp && clock < 1_000_000 {
+            clock * 512
         } else {
             clock
         };
