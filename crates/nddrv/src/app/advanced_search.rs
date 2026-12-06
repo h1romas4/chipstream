@@ -180,6 +180,42 @@ impl AppView {
                 checkbox_field("Volume Modifier is nonzero", draft.clone(), |s| {
                     &mut s.volume_modifier_nonzero
                 }),
+                option_field(
+                    "SN76489 flags",
+                    draft.clone(),
+                    |s| &mut s.sn76489_flags,
+                    ("Nonzero", "Zero"),
+                ),
+                option_field(
+                    "AY8910 flags",
+                    draft.clone(),
+                    |s| &mut s.ay8910_flags,
+                    ("Nonzero", "Zero"),
+                ),
+                option_field(
+                    "YM2203 AY flags",
+                    draft.clone(),
+                    |s| &mut s.ym2203_ay_flags,
+                    ("Nonzero", "Zero"),
+                ),
+                option_field(
+                    "YM2608 AY flags",
+                    draft.clone(),
+                    |s| &mut s.ym2608_ay_flags,
+                    ("Nonzero", "Zero"),
+                ),
+                option_field(
+                    "OKIM6258 flags",
+                    draft.clone(),
+                    |s| &mut s.okim6258_flags,
+                    ("Nonzero", "Zero"),
+                ),
+                option_field(
+                    "K054539 flags",
+                    draft.clone(),
+                    |s| &mut s.k054539_flags,
+                    ("Nonzero", "Zero"),
+                ),
                 option_field("T6W28", draft.clone(), |s| &mut s.t6w28, ("Yes", "No")),
                 option_field(
                     "YM2413 variant",

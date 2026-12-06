@@ -95,8 +95,10 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
   volume modifier is not zero.
 - Chip tags include VGM clock-selected variants as well as their base chip names;
   secondary extra-header clock overrides are reflected.
-- Clock-flag conditions inspect the main header, not extra-header overrides;
-  a selected state requires a nonzero raw clock field.
+- Chip flag conditions inspect the main header, not extra-header overrides,
+  and require a nonzero clock frequency. Dedicated flag-byte conditions match
+  zero or nonzero values, including reserved bits; absent header fields parse
+  as zero.
 - Search text and tags are restored on startup, except `Advanced`. Invalid
   saved searches are cleared with a notification.
 - A restored `NanoDrive` tag matches no tracks while disconnected.
@@ -125,9 +127,10 @@ Track Info shows available metadata and loads artwork from the track's folder.
 Properties reads the selected file again and displays file details and available
 format-specific headers, chip information, and metadata. Use **Copy** to copy
 all displayed properties, or right-click a property to copy its value. VGM clock
-flags are shown for nonzero main-header clock fields and for applicable
-secondary extra-header clock entries; these describe the stored bits and do not
-establish chip presence or playback compatibility. The SHA-1 value covers the
+flags and chip-specific settings are shown only for chips with a nonzero clock;
+secondary extra-header flags also require an enabled secondary instance and a
+nonzero override clock. These describe the stored bits and do not guarantee
+playback compatibility. The SHA-1 value covers the
 original file bytes, including compression for VGZ and XGZ; it is not a
 cryptographic integrity guarantee.
 

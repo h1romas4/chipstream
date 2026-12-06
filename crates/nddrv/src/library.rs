@@ -19,6 +19,10 @@ use soundlog::xgm::XgmDocument;
 use walkdir::WalkDir;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) fn chip_clock_active(clock: u32) -> bool {
+    clock & 0x3fff_ffff != 0
+}
+
 pub const SYSTEM_SEARCH_TAG_PREFIX: &str = "system:";
 const YMFM_CHIPS: [Chip; 11] = [
     Chip::Ym2413,

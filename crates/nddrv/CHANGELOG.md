@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add advanced search for chip-specific flag bytes and require an active chip
+  when filtering VGM clock flags.
+- Hide VGM chip-specific properties for inactive chips.
 - Add a Windows initial library scan tip to the empty-library message.
 - Prevent opening multiple library directory selection dialogs.
 - Add an advanced search condition for nonzero VGM Volume Modifier values.

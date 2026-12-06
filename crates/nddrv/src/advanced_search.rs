@@ -11,6 +11,12 @@ use crate::library;
 pub struct AdvancedSearch {
     pub version: Option<u32>,
     pub volume_modifier_nonzero: bool,
+    pub sn76489_flags: Option<bool>,
+    pub ay8910_flags: Option<bool>,
+    pub ym2203_ay_flags: Option<bool>,
+    pub ym2608_ay_flags: Option<bool>,
+    pub okim6258_flags: Option<bool>,
+    pub k054539_flags: Option<bool>,
     pub t6w28: Option<bool>,
     pub vrc7: Option<bool>,
     pub ym3438: Option<bool>,
@@ -51,18 +57,53 @@ impl AdvancedSearch {
         let option_matches = |expected: Option<bool>, actual: Option<bool>| {
             expected.is_none_or(|expected| actual == Some(expected))
         };
-        if !option_matches(self.t6w28, misc.t6w28_detected)
-            || !option_matches(self.vrc7, misc.vrc7_detected)
-            || !option_matches(self.ym3438, misc.ym3438_detected)
-            || !option_matches(self.ym2164, misc.ym2164_detected)
-            || !option_matches(self.ym2610b, misc.ym2610b_detected)
-            || !option_matches(self.ym3812_stereo, misc.ym3812_stereo)
-            || !option_matches(self.fds, misc.fds_detected)
-            || !option_matches(self.upd7759_slave, misc.upd7759_slave)
-            || !option_matches(self.okim6295_pin7_high, misc.okim6295_pin7_high)
-            || !option_matches(self.k052539, misc.k052539_detected)
-            || !option_matches(self.es5506, misc.is_es5506)
-            || !option_matches(self.c352_disable_rear, misc.c352_disable_rear)
+        let flag_matches = |expected: Option<bool>, clock: u32, actual: Option<bool>| {
+            expected.is_none() || (library::chip_clock_active(clock) && actual == expected)
+        };
+        if !flag_matches(
+            self.sn76489_flags,
+            header.sn76489_clock,
+            Some(u8::from(header.sn76489_flags) != 0),
+        ) || !flag_matches(
+            self.ay8910_flags,
+            header.ay8910_clock,
+            Some(u8::from(header.ay8910_flags) != 0),
+        ) || !flag_matches(
+            self.ym2203_ay_flags,
+            header.ym2203_clock,
+            Some(u8::from(header.ym2203_ay8910_flags) != 0),
+        ) || !flag_matches(
+            self.ym2608_ay_flags,
+            header.ym2608_clock,
+            Some(u8::from(header.ym2608_ay8910_flags) != 0),
+        ) || !flag_matches(
+            self.okim6258_flags,
+            header.okim6258_clock,
+            Some(u8::from(header.okim6258_flags) != 0),
+        ) || !flag_matches(
+            self.k054539_flags,
+            header.k054539_clock,
+            Some(u8::from(header.k054539_flags) != 0),
+        ) || !flag_matches(self.t6w28, header.sn76489_clock, misc.t6w28_detected)
+            || !flag_matches(self.vrc7, header.ym2413_clock, misc.vrc7_detected)
+            || !flag_matches(self.ym3438, header.ym2612_clock, misc.ym3438_detected)
+            || !flag_matches(self.ym2164, header.ym2151_clock, misc.ym2164_detected)
+            || !flag_matches(self.ym2610b, header.ym2610b_clock, misc.ym2610b_detected)
+            || !flag_matches(self.ym3812_stereo, header.ym3812_clock, misc.ym3812_stereo)
+            || !flag_matches(self.fds, header.nes_apu_clock, misc.fds_detected)
+            || !flag_matches(self.upd7759_slave, header.upd7759_clock, misc.upd7759_slave)
+            || !flag_matches(
+                self.okim6295_pin7_high,
+                header.okim6295_clock,
+                misc.okim6295_pin7_high,
+            )
+            || !flag_matches(self.k052539, header.k051649_clock, misc.k052539_detected)
+            || !flag_matches(self.es5506, header.es5506_clock, misc.is_es5506)
+            || !flag_matches(
+                self.c352_disable_rear,
+                header.c352_clock,
+                misc.c352_disable_rear,
+            )
             || (self.ym2612_clock_reused
                 && !misc
                     .use_ym2413_clock_for_ym2612
@@ -197,17 +238,21 @@ mod tests {
     }
 
     #[test]
-    fn filters_new_clock_flags_by_main_header_state() {
+    fn clock_flag_conditions_require_active_chip_and_match_main_header_state() {
         type Condition = fn(&mut AdvancedSearch) -> &mut Option<bool>;
         type Clock = fn(&mut VgmHeader) -> &mut u32;
-        let cases: [(Condition, Clock); 8] = [
+        let cases: [(Condition, Clock); 12] = [
+            (|s| &mut s.t6w28, |h| &mut h.sn76489_clock),
             (|s| &mut s.vrc7, |h| &mut h.ym2413_clock),
             (|s| &mut s.ym3438, |h| &mut h.ym2612_clock),
             (|s| &mut s.ym2164, |h| &mut h.ym2151_clock),
+            (|s| &mut s.ym2610b, |h| &mut h.ym2610b_clock),
             (|s| &mut s.ym3812_stereo, |h| &mut h.ym3812_clock),
+            (|s| &mut s.fds, |h| &mut h.nes_apu_clock),
             (|s| &mut s.upd7759_slave, |h| &mut h.upd7759_clock),
             (|s| &mut s.okim6295_pin7_high, |h| &mut h.okim6295_clock),
             (|s| &mut s.k052539, |h| &mut h.k051649_clock),
+            (|s| &mut s.es5506, |h| &mut h.es5506_clock),
             (|s| &mut s.c352_disable_rear, |h| &mut h.c352_clock),
         ];
         let directory = tempfile::tempdir().unwrap();
@@ -217,7 +262,9 @@ mod tests {
                 (0, None),
                 (4_000_000, Some(false)),
                 (0x8000_0000 | 4_000_000, Some(true)),
-                (0x8000_0000, Some(true)),
+                (0x8000_0000, None),
+                (0x4000_0000, None),
+                (0xc000_0000 | 4_000_000, Some(true)),
             ] {
                 let mut document = VgmBuilder::new().finalize();
                 document.header.version = 0x171;
@@ -230,6 +277,75 @@ mod tests {
                         search.matches_path(&path).unwrap(),
                         expected.is_none() || expected == actual,
                         "raw={raw:#x}, expected={expected:?}"
+                    );
+                    let restored: AdvancedSearch =
+                        serde_json::from_slice(&serde_json::to_vec(&search).unwrap()).unwrap();
+                    assert_eq!(restored, search);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dedicated_flag_conditions_require_active_chip_and_match_flag_byte() {
+        type Condition = fn(&mut AdvancedSearch) -> &mut Option<bool>;
+        type Clock = fn(&mut VgmHeader) -> &mut u32;
+        type Flag = fn(&mut VgmHeader, u8);
+        let cases: [(Condition, Clock, Flag); 6] = [
+            (
+                |s| &mut s.sn76489_flags,
+                |h| &mut h.sn76489_clock,
+                |h, raw| h.sn76489_flags = raw.into(),
+            ),
+            (
+                |s| &mut s.ay8910_flags,
+                |h| &mut h.ay8910_clock,
+                |h, raw| h.ay8910_flags = raw.into(),
+            ),
+            (
+                |s| &mut s.ym2203_ay_flags,
+                |h| &mut h.ym2203_clock,
+                |h, raw| h.ym2203_ay8910_flags = raw.into(),
+            ),
+            (
+                |s| &mut s.ym2608_ay_flags,
+                |h| &mut h.ym2608_clock,
+                |h, raw| h.ym2608_ay8910_flags = raw.into(),
+            ),
+            (
+                |s| &mut s.okim6258_flags,
+                |h| &mut h.okim6258_clock,
+                |h, raw| h.okim6258_flags = raw.into(),
+            ),
+            (
+                |s| &mut s.k054539_flags,
+                |h| &mut h.k054539_clock,
+                |h, raw| h.k054539_flags = raw.into(),
+            ),
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("flags.vgm");
+        for (condition, clock, flag) in cases {
+            for (raw_clock, raw_flag, actual) in [
+                (0, 0, None),
+                (0, 0x80, None),
+                (0x8000_0000, 0x01, None),
+                (4_000_000, 0, Some(false)),
+                (4_000_000, 0x01, Some(true)),
+                (0x4000_0000 | 4_000_000, 0x80, Some(true)),
+            ] {
+                let mut document = VgmBuilder::new().finalize();
+                document.header.version = 0x171;
+                *clock(&mut document.header) = raw_clock;
+                flag(&mut document.header, raw_flag);
+                fs::write(&path, Vec::<u8>::try_from(document).unwrap()).unwrap();
+                for expected in [None, Some(false), Some(true)] {
+                    let mut search = AdvancedSearch::default();
+                    *condition(&mut search) = expected;
+                    assert_eq!(
+                        search.matches_path(&path).unwrap(),
+                        expected.is_none() || expected == actual,
+                        "clock={raw_clock:#x}, flags={raw_flag:#x}, expected={expected:?}"
                     );
                     let restored: AdvancedSearch =
                         serde_json::from_slice(&serde_json::to_vec(&search).unwrap()).unwrap();

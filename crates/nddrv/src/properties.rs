@@ -10,6 +10,7 @@ use soundlog::vgm::header::{ChipClockFlag, ChipId, VgmHeader};
 use soundlog::xgm::XgmDocument;
 
 use crate::library;
+use crate::library::chip_clock_active;
 
 pub struct Section {
     pub title: String,
@@ -123,6 +124,20 @@ fn clock_flag_details(flag: ChipClockFlag) -> (&'static str, &'static str) {
 
 fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
     let header = VgmHeader::from_bytes(bytes).context("invalid VGM header")?;
+    let clock_fields = [
+        (ChipId::Sn76489, header.sn76489_clock),
+        (ChipId::Ym2413, header.ym2413_clock),
+        (ChipId::Ym2612, header.ym2612_clock),
+        (ChipId::Ym2151, header.ym2151_clock),
+        (ChipId::Ym2610, header.ym2610b_clock),
+        (ChipId::Ym3812, header.ym3812_clock),
+        (ChipId::NesApu, header.nes_apu_clock),
+        (ChipId::Upd7759, header.upd7759_clock),
+        (ChipId::Okim6295, header.okim6295_clock),
+        (ChipId::K051649, header.k051649_clock),
+        (ChipId::Es5506, header.es5506_clock),
+        (ChipId::C352, header.c352_clock),
+    ];
     let mut info = Section::new("VGM header");
     info.add(
         "Version",
@@ -148,32 +163,54 @@ fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
     info.add("Volume modifier", header.volume_modifier);
     info.add("Loop base", header.loop_base);
     info.add("Loop modifier", header.loop_modifier);
-    info.add("SN76489 feedback", format!("{:?}", header.sn76489_feedback));
-    info.add(
-        "SN76489 shift width",
-        format!("{:?}", header.sn76489_shift_register_width),
-    );
-    info.add("SN76489 flags", format!("{:?}", header.sn76489_flags));
-    info.add(
-        "Sega PCM interface",
-        format!("0x{:08X}", header.spcm_interface),
-    );
-    info.add("AY chip type", format!("{:?}", header.ay_chip_type));
-    info.add("AY flags", format!("{:?}", header.ay8910_flags));
-    info.add(
-        "YM2203 AY flags",
-        format!("{:?}", header.ym2203_ay8910_flags),
-    );
-    info.add(
-        "YM2608 AY flags",
-        format!("{:?}", header.ym2608_ay8910_flags),
-    );
-    info.add("OKIM6258 flags", format!("{:?}", header.okim6258_flags));
-    info.add("K054539 flags", format!("{:?}", header.k054539_flags));
-    info.add("C140 type", format!("{:?}", header.c140_chip_type));
-    info.add("ES5503 output channels", header.es5503_output_channels);
-    info.add("ES5506 output channels", header.es5506_output_channels);
-    info.add("C352 clock divider", header.c352_clock_divider);
+    if chip_clock_active(header.sn76489_clock) {
+        info.add("SN76489 feedback", format!("{:?}", header.sn76489_feedback));
+        info.add(
+            "SN76489 shift width",
+            format!("{:?}", header.sn76489_shift_register_width),
+        );
+        info.add("SN76489 flags", format!("{:?}", header.sn76489_flags));
+    }
+    if chip_clock_active(header.sega_pcm_clock) {
+        info.add(
+            "Sega PCM interface",
+            format!("0x{:08X}", header.spcm_interface),
+        );
+    }
+    if chip_clock_active(header.ay8910_clock) {
+        info.add("AY chip type", format!("{:?}", header.ay_chip_type));
+        info.add("AY flags", format!("{:?}", header.ay8910_flags));
+    }
+    if chip_clock_active(header.ym2203_clock) {
+        info.add(
+            "YM2203 AY flags",
+            format!("{:?}", header.ym2203_ay8910_flags),
+        );
+    }
+    if chip_clock_active(header.ym2608_clock) {
+        info.add(
+            "YM2608 AY flags",
+            format!("{:?}", header.ym2608_ay8910_flags),
+        );
+    }
+    if chip_clock_active(header.okim6258_clock) {
+        info.add("OKIM6258 flags", format!("{:?}", header.okim6258_flags));
+    }
+    if chip_clock_active(header.k054539_clock) {
+        info.add("K054539 flags", format!("{:?}", header.k054539_flags));
+    }
+    if chip_clock_active(header.c140_clock) {
+        info.add("C140 type", format!("{:?}", header.c140_chip_type));
+    }
+    if chip_clock_active(header.es5503_clock) {
+        info.add("ES5503 output channels", header.es5503_output_channels);
+    }
+    if chip_clock_active(header.es5506_clock) {
+        info.add("ES5506 output channels", header.es5506_output_channels);
+    }
+    if chip_clock_active(header.c352_clock) {
+        info.add("C352 clock divider", header.c352_clock_divider);
+    }
     sections.push(info);
 
     let mut chips = Section::new("VGM chip clocks");
@@ -204,21 +241,8 @@ fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
     }
     sections.push(chips);
     let mut flags = Section::new("VGM clock flags (main header)");
-    for (id, clock) in [
-        (ChipId::Sn76489, header.sn76489_clock),
-        (ChipId::Ym2413, header.ym2413_clock),
-        (ChipId::Ym2612, header.ym2612_clock),
-        (ChipId::Ym2151, header.ym2151_clock),
-        (ChipId::Ym2610, header.ym2610b_clock),
-        (ChipId::Ym3812, header.ym3812_clock),
-        (ChipId::NesApu, header.nes_apu_clock),
-        (ChipId::Upd7759, header.upd7759_clock),
-        (ChipId::Okim6295, header.okim6295_clock),
-        (ChipId::K051649, header.k051649_clock),
-        (ChipId::Es5506, header.es5506_clock),
-        (ChipId::C352, header.c352_clock),
-    ] {
-        if clock != 0
+    for (id, clock) in clock_fields {
+        if chip_clock_active(clock)
             && let Some(flag) = ChipClockFlag::from_raw(id, clock)
         {
             let (label, value) = clock_flag_details(flag);
@@ -252,7 +276,12 @@ fn vgm(bytes: &[u8], sections: &mut Vec<Section>) -> Result<()> {
     {
         let mut extra_flags = Section::new("VGM clock flags (extra header, secondary)");
         for entry in &extra.chip_clocks {
-            if let Some(flag) = ChipClockFlag::from_raw(entry.chip_id, entry.clock) {
+            if chip_clock_active(entry.clock)
+                && clock_fields.iter().any(|(id, clock)| {
+                    *id == entry.chip_id && chip_clock_active(*clock) && clock & 0x4000_0000 != 0
+                })
+                && let Some(flag) = ChipClockFlag::from_raw(entry.chip_id, entry.clock)
+            {
                 let (label, value) = clock_flag_details(flag);
                 extra_flags.add(label, value);
             }
@@ -526,7 +555,7 @@ mod tests {
     }
 
     #[test]
-    fn vgm_clock_flags_show_only_nonzero_main_header_fields() {
+    fn vgm_clock_flags_show_only_active_main_header_chips() {
         type Clock = fn(&mut VgmHeader) -> &mut u32;
         let cases: [(Clock, &str, &str, &str); 12] = [
             (|h| &mut h.sn76489_clock, "T6W28", "Yes", "No"),
@@ -588,7 +617,8 @@ mod tests {
                 (0, None),
                 (4_000_000, Some(clear)),
                 (0x8000_0000 | 4_000_000, Some(set)),
-                (0x8000_0000, Some(set)),
+                (0x8000_0000, None),
+                (0x4000_0000, None),
             ] {
                 let mut document = VgmBuilder::new().finalize();
                 document.header.version = 0x171;
@@ -606,6 +636,61 @@ mod tests {
                     }
                     None => assert!(section.is_none(), "{label}"),
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn vgm_chip_specific_properties_require_an_active_chip() {
+        type Clock = fn(&mut VgmHeader) -> &mut u32;
+        let cases: [(Clock, &[&str]); 11] = [
+            (
+                |h| &mut h.sn76489_clock,
+                &["SN76489 feedback", "SN76489 shift width", "SN76489 flags"],
+            ),
+            (|h| &mut h.sega_pcm_clock, &["Sega PCM interface"]),
+            (|h| &mut h.ay8910_clock, &["AY chip type", "AY flags"]),
+            (|h| &mut h.ym2203_clock, &["YM2203 AY flags"]),
+            (|h| &mut h.ym2608_clock, &["YM2608 AY flags"]),
+            (|h| &mut h.okim6258_clock, &["OKIM6258 flags"]),
+            (|h| &mut h.k054539_clock, &["K054539 flags"]),
+            (|h| &mut h.c140_clock, &["C140 type"]),
+            (|h| &mut h.es5503_clock, &["ES5503 output channels"]),
+            (|h| &mut h.es5506_clock, &["ES5506 output channels"]),
+            (|h| &mut h.c352_clock, &["C352 clock divider"]),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let all_names: Vec<_> = cases
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
+        for (clock, expected) in cases {
+            for raw in [0x8000_0000, 0x4000_0000 | 4_000_000] {
+                let mut document = VgmBuilder::new().finalize();
+                document.header.version = 0x171;
+                *clock(&mut document.header) = raw;
+                let bytes = Vec::<u8>::try_from(document).unwrap();
+                let properties = read(&write_track(dir.path(), "vgm", &bytes)).unwrap();
+                let rows = &properties
+                    .sections
+                    .iter()
+                    .find(|s| s.title == "VGM header")
+                    .unwrap()
+                    .rows;
+                let names: Vec<_> = rows
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .filter(|name| all_names.contains(name))
+                    .collect();
+                assert_eq!(
+                    names,
+                    if chip_clock_active(raw) {
+                        expected
+                    } else {
+                        &[]
+                    },
+                    "raw={raw:#x}"
+                );
             }
         }
     }
@@ -640,6 +725,36 @@ mod tests {
                 .find(|s| s.title == "VGM clock flags (extra header, secondary)")
                 .unwrap();
             assert_eq!(section.rows, [("YM2151 variant".into(), "YM2164".into())]);
+        }
+    }
+
+    #[test]
+    fn vgm_extra_clock_flags_require_active_secondary_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        for (main_clock, extra_clock, expected) in [
+            (0, 0x8000_0000 | 4_000_000, false),
+            (4_000_000, 0x8000_0000 | 4_000_000, false),
+            (0x4000_0000 | 4_000_000, 0x8000_0000, false),
+            (0x4000_0000 | 4_000_000, 0x8000_0000 | 4_000_000, true),
+        ] {
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
+            builder.set_extra_header(VgmExtraHeader {
+                chip_clocks: vec![ChipClock::new(ChipId::Ym2151, extra_clock)],
+                ..Default::default()
+            });
+            let mut document = builder.finalize();
+            document.header.ym2151_clock = main_clock;
+            let bytes = Vec::<u8>::try_from(document).unwrap();
+            let properties = read(&write_track(dir.path(), "vgm", &bytes)).unwrap();
+            assert_eq!(
+                properties
+                    .sections
+                    .iter()
+                    .any(|s| s.title == "VGM clock flags (extra header, secondary)"),
+                expected
+            );
+            assert!(!value(&properties, "VGM extra header", "Ym2151 secondary clock").is_empty());
         }
     }
 
