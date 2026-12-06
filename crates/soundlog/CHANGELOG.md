@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## v0.21.0
 
-- Interpret chip-specific VGM clock flags through `VgmHeader::misc()` and
-  `ChipClockFlag`, including clocks from extra headers.
-- Expose AY flag bit 7 as `zx_stereo`; `reserved` now contains bits 5–6.
+### Breaking API Changes
+
+- Add `Ay8910Flags::zx_stereo`; `reserved` now contains bits 5–6.
+- Add chip-specific clock flags to `VgmHeaderMisc`.
+
+### Added
+
+- Interpret main-header VGM clock flags through `VgmHeader::misc()` and
+  chip-specific clocks, including extra-header entries, through `ChipClockFlag`.
 
 ## v0.20.0
 
