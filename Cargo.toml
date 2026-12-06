@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.dependencies]
-mmlx = { path = "crates/mmlx", version = "0.5.0" }
+mmlx = { path = "crates/mmlx", version = "0.6.0" }
 soundlog = { path = "crates/soundlog", version = "0.21.0" }
 
 [workspace.lints.clippy]
