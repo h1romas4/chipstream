@@ -437,12 +437,11 @@ let mut stream = VgmStream::from_generator(Box::new(generator));
 
 Enable the optional `s98` feature to parse, construct, and serialize
 uncompressed S98 files. `S98Document::parse_with_limits` bounds input, command,
-and tag sizes; tags remain raw bytes because their encoding varies. Loop
-targets are command indices, and serialization recalculates offsets.
-`S98Document::tag_text` decodes v3 BOM-prefixed tags as UTF-8 and assumes
-Shift_JIS for other tags; invalid text is an error. Tags without a BOM do
-not identify their encoding, so the assumption may not match the source.
-The original tag bytes remain available for serialization.
+and tag sizes. Loop targets are command indices; serialization recalculates offsets.
+
+Tags remain raw bytes for serialization. `S98Document::tag_text` decodes v3
+BOM-prefixed tags as UTF-8 and assumes Shift_JIS otherwise; invalid text is an
+error. Without a BOM, the assumed encoding may not match the source.
 
 ```rust
 # #[cfg(feature = "s98")]
