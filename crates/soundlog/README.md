@@ -581,21 +581,6 @@ for result in callback_stream {
 }
 ```
 
-## Seeking
-
-[`VgmStream::seek_to_sample`] and [`VgmCallbackStream::seek_to_sample`] seek
-from the loop point, or stream start if there is no loop, in 44.1 kHz samples.
-[`Reached { sample }`](VgmSeekOutcome::Reached) reports the actual position;
-it may exceed the target because waits are consumed whole. If `EndOfData`
-comes first, [`EndOfRange { sample }`](VgmSeekOutcome::EndOfRange) is returned
-without looping or fading. You can seek again.
-
-Chunk-fed and generator-backed streams cannot seek. The callback stream
-rebuilds trackers from their initial states without invoking callbacks or
-replaying the intro. If the loop depends on intro writes, tracked state may
-differ from uninterrupted playback. To seek PCM on the output-frame timeline, use
-[chipstream's `seek_to_frame`](https://docs.rs/chipstream/latest/chipstream/sequencer/struct.VgmSequencer.html#method.seek_to_frame) instead.
-
 ## Looping and EndOfData overview
 
 - [`VgmBuilder::finalize()`](VgmBuilder::finalize) adds `EndOfData` if the command list has none.
@@ -629,6 +614,21 @@ propagated through the iterator.
 Missing or undecodable MDX PCM is treated as silence; use the package's decoding
 API for strict validation. PCM cache limit violations still return errors.
 Allocation failures and panics in user code are not converted into library errors.
+
+## Seeking
+
+[`VgmStream::seek_to_sample`] and [`VgmCallbackStream::seek_to_sample`] seek
+from the loop point, or stream start if there is no loop, in 44.1 kHz samples.
+[`Reached { sample }`](VgmSeekOutcome::Reached) reports the actual position;
+it may exceed the target because waits are consumed whole. If `EndOfData`
+comes first, [`EndOfRange { sample }`](VgmSeekOutcome::EndOfRange) is returned
+without looping or fading. You can seek again.
+
+Chunk-fed and generator-backed streams cannot seek. The callback stream
+rebuilds trackers from their initial states without invoking callbacks or
+replaying the intro. If the loop depends on intro writes, tracked state may
+differ from uninterrupted playback. To seek PCM on the output-frame timeline, use
+[chipstream's `seek_to_frame`](https://docs.rs/chipstream/latest/chipstream/sequencer/struct.VgmSequencer.html#method.seek_to_frame) instead.
 
 ## Custom Command Generators
 
