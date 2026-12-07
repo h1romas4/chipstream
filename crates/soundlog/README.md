@@ -583,20 +583,17 @@ for result in callback_stream {
 
 ## Seeking
 
-[`VgmStream::seek_to_sample`] and [`VgmCallbackStream::seek_to_sample`] rewind to
-the loop point (or the command stream start if there is no loop). The target
-is in 44.1 kHz samples from that point. [`Reached { sample }`](VgmSeekOutcome::Reached)
-reports the actual position, which may be later than requested because waits
-are consumed whole. If the first `EndOfData` comes before the target, the
-stream stops and returns [`EndOfRange { sample }`](VgmSeekOutcome::EndOfRange) rather than
-entering another loop or starting a fade. You can seek again from there.
+[`VgmStream::seek_to_sample`] and [`VgmCallbackStream::seek_to_sample`] seek
+from the loop point, or stream start if there is no loop, in 44.1 kHz samples.
+[`Reached { sample }`](VgmSeekOutcome::Reached) reports the actual position;
+it may exceed the target because waits are consumed whole. If `EndOfData`
+comes first, [`EndOfRange { sample }`](VgmSeekOutcome::EndOfRange) is returned
+without looping or fading. You can seek again.
 
-Chunk-fed and generator-backed streams cannot seek. On supported inputs, the
-callback stream rebuilds its chip trackers during the seek without notifying
-user callbacks. It starts from the registered initial tracker states and
-does not replay the intro before the loop point. If the loop relies on
-register writes from the intro, tracked state can differ from uninterrupted
-playback. For PCM playback seeking on the output-frame timeline, use
+Chunk-fed and generator-backed streams cannot seek. The callback stream
+rebuilds trackers from their initial states without invoking callbacks or
+replaying the intro. If the loop depends on intro writes, tracked state may
+differ from uninterrupted playback. To seek PCM on the output-frame timeline, use
 [chipstream's `seek_to_frame`](https://docs.rs/chipstream/latest/chipstream/sequencer/struct.VgmSequencer.html#method.seek_to_frame) instead.
 
 ## Looping and EndOfData overview
