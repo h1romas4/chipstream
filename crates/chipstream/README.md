@@ -208,30 +208,7 @@ The factory must recreate the same command sequence every time. Restoration
 replays the consumed commands without rendering audio, so generator side
 effects may occur again.
 
-```rust
-use chipstream::sequencer::{GeneratorConfig, VgmSequencer};
-use soundlog::{ParseError, VgmCommandGenerator};
-use soundlog::vgm::command::{VgmCommand, WaitSamples};
-
-#[derive(Debug)]
-struct Source(Option<WaitSamples>);
-impl VgmCommandGenerator for Source {
-    fn next_command(&mut self) -> Result<Option<VgmCommand>, ParseError> {
-        Ok(self.0.take().map(VgmCommand::WaitSamples))
-    }
-}
-let factory = || -> Result<Box<dyn VgmCommandGenerator>, ParseError> {
-    Ok(Box::new(Source(Some(WaitSamples(441)))))
-};
-let mut player = VgmSequencer::from_generator_factory(
-    factory, GeneratorConfig::default(), 48_000, 128,
-)?;
-let checkpoint = player.checkpoint()?;
-let block = player.render()?;
-player.restore_checkpoint(&checkpoint)?;
-assert_eq!(player.render()?, block);
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
+This wait-only source demonstrates both constructors:
 
 ```rust
 use chipstream::sequencer::{GeneratorConfig, VgmSequencer};
@@ -245,18 +222,27 @@ impl VgmCommandGenerator for Source {
         Ok(self.0.take().map(VgmCommand::WaitSamples))
     }
 }
-let config = GeneratorConfig {
+let config = || GeneratorConfig {
     header: VgmHeader {
         ym2151_clock: 4_000_000,
         ..Default::default()
     },
     ..Default::default()
 };
-let mut player =
-    VgmSequencer::from_generator(Box::new(Source(Some(WaitSamples(441)))), config, 48_000, 512)?;
+let source = || Source(Some(WaitSamples(441)));
+let mut player = VgmSequencer::from_generator(Box::new(source()), config(), 48_000, 512)?;
 while let Some(block) = player.render()? {
     // Send block.frames() to the host.
 }
+
+let factory = move || -> Result<Box<dyn VgmCommandGenerator>, ParseError> {
+    Ok(Box::new(source()))
+};
+let mut player = VgmSequencer::from_generator_factory(factory, config(), 48_000, 512)?;
+let checkpoint = player.checkpoint()?;
+let block = player.render()?;
+player.restore_checkpoint(&checkpoint)?;
+assert_eq!(player.render()?, block);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
