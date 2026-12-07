@@ -1,6 +1,6 @@
 [package]
 name = "soundlog-cli"
-version = "0.16.0-dev"
+version = "0.21.0"
 edition = "2024"
 description = "Command-line tools for soundlog."
 license = "MIT"

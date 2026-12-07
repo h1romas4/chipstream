@@ -1,6 +1,6 @@
 [package]
 name = "soundlog-gui"
-version = "0.16.0-dev"
+version = "0.21.0"
 edition = "2024"
 description = "GUI frontend for inspecting soundlog-supported audio files."
 license = "MIT"

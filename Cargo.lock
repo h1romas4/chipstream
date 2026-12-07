@@ -8247,7 +8247,7 @@ version = "0.21.0"
 
 [[package]]
 name = "soundlog-cli"
-version = "0.16.0-dev"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -8262,7 +8262,7 @@ dependencies = [
 
 [[package]]
 name = "soundlog-gui"
-version = "0.16.0-dev"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "eframe",
