@@ -597,7 +597,7 @@ impl AppView {
                             .small()
                             .tooltip("Choose MAME directory")
                             .accessibility_label("Choose MAME directory")
-                            .disabled(busy)
+                            .disabled(busy || self.mame_home_picker_open)
                             .on_click(cx.listener(|view, _, _, cx| view.choose_mame_home(cx))),
                     )
                     .child(

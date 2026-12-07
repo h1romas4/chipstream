@@ -9,34 +9,43 @@ use super::{AppView, DevicePort, DeviceStatus, device, error_notification, mame,
 impl AppView {
     // Devices and routing.
     pub(super) fn choose_mame_home(&mut self, cx: &mut Context<Self>) {
+        if self.mame_home_picker_open {
+            return;
+        }
+        self.mame_home_picker_open = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let selection = cx
                 .background_spawn(async { rfd::FileDialog::new().pick_folder() })
                 .await;
-            if let Some(path) = selection {
-                let _ = this.update(cx, |view, cx| match path.canonicalize() {
-                    Ok(path) => {
-                        if view.mame_server.is_some() {
+            let _ = this.update(cx, |view, cx| {
+                view.mame_home_picker_open = false;
+                cx.notify();
+                if let Some(path) = selection {
+                    match path.canonicalize() {
+                        Ok(path) => {
+                            if view.mame_server.is_some() {
+                                view.pending_errors.push(error_notification(
+                                    "Cannot change MAME HOME",
+                                    "Stop the MAME server before changing MAME HOME.",
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                            view.config.general.mame_home = Some(path);
+                            view.save();
+                            cx.notify();
+                        }
+                        Err(error) => {
                             view.pending_errors.push(error_notification(
-                                "Cannot change MAME HOME",
-                                "Stop the MAME server before changing MAME HOME.",
+                                "Cannot open MAME HOME",
+                                format!("{}: {error}", path.display()),
                             ));
                             cx.notify();
-                            return;
                         }
-                        view.config.general.mame_home = Some(path);
-                        view.save();
-                        cx.notify();
                     }
-                    Err(error) => {
-                        view.pending_errors.push(error_notification(
-                            "Cannot open MAME HOME",
-                            format!("{}: {error}", path.display()),
-                        ));
-                        cx.notify();
-                    }
-                });
-            }
+                }
+            });
         })
         .detach();
     }
