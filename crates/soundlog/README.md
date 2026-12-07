@@ -492,7 +492,7 @@ and event-driven callbacks during incremental VGM processing:
   and associated events.
 - **Synchronous Callbacks**: Callbacks run as the iterator processes each
   command, not when an audio device plays the corresponding samples.
-- **Comprehensive Chip Support**: (**WIP**) Works with all major sound chips including FM
+- **Comprehensive Chip Support**: Works with major sound chips including FM
   synthesizers (YM2612, YM2151, OPL series), PSG chips (SN76489, AY-8910),
   PCM chips, and more.
 
@@ -686,7 +686,7 @@ loop {
 For PCM rendering, configure the chips and clocks separately with
 `chipstream::sequencer::GeneratorConfig`; see the chipstream documentation.
 
-## Chip State Tracking (WIP)
+## Chip State Tracking
 
 The [`chip::state`] module tracks sound-chip state as writes arrive,
 detecting key on/off events and extracting tone information from register writes.
