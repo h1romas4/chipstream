@@ -194,13 +194,11 @@ assert_eq!(total_wait, 300);
 
 ### `VgmStream::from_document`
 
-The `from_document` constructor is convenient when you already have a
-parsed `VgmDocument` (for example: constructed programmatically via the
-`VgmBuilder`). The stream will expand DAC-stream-generated writes into
-the emitted command sequence and split waits so emitted writes are
-interleaved at the correct sample positions. All wait commands
-(`WaitSamples`, `WaitNSample`, `Wait735Samples`, `Wait882Samples`, `Ym2612Port0Address2AWriteAndWaitN`)
-are converted to `WaitSamples` for consistent processing.
+Use `from_document` with a parsed or `VgmBuilder`-constructed `VgmDocument`.
+
+The stream expands DAC writes and splits waits to place writes at the correct
+sample positions. Waits are normalized to `WaitSamples` for consistent
+processing.
 
 ```rust
 use soundlog::chip::Ym2612Spec;
@@ -308,22 +306,19 @@ demand. Unlike `from_document`, it does not need a pre-parsed command list.
 ### `VgmStream` — feeding raw byte chunks
 
 Use [`VgmStream::new()`](VgmStream::new) and [`push_chunk`](VgmStream::push_chunk)
-to process VGM commands without holding the entire file in memory. Feed only the
-command region, not the
-header or trailing metadata. For a VGM file, parse the header separately
-and find the first command with
+to process commands without loading the entire file. Feed only the command
+region, excluding the header and trailing metadata. Parse the header separately
+and locate the first command with
 [`VgmHeader::command_start(header.version, header.data_offset)`](VgmHeader::command_start).
-Data blocks can still consume memory inside the stream.
+The stream can still retain data blocks in memory.
 
-[`NeedsMoreData`](VgmStreamResult::NeedsMoreData) means the parser needs another
-chunk, possibly to finish a split command. If the input has ended, this is not
-successful completion. [`EndOfStream`](VgmStreamResult::EndOfStream) means
-playback has finished, not that the current chunk ran out.
+[`NeedsMoreData`](VgmStreamResult::NeedsMoreData) requests another chunk,
+including when a command is split. If input has ended, this is an error;
+[`EndOfStream`](VgmStreamResult::EndOfStream) signals playback completion.
 
-The example uses the default single traversal and includes `EndOfData`.
-If you configure additional loops, the parser cannot rewind the input:
-when it requests more data after a loop boundary, resume feeding at the loop
-offset from the header. Do not feed another loop after `EndOfStream`.
+The example uses one traversal and includes `EndOfData`. For additional loops,
+the parser cannot rewind: when it requests data after a loop boundary, resume
+at the header's loop offset. Do not feed another loop after `EndOfStream`.
 
 ```rust
 use soundlog::{ParseError, VgmStream, VgmStreamResult};
@@ -353,13 +348,12 @@ MDX conversion uses the same interface: its lazy generator is one
 `VgmCommandGenerator` implementation. The example below shows how to use it;
 the `mdx` feature is only required when using the MDX implementation.
 
-Commands are converted as they are consumed, so the complete VGM command list
-does not need to be kept in memory.
-`MdxToVgmOptions` provides configurable playback-tick and per-tick command
-limits and a decoded-PCM cache limit, plus a retained-output limit for eager
-conversion; see the API rustdoc.
-MDX support is disabled by default; enable it in your dependency declaration
-with `soundlog = { version = "0.20", features = ["mdx"] }`.
+Commands are converted on demand, without retaining the complete VGM command
+list. `MdxToVgmOptions` controls playback-tick, per-tick command, and decoded PCM
+cache limits, plus the retained-output limit for eager conversion.
+
+MDX support is disabled by default. Enable it with
+`soundlog = { version = "0.21", features = ["mdx"] }`.
 
 ```rust
 # #[cfg(feature = "mdx")]
