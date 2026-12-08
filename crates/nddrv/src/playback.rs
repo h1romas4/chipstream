@@ -216,6 +216,7 @@ struct PlaybackControl {
     seek_available: AtomicBool,
     seeking: AtomicBool,
     seek_serial: AtomicU64,
+    seek_progress: AtomicU64,
     seek_request: Mutex<Option<u32>>,
     frames: AtomicU64,
     sample_rate: AtomicU32,
@@ -252,6 +253,7 @@ impl PlaybackControl {
             seek_available: AtomicBool::new(false),
             seeking: AtomicBool::new(false),
             seek_serial: AtomicU64::new(0),
+            seek_progress: AtomicU64::new(0),
             seek_request: Mutex::new(None),
             frames: AtomicU64::new(0),
             sample_rate: AtomicU32::new(0),
@@ -287,6 +289,29 @@ impl PlaybackControl {
         Ok(request
             .take()
             .map(|target| (target, self.seek_serial.load(Ordering::Acquire))))
+    }
+
+    fn update_seek_progress(&self, serial: u64, position: usize, target: usize) {
+        let percent = if target == 0 {
+            100
+        } else {
+            (position.min(target) as u128 * 100 / target as u128) as u64
+        };
+        // Keep the request generation alongside the percentage so an old replay
+        // cannot overwrite progress after a newer seek has been requested.
+        let generation = serial.wrapping_shl(7);
+        let mut current = self.seek_progress.load(Ordering::Acquire);
+        while current & !0x7f == generation && current & 0x7f < percent {
+            match self.seek_progress.compare_exchange_weak(
+                current,
+                generation | percent,
+                Ordering::Release,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(updated) => current = updated,
+            }
+        }
     }
 }
 
@@ -523,6 +548,11 @@ impl Playback {
         self.control.seeking.load(Ordering::Acquire)
     }
 
+    pub fn seek_progress(&self) -> Option<u8> {
+        self.is_seeking()
+            .then(|| (self.control.seek_progress.load(Ordering::Acquire) & 0x7f) as u8)
+    }
+
     pub fn playback_fraction(&self, total: u32) -> Option<f32> {
         let rate = self.control.sample_rate.load(Ordering::Acquire);
         if rate == 0 || total == 0 {
@@ -542,8 +572,15 @@ impl Playback {
             .lock()
             .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
         *request = Some(target);
+        let serial = self
+            .control
+            .seek_serial
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.control
+            .seek_progress
+            .store(serial.wrapping_shl(7), Ordering::Release);
         self.control.seeking.store(true, Ordering::Release);
-        self.control.seek_serial.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -1564,9 +1601,9 @@ impl Sequencer {
         sources: &[GainSource],
         control: &PlaybackControl,
         pending: &VisualEvents,
-        mut is_cancelled: impl FnMut() -> bool,
+        mut is_cancelled: impl FnMut(usize) -> bool,
     ) -> Result<Option<Vec<[f32; 2]>>> {
-        if is_cancelled() {
+        if is_cancelled(0) {
             return Ok(None);
         }
         let _spectrum_pause = control.spectrum.suspend();
@@ -1583,7 +1620,7 @@ impl Sequencer {
         let mut position = 0;
         let mut tail = Vec::new();
         loop {
-            if is_cancelled() {
+            if is_cancelled(position) {
                 return Ok(None);
             }
             Self::apply_chip_gains(self, sources, &control.gains, &mut gain_revision)?;
@@ -2919,10 +2956,14 @@ fn run_inner(
                     &sources,
                     &control,
                     &visual_events,
-                    || {
-                        control.cancel.load(Ordering::Acquire)
+                    |position| {
+                        let cancelled = control.cancel.load(Ordering::Acquire)
                             || control.recording_failed.load(Ordering::Acquire)
-                            || control.seek_serial.load(Ordering::Acquire) != request.1
+                            || control.seek_serial.load(Ordering::Acquire) != request.1;
+                        if !cancelled && target != 0 {
+                            control.update_seek_progress(request.1, position, target);
+                        }
+                        cancelled
                     },
                 )?;
                 if control.cancel.load(Ordering::Acquire) {
@@ -2936,6 +2977,7 @@ fn run_inner(
                     continue;
                 }
                 let tail = replay.context("seek replay was interrupted without a new request")?;
+                control.update_seek_progress(request.1, target, target);
                 control.frames.store(target as u64, Ordering::Release);
                 control
                     .visual_clock
@@ -5604,7 +5646,19 @@ mod tests {
         };
         player.set_paused(true);
         player.request_seek(10).unwrap();
+        assert_eq!(player.seek_progress(), Some(0));
+        control.update_seek_progress(1, 5, 10);
+        assert_eq!(player.seek_progress(), Some(50));
         player.request_seek(20).unwrap();
+        assert_eq!(player.seek_progress(), Some(0));
+        control.update_seek_progress(1, 10, 10);
+        assert_eq!(player.seek_progress(), Some(0));
+        control.update_seek_progress(2, 1, 3);
+        assert_eq!(player.seek_progress(), Some(33));
+        control.update_seek_progress(2, 0, 3);
+        assert_eq!(player.seek_progress(), Some(33));
+        control.update_seek_progress(2, 0, 0);
+        assert_eq!(player.seek_progress(), Some(100));
         player.set_paused(false);
         let mut out = [1.0; 2];
         consumer.fill(&mut out, Duration::ZERO);
@@ -6134,10 +6188,15 @@ mod tests {
         let first = sequencer.render().unwrap().unwrap();
         assert!(first.frames().iter().flatten().any(|sample| *sample != 0.0));
 
+        let mut positions = Vec::new();
         let tail = sequencer
-            .replay_from_start(&checkpoint, 333, &[], &control, &events, || false)
+            .replay_from_start(&checkpoint, 333, &[], &control, &events, |position| {
+                positions.push(position);
+                false
+            })
             .unwrap()
             .unwrap();
+        assert_eq!(positions, [0, 0, 333]);
         assert_eq!(tail, &first.frames()[333..]);
         assert!(
             !control
@@ -6150,14 +6209,14 @@ mod tests {
 
         let mut checks = 0;
         let cancelled = sequencer
-            .replay_from_start(&checkpoint, 2_500, &[], &control, &events, || {
+            .replay_from_start(&checkpoint, 2_500, &[], &control, &events, |_| {
                 checks += 1;
                 checks == 3
             })
             .unwrap();
         assert!(cancelled.is_none());
         let retried = sequencer
-            .replay_from_start(&checkpoint, 333, &[], &control, &events, || false)
+            .replay_from_start(&checkpoint, 333, &[], &control, &events, |_| false)
             .unwrap()
             .unwrap();
         assert_eq!(retried, &first.frames()[333..]);
@@ -6228,7 +6287,7 @@ mod tests {
             let first = sequencer.render().unwrap().unwrap();
             assert!(first.frames().len() > 333, "{}", path.display());
             let tail = sequencer
-                .replay_from_start(&checkpoint, 333, &[], &control, &events, || false)
+                .replay_from_start(&checkpoint, 333, &[], &control, &events, |_| false)
                 .unwrap()
                 .unwrap();
             assert_eq!(tail, &first.frames()[333..], "{}", path.display());

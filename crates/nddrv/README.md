@@ -226,7 +226,8 @@ the file's requested chip, not a guarantee of hardware compatibility.
 Seeking is unavailable for NanoDrive routes, unknown or unlimited durations,
 and while playback is starting. The player reconstructs the track from its
 beginning, so seeking through a long track can take time. Paused playback
-remains paused after seeking.
+remains paused after seeking. The SEEKING percentage shows reconstruction
+progress toward the requested position.
 
 The Piano Roll tracks pitched voices from register writes; PCM, noise, and
 Mikey are excluded. Envelopes, length counters, and modulation are not

@@ -4,6 +4,8 @@
 //! options and convert waits to output frames. [`PlaybackDuration`] distinguishes
 //! finite results, observed unbounded VGM loops, and scans that cannot
 //! determine a duration within their limits.
+//! Built-in scans are limited to 15,000,000 stream results; potentially
+//! unlimited MDX, XGM, and S98 generators use a lower limit of 100,000.
 
 #[cfg(feature = "mdx")]
 use soundlog::mdx::convert::{
@@ -32,7 +34,7 @@ use super::{GeneratorConfig, VgmSequencer, VgmSequencerError, VgmSequencerOption
 use super::{MdxSequencerError, MdxSequencerOptions};
 
 /// Command scan limit for finite playback and VGM loop detection.
-const MAX_DURATION_COMMANDS: u32 = 10_000_000;
+const MAX_DURATION_COMMANDS: u32 = 15_000_000;
 /// Lower scan limit for potentially unlimited generators.
 #[cfg(any(feature = "mdx", feature = "xgm", feature = "s98"))]
 const MAX_UNLIMITED_GENERATOR_DURATION_COMMANDS: u32 = 100_000;
@@ -375,6 +377,30 @@ mod tests {
 
         assert_eq!(
             measure_vgm_duration_frames(&bytes, u32::MAX, VgmSequencerOptions::default()).unwrap(),
+            PlaybackDuration::Unknown
+        );
+    }
+
+    #[test]
+    fn vgm_duration_scan_accepts_fifteen_million_results_but_no_more() {
+        let mut bytes: Vec<u8> = VgmBuilder::new().finalize().try_into().unwrap();
+        assert_eq!(bytes.pop(), Some(0x66));
+        bytes.resize(bytes.len() + 14_999_999, 0x70);
+        bytes.push(0x66);
+        let eof_offset = u32::try_from(bytes.len() - 4).unwrap().to_le_bytes();
+        bytes[4..8].copy_from_slice(&eof_offset);
+
+        assert_eq!(
+            measure_vgm_duration_frames(&bytes, 44_100, VgmSequencerOptions::default()).unwrap(),
+            PlaybackDuration::Finite(14_999_999)
+        );
+
+        bytes.pop();
+        bytes.extend_from_slice(&[0x70, 0x66]);
+        let eof_offset = u32::try_from(bytes.len() - 4).unwrap().to_le_bytes();
+        bytes[4..8].copy_from_slice(&eof_offset);
+        assert_eq!(
+            measure_vgm_duration_frames(&bytes, 44_100, VgmSequencerOptions::default()).unwrap(),
             PlaybackDuration::Unknown
         );
     }

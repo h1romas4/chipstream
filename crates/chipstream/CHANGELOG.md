@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Raise the built-in duration scan limit to 15,000,000 stream results.
+
 ## v0.5.0
 
 ### Changed

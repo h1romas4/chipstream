@@ -886,7 +886,7 @@ pub struct ViewPlayback {
     pub playing: bool,
     pub previewing: bool,
     pub paused: bool,
-    pub seeking: bool,
+    pub seek_progress: Option<u8>,
     pub time: (String, String),
     pub progress: Option<f32>,
 }
@@ -970,7 +970,7 @@ pub fn view(
         playing,
         previewing,
         paused,
-        seeking,
+        seek_progress,
         time,
         progress,
     } = playback;
@@ -1053,17 +1053,19 @@ pub fn view(
                             .child(format!("Composer · {artist}")),
                     )
                 })
-                .child(div().text_sm().text_color(rgb(0x82a8bb)).child(if seeking {
-                    "SEEKING"
-                } else if paused {
-                    "PAUSED"
-                } else if playing {
-                    "LIVE  ·  TRACKED CHIP VOICES"
-                } else if previewing {
-                    "READY  ·  PLAYLIST PREVIEW"
-                } else {
-                    "Select a track and start playback"
-                }))
+                .child(div().text_sm().text_color(rgb(0x82a8bb)).child(
+                    if let Some(progress) = seek_progress {
+                        format!("SEEKING  ·  {progress}%")
+                    } else if paused {
+                        "PAUSED".to_owned()
+                    } else if playing {
+                        "LIVE  ·  TRACKED CHIP VOICES".to_owned()
+                    } else if previewing {
+                        "READY  ·  PLAYLIST PREVIEW".to_owned()
+                    } else {
+                        "Select a track and start playback".to_owned()
+                    },
+                ))
                 .child(playback_buttons.mt_2())
                 .child(
                     div()
@@ -1117,7 +1119,7 @@ pub fn view(
                         ),
                     )
                 })
-                .when(preparing && !seeking, |view| {
+                .when(preparing && seek_progress.is_none(), |view| {
                     view.child(
                         div()
                             .text_sm()

@@ -611,8 +611,9 @@ impl AppView {
         {
             window.request_animation_frame();
         }
-        if (self.paused || self.playing.is_none())
-            && snapshot.as_ref().is_ok_and(|snapshot| snapshot.scanning)
+        if self.player.is_seeking()
+            || (self.paused || self.playing.is_none())
+                && snapshot.as_ref().is_ok_and(|snapshot| snapshot.scanning)
         {
             window.request_animation_frame();
         }
@@ -630,7 +631,7 @@ impl AppView {
                             playing: self.playing.is_some(),
                             previewing: self.playing.is_none() && !self.config.playlist.is_empty(),
                             paused: self.paused,
-                            seeking: self.player.is_seeking(),
+                            seek_progress: self.player.seek_progress(),
                             time: playback_time_parts(self.elapsed, self.duration_estimate.total),
                             progress: playback_progress(self.elapsed, self.duration_estimate.total),
                         },
