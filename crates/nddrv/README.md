@@ -1,8 +1,7 @@
 # nddrv
 
 NDDRV is a desktop music library and player for VGM, VGZ, MDX, XGM v1, XGZ, and S98 files. It
-supports software emulation with chipstream and experimental NanoDrive hardware
-routing.
+supports software emulation with chipstream and NanoDrive hardware routing.
 
 ![NDDRV piano roll and music library](assets/images/nddrv-overview.png)
 
@@ -182,6 +181,7 @@ software output may need external mixing or system loopback.
 | --- | --- |
 | Output | One 16-bit WAV per playlist track, named with the source filename and local timestamp. Existing files are preserved with a numeric suffix. |
 | Timing | Recording starts before playback and includes the start delay. Pausing playback does not pause input recording. |
+| Seeking | Input recording continues during a seek. The recording may include silence or a jump in playback, depending on the selected input. |
 | Stopping or changing tracks | Saves the current file. |
 | Notifications | Each saved file is reported. Recoverable input interruptions may cause gaps or timing shifts and are reported as warnings. Other recording errors stop playback and are reported separately. |
 
@@ -262,8 +262,6 @@ the same chip type. Other chips have only a Chip slider. Changes affect newly
 generated audio; buffered audio may still use the previous gain.
 
 ## NanoDrive Routing
-
-NanoDrive routing is experimental.
 
 1. Open the routing page with the cable icon, select a serial port, and connect.
 2. Matching chip instances are routed automatically where possible.
