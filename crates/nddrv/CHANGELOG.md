@@ -4,6 +4,7 @@
 
 - Add seeking from the Piano Roll playback bar for software-only playback with
   a known finite duration, with reconstruction progress in the status.
+- Speed up forward seeks by continuing from the current rendered state.
 - Update ymfm-sys to v0.4.0, improving YM2413 envelope behavior: apply key
   scaling to fixed rates, hold melodic modulators on key-off, and correct
   rhythm hi-hat and tom release rates.

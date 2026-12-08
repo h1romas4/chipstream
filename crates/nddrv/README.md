@@ -224,10 +224,10 @@ the file's requested chip, not a guarantee of hardware compatibility.
 | Channel mute / solo | Controls supported FM, SSG, and PSG channels in emulation and NanoDrive playback. |
 
 Seeking is unavailable for NanoDrive routes, unknown or unlimited durations,
-and while playback is starting. The player reconstructs the track from its
-beginning, so seeking through a long track can take time. Paused playback
-remains paused after seeking. The SEEKING percentage shows reconstruction
-progress toward the requested position.
+and while playback is starting. Forward seeks beyond the rendered position
+continue from the current state; earlier positions are reconstructed from the
+beginning. Long seeks can take time. Paused playback remains paused after
+seeking. The SEEKING percentage shows progress toward the requested position.
 
 The Piano Roll tracks pitched voices from register writes; PCM, noise, and
 Mikey are excluded. Envelopes, length counters, and modulation are not
