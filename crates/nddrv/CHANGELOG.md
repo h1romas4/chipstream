@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Update ymfm-sys to v0.4.0, improving YM2413 envelope behavior: apply key
+  scaling to fixed rates, hold melodic modulators on key-off, and correct
+  rhythm hi-hat and tom release rates.
+
 ## v0.21.0
 
 - Add advanced search for chip-specific flag bytes and require an active chip
