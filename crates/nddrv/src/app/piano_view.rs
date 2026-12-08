@@ -5,7 +5,7 @@ use super::{
     HashSet, ScrollableElement, Slider, SliderValue, Tooltip, VolumeMode, channel_mute,
     error_notification, piano_channel_panel_height, piano_gain_panel_height,
     piano_gain_route_label, piano_route_label, piano_transition_ready, playback_progress,
-    playback_time_parts, visualizer,
+    playback_time_parts, seek_target, visualizer,
 };
 
 impl AppView {
@@ -566,9 +566,33 @@ impl AppView {
                 self.seek_slider
                     .update(cx, |slider, cx| slider.set_value(progress, window, cx));
             }
-            Slider::new(&self.seek_slider)
+            let value = self.seek_slider.read(cx).value().end();
+            div()
+                .relative()
                 .w_full()
-                .accessibility_label("Seek playback position")
+                .child(
+                    Slider::new(&self.seek_slider)
+                        .w_full()
+                        .accessibility_label("Seek playback position"),
+                )
+                .when(self.seek_drag_generation.is_some(), |bar| {
+                    let target = seek_target(value, total);
+                    let seconds = u64::from(target) / u64::from(soundlog::vgm::VGM_SAMPLE_RATE);
+                    bar.child(
+                        div()
+                            .absolute()
+                            .left(relative(value.clamp(0.0, 1.0)))
+                            .top(px(24.))
+                            .ml(px(-32.))
+                            .w(px(64.))
+                            .rounded_sm()
+                            .bg(rgb(0x102536))
+                            .text_center()
+                            .text_xs()
+                            .text_color(rgb(0xe4ffff))
+                            .child(playback_time_parts(seconds, None).0),
+                    )
+                })
                 .into_any_element()
         });
         let snapshot = if self.playing.is_some() {

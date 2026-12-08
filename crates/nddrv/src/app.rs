@@ -507,9 +507,7 @@ impl AppView {
                         && let Some(PlaybackDuration::Finite(total)) = view.duration_estimate.total
                         && total > 0
                     {
-                        let target = ((f64::from(value.clamp(0.0, 1.0)) * f64::from(total)).round()
-                            as u32)
-                            .min(total - 1);
+                        let target = seek_target(*value, total);
                         if let Err(error) = view.player.request_seek(target) {
                             view.pending_errors
                                 .push(error_notification("Seek error", error.to_string()));
@@ -3023,6 +3021,10 @@ fn piano_gain_route_label(chip: &Chip, sources: &[GainSource]) -> Option<(String
     Some((label, details.join("\n")))
 }
 
+fn seek_target(value: f32, total: u32) -> u32 {
+    ((f64::from(value.clamp(0.0, 1.0)) * f64::from(total)).round() as u32).min(total - 1)
+}
+
 fn playback_time_parts(elapsed: u64, total: Option<PlaybackDuration>) -> (String, String) {
     let format_time = |seconds: u64| format!("{}:{:02}", seconds / 60, seconds % 60);
     let total = match total {
@@ -3108,8 +3110,8 @@ mod tests {
         MusicListRow, build_music_list_rows, chip_colors, clipboard_track_path, details_target,
         keep_preview_sources, music_format, piano_channel_panel_height, piano_gain_panel_height,
         piano_transition_ready, playback_progress, playback_state_label, playback_time_label,
-        playback_time_parts, select_item, select_range, unsupported_chips, update_selection_order,
-        visible_music_track_indices,
+        playback_time_parts, seek_target, select_item, select_range, unsupported_chips,
+        update_selection_order, visible_music_track_indices,
     };
 
     #[test]
@@ -3132,6 +3134,23 @@ mod tests {
             playback_time_label(0, Some(PlaybackDuration::Unknown)),
             "0:00 / --:--"
         );
+    }
+
+    #[test]
+    fn seek_target_matches_displayed_time_at_slider_boundaries() {
+        let total = 125 * soundlog::vgm::VGM_SAMPLE_RATE;
+        for (value, target, time) in [
+            (-0.1, 0, "0:00"),
+            (0.5, total / 2, "1:02"),
+            (1.0, total - 1, "2:04"),
+            (1.1, total - 1, "2:04"),
+        ] {
+            assert_eq!(seek_target(value, total), target);
+            assert_eq!(
+                playback_time_parts(u64::from(target) / 44_100, None).0,
+                time
+            );
+        }
     }
 
     #[test]

@@ -218,7 +218,7 @@ the file's requested chip, not a guarantee of hardware compatibility.
 | Control or display | Behavior |
 | --- | --- |
 | Incoming / Trail | Show upcoming / recent notes. |
-| Playback position | Click or drag to seek during software-only playback with a known finite duration. |
+| Playback position | Click or drag to seek during software-only playback with a known finite duration. The target time appears by the handle while dragging. |
 | Channels | Select which tracked voices are visible. |
 | Chip Gain | Adjusts software-emulated output. |
 | Channel mute / solo | Controls supported FM, SSG, and PSG channels in emulation and NanoDrive playback. |
