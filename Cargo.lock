@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "chipstream"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "soundlog",
  "ymfm-sys",
@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "chipstream-ndsif"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chipstream",
  "ndsif",
@@ -10638,9 +10638,9 @@ dependencies = [
 
 [[package]]
 name = "ymfm-sys"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb14c017fef042212410aa71cc8e51500b5f540eae5d0117bafd4a156f70ef68"
+checksum = "b04c201fe8cb99d537395434d14583c1ed4f8e2129c19b75671f9173b653fa11"
 dependencies = [
  "cc",
  "cxx",

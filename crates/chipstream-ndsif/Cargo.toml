@@ -1,6 +1,6 @@
 [package]
 name = "chipstream-ndsif"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "NDSIF hardware integration for chipstream."
 license = "BSD-3-Clause"
@@ -12,7 +12,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-chipstream = { path = "../chipstream", version = "0.4.0", features = ["okim6258", "sn76496"] }
+chipstream = { path = "../chipstream", version = "0.5.0", features = ["okim6258", "sn76496"] }
 ndsif = { path = "../ndsif", version = "0.1.0" }
 ndsif-transport = { path = "../ndsif-transport", version = "0.1.0" }
 soundlog = { workspace = true }

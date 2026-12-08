@@ -1,5 +1,6 @@
 use chipstream::chip::{ChipError, SoundChip, YmfmChip};
-use soundlog::chip::Chip;
+use soundlog::chip::{Chip, Y8950Spec};
+use ymfm_sys::{InterfaceHandler, ffi::AccessClass};
 
 #[cfg(feature = "okim6258")]
 use chipstream::chip::Okim6258;
@@ -32,6 +33,41 @@ fn assert_restore_replays_identically(chip: &mut dyn SoundChip) {
 fn ymfm_state_can_be_restored() {
     let mut chip = YmfmChip::new(Chip::Ym2151, 4_000_000).unwrap();
     assert_restore_replays_identically(&mut chip);
+}
+
+#[test]
+fn y8950_restores_active_adpcm_playback() {
+    let handler = InterfaceHandler {
+        ymfm_external_read: Some(Box::new(|access, address| {
+            assert!(matches!(access, AccessClass::AdpcmB));
+            ((address.wrapping_mul(37) + 0x71) & 0xff) as u8
+        })),
+        ..Default::default()
+    };
+    let mut chip = YmfmChip::with_handler(Chip::Y8950, 3_579_545, handler).unwrap();
+    for (register, value) in [
+        (0x08, 0x01),
+        (0x09, 0x00),
+        (0x0a, 0x00),
+        (0x0b, 0xff),
+        (0x0c, 0xff),
+        (0x10, 0xff),
+        (0x11, 0xff),
+        (0x12, 0xff),
+        (0x07, 0xa0),
+    ] {
+        chip.write(Y8950Spec { register, value }).unwrap();
+    }
+    let mut warmup = vec![0; chip.channels() * 3_000];
+    chip.generate(&mut warmup).unwrap();
+    let snapshot = chip.save_state().unwrap();
+    let mut expected = vec![0; chip.channels() * 4_000];
+    chip.generate(&mut expected).unwrap();
+    assert!(expected.iter().any(|sample| *sample != 0));
+    chip.restore_state(snapshot.as_ref()).unwrap();
+    let mut actual = vec![0; expected.len()];
+    chip.generate(&mut actual).unwrap();
+    assert_eq!(actual, expected);
 }
 
 #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.0
+
+### Updated
+
+- Updated the `chipstream` dependency to v0.5.0.
+
 ## v0.4.0
 
 ### Updated

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.0
+
+### Changed
+
+- Updated `ymfm-sys` to v0.4.0, including YMFM playback and state-saving fixes.
+- Restore active Y8950 ADPCM playback correctly from snapshots.
+
 ## v0.4.0
 
 ### Breaking API Changes
