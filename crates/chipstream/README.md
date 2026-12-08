@@ -98,8 +98,8 @@ direct dependency when using its types, as in the examples below:
 
 ```toml
 [dependencies]
-chipstream = { version = "0.5", features = ["mdx", "xgm", "okim6258", "sn76496"] }
-soundlog = { version = "0.21", features = ["mdx", "xgm"] }
+chipstream = { version = "0.5", features = ["mdx", "xgm", "s98", "okim6258", "sn76496"] }
+soundlog = { version = "0.21", features = ["mdx", "xgm", "s98"] }
 ```
 
 Except for AY8910, if a VGM header declares one of these chips without its
@@ -169,6 +169,23 @@ use soundlog::xgm::XgmDocument;
 
 let document = XgmDocument::parse(&std::fs::read("song.xgm")?)?;
 let mut player = XgmSequencer::new(document, 48_000, 512, Default::default())?;
+while let Some(block) = player.render()? {
+    // Send block.frames() to the host.
+}
+# }
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Render an S98 track (requires `s98` and the chip features used by the file):
+
+```rust,no_run
+# #[cfg(feature = "s98")]
+# {
+use chipstream::sequencer::S98Sequencer;
+use soundlog::s98::S98Document;
+
+let document = S98Document::parse(&std::fs::read("song.s98")?)?;
+let mut player = S98Sequencer::new(document, 48_000, 512, Default::default())?;
 while let Some(block) = player.render()? {
     // Send block.frames() to the host.
 }
