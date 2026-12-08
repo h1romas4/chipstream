@@ -543,17 +543,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let seek_total = match self.duration_estimate.total {
-            Some(chipstream::sequencer::PlaybackDuration::Finite(total))
-                if total > 0
-                    && self.playing.is_some()
-                    && !self.playing_hardware
-                    && self.player.seek_available() =>
-            {
-                Some(total)
-            }
-            _ => None,
-        };
+        let seek_total = self.seekable_total();
         if self.seek_drag_generation != Some(self.player.generation()) {
             self.seek_drag_generation = None;
         }
@@ -570,6 +560,11 @@ impl AppView {
             div()
                 .relative()
                 .w_full()
+                .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                    if view.seek_by_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(
                     Slider::new(&self.seek_slider)
                         .w_full()

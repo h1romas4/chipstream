@@ -63,8 +63,8 @@ use search::{
 use selection::{
     ListKey, adjacent_track, global_music_album_shortcut, inclusive_range, is_play_shortcut,
     is_search_shortcut, is_stop_shortcut, list_cursor_index, list_key, list_selection_target,
-    remove_playlist_entries, select_for_context, select_item, select_range, single_queue_selection,
-    update_selection_order,
+    piano_seek_shortcut, remove_playlist_entries, select_for_context, select_item, select_range,
+    single_queue_selection, update_selection_order,
 };
 #[cfg(target_os = "macos")]
 use window::configure_app_menu;
@@ -2126,6 +2126,47 @@ impl AppView {
         }
     }
 
+    fn seekable_total(&self) -> Option<u32> {
+        match self.duration_estimate.total {
+            Some(PlaybackDuration::Finite(total))
+                if total > 0
+                    && self.playing.is_some()
+                    && !self.playing_hardware
+                    && self.player.seek_available() =>
+            {
+                Some(total)
+            }
+            _ => None,
+        }
+    }
+
+    fn seek_by_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(seconds) = piano_seek_shortcut(&event.keystroke, self.page) else {
+            return false;
+        };
+        let Some(total) = self.seekable_total() else {
+            return false;
+        };
+        match self.player.request_seek_relative(seconds, total) {
+            Ok(target) if self.seek_drag_generation.is_none() => {
+                self.seek_slider.update(cx, |slider, cx| {
+                    slider.set_value(target as f32 / total as f32, window, cx);
+                });
+            }
+            Ok(_) => {}
+            Err(error) => self
+                .pending_errors
+                .push(error_notification("Seek error", error.to_string())),
+        }
+        cx.notify();
+        true
+    }
+
     fn poll_transition_preview(&mut self, cx: &mut Context<Self>) {
         if self.transition_preview.is_some() {
             let finished = if self.playing.is_none() {
@@ -2188,6 +2229,10 @@ impl Render for AppView {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.seek_by_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(action) = global_music_album_shortcut(&event.keystroke, view.page) {
                     let collapsed = match action {
                         ListKey::CollapseAllAlbums => true,

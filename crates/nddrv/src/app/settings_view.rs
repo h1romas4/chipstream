@@ -22,6 +22,7 @@ impl AppView {
                         ("Ctrl+F / Cmd+F", "Focus Library search"),
                         ("F5", "Play or resume (Library / Piano)"),
                         ("Shift+F5", "Stop playback (Library / Piano)"),
+                        ("Left / Right", "Seek backward / forward 5 seconds (Piano)"),
                     ],
                 ))
                 .child(shortcut_section(

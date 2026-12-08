@@ -6,6 +6,7 @@
   a known finite duration, with reconstruction progress in the status.
 - Speed up forward seeks by continuing from the current rendered state.
 - Keep recent 10-second checkpoints to speed up backward seeks.
+- Seek by 5 seconds with the Left / Right keys in the Piano Roll.
 - Show the target time by the seek handle while dragging.
 - Update ymfm-sys to v0.4.0, improving YM2413 envelope behavior: apply key
   scaling to fixed rates, hold melodic modulators on key-off, and correct

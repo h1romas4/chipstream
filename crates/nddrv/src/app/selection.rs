@@ -105,6 +105,24 @@ pub(super) fn is_stop_shortcut(keystroke: &Keystroke, page: Page, active: bool) 
         && !modifiers.function
 }
 
+pub(super) fn piano_seek_shortcut(keystroke: &Keystroke, page: Page) -> Option<i32> {
+    let modifiers = keystroke.modifiers;
+    if page != Page::Piano
+        || modifiers.control
+        || modifiers.platform
+        || modifiers.alt
+        || modifiers.shift
+        || modifiers.function
+    {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "left" => Some(-5),
+        "right" => Some(5),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ListKey {
     SelectAll,
@@ -251,6 +269,22 @@ pub(super) fn adjacent_track(current: Option<usize>, len: usize, forward: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn piano_seek_shortcuts_require_unmodified_arrows_on_piano_page() {
+        for (key, seconds) in [("left", -5), ("right", 5)] {
+            let key = Keystroke::parse(key).unwrap();
+            assert_eq!(piano_seek_shortcut(&key, Page::Piano), Some(seconds));
+            assert_eq!(piano_seek_shortcut(&key, Page::Library), None);
+            assert_eq!(piano_seek_shortcut(&key, Page::Devices), None);
+        }
+        for key in ["shift-left", "ctrl-right", "alt-left", "cmd-right", "up"] {
+            assert_eq!(
+                piano_seek_shortcut(&Keystroke::parse(key).unwrap(), Page::Piano),
+                None
+            );
+        }
+    }
 
     #[test]
     fn search_shortcut_accepts_control_and_platform_modifiers_only_in_library() {

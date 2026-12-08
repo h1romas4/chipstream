@@ -206,6 +206,12 @@ struct GainState {
     revision: AtomicU64,
 }
 
+#[derive(Default)]
+struct SeekRequest {
+    pending: Option<u32>,
+    latest: u32,
+}
+
 struct PlaybackControl {
     settings: PlaybackSettings,
     vgm_settings: VgmSettings,
@@ -219,7 +225,7 @@ struct PlaybackControl {
     seeking: AtomicBool,
     seek_serial: AtomicU64,
     seek_progress: AtomicU64,
-    seek_request: Mutex<Option<u32>>,
+    seek_request: Mutex<SeekRequest>,
     frames: AtomicU64,
     sample_rate: AtomicU32,
     visual_clock: PresentationClock,
@@ -256,7 +262,7 @@ impl PlaybackControl {
             seeking: AtomicBool::new(false),
             seek_serial: AtomicU64::new(0),
             seek_progress: AtomicU64::new(0),
-            seek_request: Mutex::new(None),
+            seek_request: Mutex::new(SeekRequest::default()),
             frames: AtomicU64::new(0),
             sample_rate: AtomicU32::new(0),
             visual_clock: PresentationClock::new(),
@@ -289,8 +295,21 @@ impl PlaybackControl {
             .lock()
             .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
         Ok(request
+            .pending
             .take()
             .map(|target| (target, self.seek_serial.load(Ordering::Acquire))))
+    }
+
+    fn queue_seek(&self, request: &mut SeekRequest, target: u32) {
+        request.pending = Some(target);
+        request.latest = target;
+        let serial = self
+            .seek_serial
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.seek_progress
+            .store(serial.wrapping_shl(7), Ordering::Release);
+        self.seeking.store(true, Ordering::Release);
     }
 
     fn update_seek_progress(&self, serial: u64, position: usize, target: usize) {
@@ -573,17 +592,36 @@ impl Playback {
             .seek_request
             .lock()
             .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
-        *request = Some(target);
-        let serial = self
-            .control
-            .seek_serial
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
-        self.control
-            .seek_progress
-            .store(serial.wrapping_shl(7), Ordering::Release);
-        self.control.seeking.store(true, Ordering::Release);
+        self.control.queue_seek(&mut request, target);
         Ok(())
+    }
+
+    pub fn request_seek_relative(&self, seconds: i32, total: u32) -> Result<u32> {
+        if !self.seek_available() {
+            bail!("seeking is unavailable for this playback");
+        }
+        let rate = self.control.sample_rate.load(Ordering::Acquire);
+        if total == 0 || rate == 0 {
+            bail!("relative seeking requires a finite duration and sample rate");
+        }
+        let mut request = self
+            .control
+            .seek_request
+            .lock()
+            .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
+        let current = if self.control.seeking.load(Ordering::Acquire) {
+            request.latest.min(total - 1)
+        } else {
+            let frames = self.control.frames.load(Ordering::Acquire);
+            (u128::from(frames) * u128::from(VGM_SAMPLE_RATE) / u128::from(rate))
+                .min(u128::from(total - 1)) as u32
+        };
+        let target = (i64::from(current) + i64::from(seconds) * i64::from(VGM_SAMPLE_RATE))
+            .clamp(0, i64::from(total - 1)) as u32;
+        if target != current {
+            self.control.queue_seek(&mut request, target);
+        }
+        Ok(target)
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<()> {
@@ -3213,7 +3251,7 @@ fn run_inner(
                     .seek_request
                     .lock()
                     .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
-                if pending.is_none() {
+                if pending.pending.is_none() {
                     control.seeking.store(false, Ordering::Release);
                 }
                 break;
@@ -5838,6 +5876,56 @@ mod tests {
         let snapshot = player.visual_snapshot(RollMode::Trail).unwrap();
         assert!(snapshot.preparing);
         assert!(snapshot.notes.is_empty());
+    }
+
+    #[test]
+    fn relative_seek_accumulates_requests_and_clamps_to_track() {
+        let player = Playback::new();
+        let control = &player.control;
+        let total = 30 * VGM_SAMPLE_RATE;
+        assert!(player.request_seek_relative(5, total).is_err());
+        control.seek_available.store(true, Ordering::Release);
+        control.first_presentation.set(Instant::now()).unwrap();
+        assert!(player.request_seek_relative(5, total).is_err());
+        assert!(player.request_seek_relative(5, 0).is_err());
+        control.sample_rate.store(48_000, Ordering::Release);
+        control
+            .frames
+            .store(12 * 48_000 + 24_000, Ordering::Release);
+        player.set_paused(true);
+
+        assert_eq!(
+            player.request_seek_relative(5, total).unwrap(),
+            17 * VGM_SAMPLE_RATE + VGM_SAMPLE_RATE / 2
+        );
+        assert_eq!(
+            control.take_seek_request().unwrap(),
+            Some((17 * VGM_SAMPLE_RATE + VGM_SAMPLE_RATE / 2, 1))
+        );
+        assert_eq!(
+            player.request_seek_relative(5, total).unwrap(),
+            22 * VGM_SAMPLE_RATE + VGM_SAMPLE_RATE / 2
+        );
+        assert_eq!(
+            player.request_seek_relative(-5, total).unwrap(),
+            17 * VGM_SAMPLE_RATE + VGM_SAMPLE_RATE / 2
+        );
+        assert_eq!(
+            control.take_seek_request().unwrap(),
+            Some((17 * VGM_SAMPLE_RATE + VGM_SAMPLE_RATE / 2, 3))
+        );
+        assert!(control.paused.load(Ordering::Acquire));
+
+        player.request_seek(29 * VGM_SAMPLE_RATE).unwrap();
+        assert_eq!(player.request_seek_relative(5, total).unwrap(), total - 1);
+        let serial = control.seek_serial.load(Ordering::Acquire);
+        assert_eq!(player.request_seek_relative(5, total).unwrap(), total - 1);
+        assert_eq!(control.seek_serial.load(Ordering::Acquire), serial);
+
+        control.seeking.store(false, Ordering::Release);
+        control.frames.store(2 * 48_000, Ordering::Release);
+        assert_eq!(player.request_seek_relative(-5, total).unwrap(), 0);
+        assert_eq!(player.request_seek_relative(-5, total).unwrap(), 0);
     }
 
     #[test]
