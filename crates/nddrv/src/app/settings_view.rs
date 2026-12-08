@@ -1,3 +1,4 @@
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::*;
 
 use super::{
@@ -31,9 +32,9 @@ impl AppView {
                         ("Ctrl+A / Cmd+A", "Select all"),
                         ("Up / Down", "Move selection"),
                         ("Shift+Up / Shift+Down", "Extend selection"),
-                        ("Enter (Music)", "Add selected tracks to Playlist"),
-                        ("Enter (Playlist)", "Play selected track"),
-                        ("Delete (Playlist)", "Remove selected tracks"),
+                        ("Enter", "Add selected Music tracks to Playlist"),
+                        ("Enter", "Play selected Playlist track"),
+                        ("Delete", "Remove selected Playlist tracks"),
                     ],
                 ))
                 .child(shortcut_section(
@@ -596,14 +597,7 @@ fn shortcut_section(title: &'static str, rows: &[(&'static str, &'static str)]) 
                 .items_center()
                 .gap_4()
                 .py_1()
-                .child(
-                    div()
-                        .w(px(190.))
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(rgb(0xb9e9e7))
-                        .child(*keys),
-                )
+                .child(div().w(px(190.)).flex_shrink_0().child(shortcut_keys(keys)))
                 .child(
                     div()
                         .flex_1()
@@ -612,4 +606,36 @@ fn shortcut_section(title: &'static str, rows: &[(&'static str, &'static str)]) 
                         .child(*description),
                 )
         }))
+}
+
+fn shortcut_keys(keys: &'static str) -> Div {
+    let mut row = div().flex().items_center().gap(px(2.));
+    for part in keys.split_inclusive(['+', '/']) {
+        let part = part.trim();
+        let (key, separator) = match part.strip_suffix('+') {
+            Some(key) => (key.trim(), Some("+")),
+            None => match part.strip_suffix('/') {
+                Some(key) => (key.trim(), Some("/")),
+                None => (part, None),
+            },
+        };
+        let key = match key {
+            "Left" => "←",
+            "Right" => "→",
+            "Up" => "↑",
+            "Down" => "↓",
+            key => key,
+        };
+        row = row.child(
+            Kbd::label(key)
+                .outline()
+                .bg(rgb(0x20303f))
+                .border_color(rgb(0x456372))
+                .text_color(rgb(0xd3eeee)),
+        );
+        if let Some(separator) = separator {
+            row = row.child(div().text_xs().text_color(rgb(0x82a8bb)).child(separator));
+        }
+    }
+    row
 }
