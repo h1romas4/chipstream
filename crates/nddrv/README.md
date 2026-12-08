@@ -285,7 +285,7 @@ target and an adapter. Hardware routes become NDSIF routes; software assignments
 use the same plan for playback, preview, and support indicators. This separation
 does not yet add conversions between different physical chip types.
 
-### MAME input
+### MAME Bridge
 
 1. Connect a NanoDrive and select **MAME** on the routing page. A compatible
    device is selected automatically; you can choose another connected device.
