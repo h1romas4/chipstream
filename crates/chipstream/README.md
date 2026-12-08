@@ -165,10 +165,9 @@ Render an XGM v1 track (requires `xgm` and `sn76496`):
 # #[cfg(feature = "xgm")]
 # {
 use chipstream::sequencer::XgmSequencer;
-use soundlog::xgm::XgmDocument;
 
-let document = XgmDocument::parse(&std::fs::read("song.xgm")?)?;
-let mut player = XgmSequencer::new(document, 48_000, 512, Default::default())?;
+let xgm = std::fs::read("song.xgm")?;
+let mut player = XgmSequencer::from_xgm(xgm, 48_000, 512, Default::default())?;
 while let Some(block) = player.render()? {
     // Send block.frames() to the host.
 }
@@ -182,10 +181,9 @@ Render an S98 track (requires `s98` and the chip features used by the file):
 # #[cfg(feature = "s98")]
 # {
 use chipstream::sequencer::S98Sequencer;
-use soundlog::s98::S98Document;
 
-let document = S98Document::parse(&std::fs::read("song.s98")?)?;
-let mut player = S98Sequencer::new(document, 48_000, 512, Default::default())?;
+let s98 = std::fs::read("song.s98")?;
+let mut player = S98Sequencer::from_s98(s98, 48_000, 512, Default::default())?;
 while let Some(block) = player.render()? {
     // Send block.frames() to the host.
 }
@@ -431,8 +429,6 @@ use chipstream::sequencer::{MdxSequencer, MdxSequencerOptions};
 use soundlog::mdx::package::MdxPackage;
 # #[cfg(feature = "xgm")]
 use chipstream::sequencer::{XgmSequencer, XgmSequencerOptions};
-# #[cfg(feature = "xgm")]
-use soundlog::xgm::XgmDocument;
 
 let playback = PlaybackOptions {
     loop_count: Some(2),
@@ -456,9 +452,9 @@ let mdx = MdxSequencer::new(
 # }
 # #[cfg(feature = "xgm")]
 # {
-let document = XgmDocument::parse(&std::fs::read("song.xgm")?)?;
-let xgm = XgmSequencer::new(
-    document,
+let xgm_bytes = std::fs::read("song.xgm")?;
+let xgm = XgmSequencer::from_xgm(
+    xgm_bytes,
     48_000,
     512,
     XgmSequencerOptions { playback, track: 0, ..Default::default() },

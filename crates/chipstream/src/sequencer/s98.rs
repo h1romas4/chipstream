@@ -64,6 +64,34 @@ pub struct S98Sequencer<'a> {
 }
 
 impl<'a> S98Sequencer<'a> {
+    /// Parse an owned S98 buffer and create a player with the specified options.
+    pub fn from_s98(
+        s98: Vec<u8>,
+        output_rate: u32,
+        chunk_frames: usize,
+        options: S98SequencerOptions,
+    ) -> Result<Self, VgmSequencerError> {
+        Self::from_s98_with_factories(
+            s98,
+            output_rate,
+            chunk_frames,
+            options,
+            ChipFactoryRegistry::new(),
+        )
+    }
+
+    /// Parse an owned S98 buffer and create a player with selected chip factories.
+    pub fn from_s98_with_factories(
+        s98: Vec<u8>,
+        output_rate: u32,
+        chunk_frames: usize,
+        options: S98SequencerOptions,
+        factories: ChipFactoryRegistry,
+    ) -> Result<Self, VgmSequencerError> {
+        let document = S98Document::parse(&s98).map_err(VgmSequencerError::Parse)?;
+        Self::new_with_factories(document, output_rate, chunk_frames, options, factories)
+    }
+
     /// Create a player from a parsed S98 document.
     pub fn new(
         document: S98Document,

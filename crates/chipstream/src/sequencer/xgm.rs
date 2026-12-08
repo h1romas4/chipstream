@@ -74,6 +74,34 @@ pub struct XgmSequencer<'a> {
 }
 
 impl<'a> XgmSequencer<'a> {
+    /// Parse an owned XGM buffer and create a player with the specified options.
+    pub fn from_xgm(
+        xgm: Vec<u8>,
+        output_rate: u32,
+        chunk_frames: usize,
+        options: XgmSequencerOptions,
+    ) -> Result<Self, VgmSequencerError> {
+        Self::from_xgm_with_factories(
+            xgm,
+            output_rate,
+            chunk_frames,
+            options,
+            ChipFactoryRegistry::new(),
+        )
+    }
+
+    /// Parse an owned XGM buffer and create a player with selected chip factories.
+    pub fn from_xgm_with_factories(
+        xgm: Vec<u8>,
+        output_rate: u32,
+        chunk_frames: usize,
+        options: XgmSequencerOptions,
+        factories: ChipFactoryRegistry,
+    ) -> Result<Self, VgmSequencerError> {
+        let document = XgmDocument::parse(&xgm).map_err(VgmSequencerError::Parse)?;
+        Self::new_with_factories(document, output_rate, chunk_frames, options, factories)
+    }
+
     /// Create a player from a parsed document.
     pub fn new(
         document: XgmDocument,
