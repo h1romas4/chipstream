@@ -1071,6 +1071,7 @@ pub fn view(
                         .items_center()
                         .gap_2()
                         .mt_1()
+                        .h_6()
                         .w(px(288.))
                         .max_w(relative(1.))
                         .text_xs()
@@ -1116,12 +1117,13 @@ pub fn view(
                         ),
                     )
                 })
-                .when(preparing, |view| {
-                    view.child(div().text_sm().text_color(rgb(0x82a8bb)).child(if seeking {
-                        "Seeking..."
-                    } else {
-                        "Preparing piano roll..."
-                    }))
+                .when(preparing && !seeking, |view| {
+                    view.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x82a8bb))
+                            .child("Preparing piano roll..."),
+                    )
                 }),
         )
         .child(
