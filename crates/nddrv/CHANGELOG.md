@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.22.0
 
 - Add seeking from the Piano Roll playback bar for software-only playback with
   a known finite duration, with reconstruction progress in the status.
@@ -8,6 +8,9 @@
 - Keep recent 10-second checkpoints to speed up backward seeks.
 - Seek by 5 seconds with the Left / Right keys in the Piano Roll.
 - Show the target time by the seek handle while dragging.
+- Increase the duration scan limit to 15 million stream results.
+- Display shortcuts as keycaps in the keyboard shortcuts dialog.
+- Prevent opening multiple MAME HOME directory selection dialogs.
 - Update ymfm-sys to v0.4.0, improving YM2413 envelope behavior: apply key
   scaling to fixed rates, hold melodic modulators on key-off, and correct
   rhythm hi-hat and tom release rates.
