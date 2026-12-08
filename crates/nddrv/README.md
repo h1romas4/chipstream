@@ -223,11 +223,10 @@ the file's requested chip, not a guarantee of hardware compatibility.
 | Chip Gain | Adjusts software-emulated output. |
 | Channel mute / solo | Controls supported FM, SSG, and PSG channels in emulation and NanoDrive playback. |
 
-Seeking is unavailable for NanoDrive routes, unknown or unlimited durations,
-and while playback is starting. Forward seeks beyond the rendered position
-continue from the current state; earlier positions are reconstructed from the
-beginning. Long seeks can take time. Paused playback remains paused after
-seeking. The SEEKING percentage shows progress toward the requested position.
+Seeking is unavailable while playback is starting. Seeks beyond the rendered
+position continue from there; earlier seeks use one of three recent checkpoints
+(roughly 10 seconds apart) or start from the beginning. Long seeks show progress,
+and paused playback remains paused.
 
 The Piano Roll tracks pitched voices from register writes; PCM, noise, and
 Mikey are excluded. Envelopes, length counters, and modulation are not

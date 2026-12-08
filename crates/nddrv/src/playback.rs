@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -28,7 +28,7 @@ use soundlog::vgm::command::{Instance, VgmCommand};
 use soundlog::vgm::{VGM_SAMPLE_RATE, VgmCallbackStream, stream::StreamResult};
 use soundlog::xgm::{XgmDocument, XgmLoopMarker, XgmPlaybackOptions, XgmVgmGenerator};
 
-use crate::channel_mute::ChannelMute;
+use crate::channel_mute::{ChannelMute, TrackingSnapshot};
 use crate::device::{DeviceHandle, DeviceLease};
 use crate::library::{
     PlaybackSettings, RecordingSettings, VgmSettings, extension, read_bounded, read_track,
@@ -42,6 +42,8 @@ use crate::visualizer::{
 const CHUNK_FRAMES: usize = 1024;
 const QUEUE_BLOCKS: usize = 16;
 const PREBUFFER_BLOCKS: usize = 8;
+const SEEK_CHECKPOINT_SECONDS: usize = 10;
+const SEEK_CHECKPOINT_COUNT: usize = 3;
 #[cfg(test)]
 const FADEOUT_SAMPLES: u32 = 2 * 44_100;
 const YM2608_RHYTHM_ROM: &str = "ym2608_adpcm_rom.bin";
@@ -1574,6 +1576,107 @@ fn flush_visual_events(
     Ok(())
 }
 
+struct SeekCheckpoint {
+    position: usize,
+    sequencer: VgmSequencerCheckpoint,
+    visualizer: PianoRoll,
+    tracking: TrackingSnapshot,
+}
+
+struct SeekCheckpoints {
+    initial: VgmSequencerCheckpoint,
+    recent: VecDeque<SeekCheckpoint>,
+    // Render-ahead checkpoints do not replace played checkpoints until reached.
+    staged: VecDeque<SeekCheckpoint>,
+    interval: usize,
+    next: Option<usize>,
+    capture_enabled: bool,
+}
+
+impl SeekCheckpoints {
+    fn new(initial: VgmSequencerCheckpoint, rate: u32) -> Result<Self> {
+        let interval = usize::try_from(rate)?
+            .checked_mul(SEEK_CHECKPOINT_SECONDS)
+            .filter(|interval| *interval > 0)
+            .context("invalid seek checkpoint interval")?;
+        Ok(Self {
+            initial,
+            recent: VecDeque::new(),
+            staged: VecDeque::new(),
+            interval,
+            next: Some(interval),
+            capture_enabled: true,
+        })
+    }
+
+    fn reset_next(&mut self, position: usize) {
+        self.next = (position / self.interval)
+            .checked_add(1)
+            .and_then(|next| next.checked_mul(self.interval));
+    }
+
+    fn advance(&mut self, played: usize) {
+        while self
+            .staged
+            .front()
+            .is_some_and(|saved| saved.position <= played)
+        {
+            if let Some(saved) = self.staged.pop_front() {
+                self.recent.push_back(saved);
+                if self.recent.len() > SEEK_CHECKPOINT_COUNT {
+                    self.recent.pop_front();
+                }
+            }
+        }
+    }
+
+    fn capture_if_due(
+        &mut self,
+        sequencer: &mut Sequencer,
+        control: &PlaybackControl,
+        played: usize,
+    ) -> Result<()> {
+        self.advance(played);
+        let position = sequencer.position_frames();
+        if !self.capture_enabled || self.next.is_none_or(|next| position < next) {
+            return Ok(());
+        }
+        let sequencer = match sequencer.checkpoint() {
+            Ok(checkpoint) => checkpoint,
+            Err(error) => {
+                eprintln!("Additional seek checkpoints are unavailable: {error:#}");
+                self.capture_enabled = false;
+                return Ok(());
+            }
+        };
+        let mut visualizer = control
+            .visualizer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("piano roll state is unavailable"))?
+            .clone();
+        visualizer.prune(position as u64, control.sample_rate.load(Ordering::Acquire));
+        self.staged.push_back(SeekCheckpoint {
+            position,
+            sequencer,
+            visualizer,
+            tracking: control.channel_mute.snapshot_tracking(),
+        });
+        self.advance(played);
+        self.reset_next(position);
+        Ok(())
+    }
+
+    fn capture_playback(
+        &mut self,
+        sequencer: &mut Sequencer,
+        control: &PlaybackControl,
+    ) -> Result<()> {
+        let played = usize::try_from(control.frames.load(Ordering::Acquire))
+            .context("playback position is too large")?;
+        self.capture_if_due(sequencer, control, played)
+    }
+}
+
 impl Sequencer {
     fn checkpoint(&mut self) -> Result<VgmSequencerCheckpoint> {
         match self {
@@ -1605,7 +1708,7 @@ impl Sequencer {
 
     fn seek_to(
         &mut self,
-        checkpoint: &VgmSequencerCheckpoint,
+        checkpoints: &mut SeekCheckpoints,
         target: usize,
         sources: &[GainSource],
         control: &PlaybackControl,
@@ -1613,20 +1716,52 @@ impl Sequencer {
         mut is_cancelled: impl FnMut(usize) -> bool,
     ) -> Result<Option<Vec<[f32; 2]>>> {
         let current = self.position_frames();
-        let mut position = if target >= current { current } else { 0 };
+        let played = usize::try_from(control.frames.load(Ordering::Acquire))
+            .context("playback position is too large")?
+            .min(target);
+        let checkpoint_position = (target < current)
+            .then(|| {
+                checkpoints
+                    .recent
+                    .iter()
+                    .chain(&checkpoints.staged)
+                    .rev()
+                    .find(|checkpoint| checkpoint.position <= target)
+                    .map(|checkpoint| checkpoint.position)
+            })
+            .flatten();
+        let mut position = if target >= current {
+            current
+        } else {
+            checkpoint_position.unwrap_or(0)
+        };
         if is_cancelled(position) {
             return Ok(None);
         }
         let _spectrum_pause = control.spectrum.suspend();
         if target < current {
-            self.restore_checkpoint(checkpoint)?;
-            control.channel_mute.reset_tracking();
+            checkpoints.recent.retain(|saved| saved.position <= target);
+            checkpoints.staged.retain(|saved| saved.position <= target);
+            checkpoints.advance(target);
+            let visualizer = if checkpoint_position.is_some() {
+                let saved = checkpoints
+                    .recent
+                    .back()
+                    .context("seek checkpoint is unavailable")?;
+                self.restore_checkpoint(&saved.sequencer)?;
+                control.channel_mute.restore_tracking(&saved.tracking);
+                saved.visualizer.clone()
+            } else {
+                self.restore_checkpoint(&checkpoints.initial)?;
+                control.channel_mute.reset_tracking();
+                PianoRoll::default()
+            };
             pending.borrow_mut().clear();
             *control
                 .visualizer
                 .lock()
-                .map_err(|_| anyhow::anyhow!("piano roll state is unavailable"))? =
-                PianoRoll::default();
+                .map_err(|_| anyhow::anyhow!("piano roll state is unavailable"))? = visualizer;
+            checkpoints.reset_next(position);
         }
 
         let mut gain_revision = None;
@@ -1649,7 +1784,15 @@ impl Sequencer {
             let count = (target - position).min(block.frames().len());
             position += count;
             tail.extend_from_slice(&block.frames()[count..]);
+            if count == block.frames().len() {
+                checkpoints.capture_if_due(self, control, played)?;
+                // Bound speculative checkpoints without replacing played history.
+                while checkpoints.staged.len() > SEEK_CHECKPOINT_COUNT {
+                    checkpoints.staged.pop_front();
+                }
+            }
         }
+        checkpoints.advance(target);
         let spectrum_position = target
             .checked_add(tail.len())
             .and_then(|frame| u64::try_from(frame).ok())
@@ -2850,9 +2993,9 @@ fn run_inner(
     control
         .sample_rate
         .store(config.sample_rate, Ordering::Relaxed);
-    let initial_checkpoint = if hardware.is_none() {
+    let mut checkpoints = if hardware.is_none() {
         match sequencer.checkpoint() {
-            Ok(checkpoint) => Some(checkpoint),
+            Ok(checkpoint) => Some(SeekCheckpoints::new(checkpoint, config.sample_rate)?),
             Err(error) => {
                 eprintln!("Seeking is unavailable for this track: {error:#}");
                 None
@@ -2877,6 +3020,9 @@ fn run_inner(
             config.sample_rate,
         )?;
         flush_visual_events(&control, &visual_events, sequencer.take_visual_overflow())?;
+        if let Some(checkpoints) = &mut checkpoints {
+            checkpoints.capture_playback(&mut sequencer, &control)?;
+        }
         sequencer.schedule_hardware_fade(
             &control,
             config.sample_rate,
@@ -2925,7 +3071,7 @@ fn run_inner(
     })?;
     control
         .seek_available
-        .store(initial_checkpoint.is_some(), Ordering::Release);
+        .store(checkpoints.is_some(), Ordering::Release);
     let mut preview_worker = match PreviewWorker::start(path, config.sample_rate, looped, &control)
     {
         Ok(worker) => Some(worker),
@@ -2940,8 +3086,8 @@ fn run_inner(
     };
     'playback: while !control.cancel.load(Ordering::Relaxed) {
         if let Some(mut request) = control.take_seek_request()? {
-            let checkpoint = initial_checkpoint
-                .as_ref()
+            let checkpoints = checkpoints
+                .as_mut()
                 .context("seek requested without an initial checkpoint")?;
             for result in event_rx.try_iter() {
                 if let Err(error) = result {
@@ -2964,7 +3110,7 @@ fn run_inner(
                 .context("seek target is too large")?;
                 let mut start = None;
                 let replay = sequencer.seek_to(
-                    checkpoint,
+                    checkpoints,
                     target,
                     &sources,
                     &control,
@@ -3033,6 +3179,7 @@ fn run_inner(
                         &visual_events,
                         sequencer.take_visual_overflow(),
                     )?;
+                    checkpoints.capture_playback(&mut sequencer, &control)?;
                     match block {
                         Some(block) if !block.frames().is_empty() => {
                             tx.send(Block::Audio(block.frames().to_vec()))?;
@@ -3110,6 +3257,9 @@ fn run_inner(
                 config.sample_rate,
             )?;
             flush_visual_events(&control, &visual_events, sequencer.take_visual_overflow())?;
+            if let Some(checkpoints) = &mut checkpoints {
+                checkpoints.capture_playback(&mut sequencer, &control)?;
+            }
             sequencer.schedule_hardware_fade(
                 &control,
                 config.sample_rate,
@@ -6202,13 +6352,14 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         sequencer.track_visual_events(Rc::clone(&events));
         sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
-        let checkpoint = sequencer.checkpoint().unwrap();
+        let mut checkpoints =
+            SeekCheckpoints::new(sequencer.checkpoint().unwrap(), 44_100).unwrap();
         let first = sequencer.render().unwrap().unwrap();
         assert!(first.frames().iter().flatten().any(|sample| *sample != 0.0));
 
         let mut positions = Vec::new();
         let tail = sequencer
-            .seek_to(&checkpoint, 333, &[], &control, &events, |position| {
+            .seek_to(&mut checkpoints, 333, &[], &control, &events, |position| {
                 positions.push(position);
                 false
             })
@@ -6227,19 +6378,19 @@ mod tests {
 
         let mut checks = 0;
         let cancelled = sequencer
-            .seek_to(&checkpoint, 2_500, &[], &control, &events, |_| {
+            .seek_to(&mut checkpoints, 2_500, &[], &control, &events, |_| {
                 checks += 1;
                 checks == 3
             })
             .unwrap();
         assert!(cancelled.is_none());
         let retried = sequencer
-            .seek_to(&checkpoint, 333, &[], &control, &events, |_| false)
+            .seek_to(&mut checkpoints, 333, &[], &control, &events, |_| false)
             .unwrap()
             .unwrap();
         assert_eq!(retried, &first.frames()[333..]);
 
-        sequencer.restore_checkpoint(&checkpoint).unwrap();
+        sequencer.restore_checkpoint(&checkpoints.initial).unwrap();
         assert_eq!(sequencer.render().unwrap().unwrap(), first);
     }
 
@@ -6270,26 +6421,41 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         sequencer.track_visual_events(Rc::clone(&events));
         sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
-        let checkpoint = sequencer.checkpoint().unwrap();
+        let mut checkpoints =
+            SeekCheckpoints::new(sequencer.checkpoint().unwrap(), 44_100).unwrap();
         sequencer.render().unwrap().unwrap();
         flush_visual_events(&control, &events, sequencer.take_visual_overflow()).unwrap();
 
         let mut positions = Vec::new();
         let cancelled = sequencer
-            .seek_to(&checkpoint, 7_000, &[], &control, &events, |position| {
-                positions.push(position);
-                position >= 3_072
-            })
+            .seek_to(
+                &mut checkpoints,
+                7_000,
+                &[],
+                &control,
+                &events,
+                |position| {
+                    positions.push(position);
+                    position >= 3_072
+                },
+            )
             .unwrap();
         assert!(cancelled.is_none());
         assert_eq!(positions, [1_024, 1_024, 2_048, 3_072]);
 
         positions.clear();
         let tail = sequencer
-            .seek_to(&checkpoint, 3_072, &[], &control, &events, |position| {
-                positions.push(position);
-                false
-            })
+            .seek_to(
+                &mut checkpoints,
+                3_072,
+                &[],
+                &control,
+                &events,
+                |position| {
+                    positions.push(position);
+                    false
+                },
+            )
             .unwrap()
             .unwrap();
         assert_eq!(positions, [3_072, 3_072]);
@@ -6297,10 +6463,17 @@ mod tests {
 
         positions.clear();
         let tail = sequencer
-            .seek_to(&checkpoint, 4_000, &[], &control, &events, |position| {
-                positions.push(position);
-                false
-            })
+            .seek_to(
+                &mut checkpoints,
+                4_000,
+                &[],
+                &control,
+                &events,
+                |position| {
+                    positions.push(position);
+                    false
+                },
+            )
             .unwrap()
             .unwrap();
         assert_eq!(positions, [3_072, 3_072, 4_000]);
@@ -6320,7 +6493,7 @@ mod tests {
 
         positions.clear();
         let tail = sequencer
-            .seek_to(&checkpoint, 333, &[], &control, &events, |position| {
+            .seek_to(&mut checkpoints, 333, &[], &control, &events, |position| {
                 positions.push(position);
                 false
             })
@@ -6352,7 +6525,8 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut sequencer = Sequencer::new(&path, 44_100, false).unwrap();
         sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
-        let checkpoint = sequencer.checkpoint().unwrap();
+        let mut checkpoints =
+            SeekCheckpoints::new(sequencer.checkpoint().unwrap(), 44_100).unwrap();
         let first = sequencer.render().unwrap().unwrap();
         assert!(first.frames().iter().flatten().any(|sample| *sample != 0.0));
         assert!(
@@ -6362,10 +6536,177 @@ mod tests {
         );
 
         let tail = sequencer
-            .seek_to(&checkpoint, 2_600, &[], &control, &events, |_| false)
+            .seek_to(&mut checkpoints, 2_600, &[], &control, &events, |_| false)
             .unwrap()
             .unwrap();
         assert!(tail.iter().flatten().all(|sample| sample.abs() < 0.0001));
+    }
+
+    #[test]
+    fn seek_checkpoints_restore_recent_state_and_discard_future_history() {
+        use soundlog::chip::PsgSpec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("checkpoints.vgm");
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        builder.register_chip(Chip::Sn76489, Instance::Primary, 3_579_545);
+        for value in [0x82, 0x05, 0x90] {
+            builder.add_chip_write(Instance::Primary, PsgSpec { value });
+        }
+        builder.add_vgm_command(WaitSamples(2_500));
+        builder.add_chip_write(Instance::Primary, PsgSpec { value: 0 });
+        builder.add_vgm_command(WaitSamples(2_000));
+        builder.add_chip_write(Instance::Primary, PsgSpec { value: 0xa1 });
+        builder.add_vgm_command(WaitSamples(5_000));
+        std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+
+        let mut reference = Sequencer::new(&path, 44_100, false).unwrap();
+        let mut frames = Vec::new();
+        while let Some(block) = reference.render().unwrap() {
+            frames.extend_from_slice(block.frames());
+        }
+
+        let control = PlaybackControl::new(Arc::new(NdsifOutputGain::new()));
+        control.sample_rate.store(44_100, Ordering::Release);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut sequencer = Sequencer::new(&path, 44_100, false).unwrap();
+        sequencer.track_visual_events(Rc::clone(&events));
+        sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
+        // Use a short interval to exercise multiple block-boundary checkpoints.
+        let mut checkpoints = SeekCheckpoints::new(sequencer.checkpoint().unwrap(), 100).unwrap();
+        for played in [0, 1_024, 2_048, 3_072, 4_096] {
+            sequencer.render().unwrap().unwrap();
+            flush_visual_events(&control, &events, sequencer.take_visual_overflow()).unwrap();
+            checkpoints
+                .capture_if_due(&mut sequencer, &control, played)
+                .unwrap();
+        }
+        assert_eq!(
+            checkpoints
+                .recent
+                .iter()
+                .map(|saved| saved.position)
+                .collect::<Vec<_>>(),
+            [2_048, 3_072, 4_096]
+        );
+        assert_eq!(checkpoints.staged.front().unwrap().position, 5_120);
+
+        let mut start = None;
+        assert!(
+            sequencer
+                .seek_to(
+                    &mut checkpoints,
+                    3_500,
+                    &[],
+                    &control,
+                    &events,
+                    |position| {
+                        start = Some(position);
+                        true
+                    }
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(start, Some(3_072));
+        assert_eq!(checkpoints.recent.len(), 3);
+        assert_eq!(checkpoints.staged.len(), 1);
+        assert_eq!(sequencer.position_frames(), 5_120);
+
+        control.frames.store(4_096, Ordering::Release);
+        assert!(
+            sequencer
+                .seek_to(
+                    &mut checkpoints,
+                    9_000,
+                    &[],
+                    &control,
+                    &events,
+                    |position| { position >= 8_192 }
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            checkpoints
+                .recent
+                .iter()
+                .map(|saved| saved.position)
+                .collect::<Vec<_>>(),
+            [2_048, 3_072, 4_096]
+        );
+        assert_eq!(
+            checkpoints
+                .staged
+                .iter()
+                .map(|saved| saved.position)
+                .collect::<Vec<_>>(),
+            [6_144, 7_168, 8_192]
+        );
+
+        assert!(
+            control
+                .channel_mute
+                .set_muted(&Chip::Sn76489, Instance::Primary, 0, true)
+        );
+        start = None;
+        let tail = sequencer
+            .seek_to(
+                &mut checkpoints,
+                3_500,
+                &[],
+                &control,
+                &events,
+                |position| {
+                    start.get_or_insert(position);
+                    false
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(start, Some(3_072));
+        assert_eq!(tail, &frames[3_500..4_096]);
+        assert_eq!(checkpoints.recent.back().unwrap().position, 3_072);
+        assert!(checkpoints.staged.is_empty());
+        assert_eq!(
+            control.channel_mute.sn76489_write(Instance::Primary, 0),
+            0x0f
+        );
+        assert!(
+            !control
+                .visualizer
+                .lock()
+                .unwrap()
+                .snapshot(3_500, 44_100, RollMode::Trail)
+                .is_empty()
+        );
+
+        start = None;
+        let tail = sequencer
+            .seek_to(
+                &mut checkpoints,
+                1_500,
+                &[],
+                &control,
+                &events,
+                |position| {
+                    start.get_or_insert(position);
+                    false
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(start, Some(0));
+        assert_eq!(
+            checkpoints
+                .recent
+                .iter()
+                .map(|saved| saved.position)
+                .collect::<Vec<_>>(),
+            [1_024]
+        );
+        assert_eq!(tail.len(), 2_048 - 1_500);
     }
 
     #[test]
@@ -6426,11 +6767,12 @@ mod tests {
             let events = Rc::new(RefCell::new(Vec::new()));
             sequencer.track_visual_events(Rc::clone(&events));
             sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
-            let checkpoint = sequencer.checkpoint().unwrap();
+            let mut checkpoints =
+                SeekCheckpoints::new(sequencer.checkpoint().unwrap(), 100).unwrap();
             let first = sequencer.render().unwrap().unwrap();
             assert!(first.frames().len() > 333, "{}", path.display());
             let tail = sequencer
-                .seek_to(&checkpoint, 333, &[], &control, &events, |_| false)
+                .seek_to(&mut checkpoints, 333, &[], &control, &events, |_| false)
                 .unwrap()
                 .unwrap();
             assert_eq!(tail, &first.frames()[333..], "{}", path.display());
@@ -6440,14 +6782,44 @@ mod tests {
             let second = reference.render().unwrap().unwrap();
             let mut starts = Vec::new();
             let tail = sequencer
-                .seek_to(&checkpoint, 1_124, &[], &control, &events, |position| {
-                    starts.push(position);
-                    false
-                })
+                .seek_to(
+                    &mut checkpoints,
+                    1_124,
+                    &[],
+                    &control,
+                    &events,
+                    |position| {
+                        starts.push(position);
+                        false
+                    },
+                )
                 .unwrap()
                 .unwrap();
             assert_eq!(starts, [1_024, 1_024, 1_124], "{}", path.display());
             assert_eq!(tail, &second.frames()[100..], "{}", path.display());
+
+            checkpoints
+                .capture_if_due(&mut sequencer, &control, 2_048)
+                .unwrap();
+            let third = reference.render().unwrap().unwrap();
+            sequencer.render().unwrap().unwrap();
+            let mut starts = Vec::new();
+            let tail = sequencer
+                .seek_to(
+                    &mut checkpoints,
+                    2_100,
+                    &[],
+                    &control,
+                    &events,
+                    |position| {
+                        starts.push(position);
+                        false
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(starts, [2_048, 2_048, 2_100], "{}", path.display());
+            assert_eq!(tail, &third.frames()[52..], "{}", path.display());
         }
     }
 

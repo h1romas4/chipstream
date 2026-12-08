@@ -74,12 +74,47 @@ struct Source {
     sn_latch: AtomicU8,
 }
 
+#[derive(Clone, Copy)]
+struct SourceTracking {
+    opl_pairs: u8,
+    rhythm: bool,
+    sn_latch: u8,
+}
+
+pub(crate) struct TrackingSnapshot([[SourceTracking; 2]; CHIP_COUNT]);
+
 #[derive(Default)]
 pub struct ChannelMute {
     sources: [[Source; 2]; CHIP_COUNT],
 }
 
 impl ChannelMute {
+    pub(crate) fn snapshot_tracking(&self) -> TrackingSnapshot {
+        TrackingSnapshot(std::array::from_fn(|chip| {
+            std::array::from_fn(|instance| {
+                let source = &self.sources[chip][instance];
+                SourceTracking {
+                    opl_pairs: source.opl_pairs.load(Ordering::Acquire),
+                    rhythm: source.rhythm.load(Ordering::Acquire),
+                    sn_latch: source.sn_latch.load(Ordering::Acquire),
+                }
+            })
+        }))
+    }
+
+    pub(crate) fn restore_tracking(&self, snapshot: &TrackingSnapshot) {
+        for (source, saved) in self
+            .sources
+            .iter()
+            .flatten()
+            .zip(snapshot.0.iter().flatten())
+        {
+            source.opl_pairs.store(saved.opl_pairs, Ordering::Release);
+            source.rhythm.store(saved.rhythm, Ordering::Release);
+            source.sn_latch.store(saved.sn_latch, Ordering::Release);
+        }
+    }
+
     pub fn reset_tracking(&self) {
         for source in self.sources.iter().flatten() {
             source.opl_pairs.store(0, Ordering::Release);

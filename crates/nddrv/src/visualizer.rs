@@ -419,7 +419,7 @@ impl Snapshot {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PianoRoll {
     active: HashMap<Voice, Note>,
     finished: VecDeque<Note>,
