@@ -80,6 +80,14 @@ pub struct ChannelMute {
 }
 
 impl ChannelMute {
+    pub fn reset_tracking(&self) {
+        for source in self.sources.iter().flatten() {
+            source.opl_pairs.store(0, Ordering::Release);
+            source.rhythm.store(false, Ordering::Release);
+            source.sn_latch.store(0, Ordering::Release);
+        }
+    }
+
     pub fn copy_selections_from(&self, other: &Self) {
         for (destination, source) in self
             .sources
@@ -325,6 +333,28 @@ impl ChannelMute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_tracking_preserves_selections_and_clears_register_history() {
+        let state = ChannelMute::default();
+        let instance = Instance::Primary;
+        assert!(state.set_muted(&Chip::Sn76489, instance, 0, true));
+        assert!(state.set_soloed(&Chip::Ym2413, instance, 6, true));
+        state.sn76489_write(instance, 0x90);
+        state.opll_write(instance, 0x0e, 0x20);
+        state.opl_write(&Chip::Ymf262, instance, 1, 0x04, 1);
+        assert!(state.rhythm_channel(&Chip::Ym2413, instance, 6));
+        assert_eq!(state.paired_channel(&Chip::Ymf262, instance, 0), Some(3));
+
+        state.reset_tracking();
+
+        assert!(state.is_muted(&Chip::Sn76489, instance, 0));
+        assert!(state.is_soloed(&Chip::Ym2413, instance, 6));
+        assert!(!state.rhythm_channel(&Chip::Ym2413, instance, 6));
+        assert_eq!(state.paired_channel(&Chip::Ymf262, instance, 0), None);
+        assert!(state.set_soloed(&Chip::Ym2413, instance, 6, false));
+        assert_eq!(state.sn76489_write(instance, 0x04), 0x04);
+    }
 
     #[test]
     fn solo_is_global_multiple_and_overrides_manual_mutes() {

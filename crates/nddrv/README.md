@@ -218,9 +218,15 @@ the file's requested chip, not a guarantee of hardware compatibility.
 | Control or display | Behavior |
 | --- | --- |
 | Incoming / Trail | Show upcoming / recent notes. |
+| Playback position | Click or drag to seek during software-only playback with a known finite duration. |
 | Channels | Select which tracked voices are visible. |
 | Chip Gain | Adjusts software-emulated output. |
 | Channel mute / solo | Controls supported FM, SSG, and PSG channels in emulation and NanoDrive playback. |
+
+Seeking is unavailable for NanoDrive routes, unknown or unlimited durations,
+and while playback is starting. The player reconstructs the track from its
+beginning, so seeking through a long track can take time. Paused playback
+remains paused after seeking.
 
 The Piano Roll tracks pitched voices from register writes; PCM, noise, and
 Mikey are excluded. Envelopes, length counters, and modulation are not

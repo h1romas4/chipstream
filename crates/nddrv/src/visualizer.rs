@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -49,6 +50,7 @@ struct SpectrumSource {
 
 #[derive(Default)]
 struct CapturedOutput {
+    origin: f64,
     segments: VecDeque<CapturedSegment>,
 }
 
@@ -113,9 +115,39 @@ impl CapturedOutput {
 #[derive(Clone, Default)]
 pub(crate) struct SpectrumMonitor {
     outputs: Arc<Mutex<HashMap<SpectrumSource, CapturedOutput>>>,
+    suspended: Arc<AtomicBool>,
+}
+
+pub(crate) struct SpectrumCapturePause(Arc<AtomicBool>);
+
+impl Drop for SpectrumCapturePause {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl SpectrumMonitor {
+    pub(crate) fn suspend(&self) -> SpectrumCapturePause {
+        self.suspended.store(true, Ordering::Release);
+        SpectrumCapturePause(Arc::clone(&self.suspended))
+    }
+
+    pub(crate) fn reset_at(&self, position: u64, rate: u32) -> Result<()> {
+        if rate == 0 {
+            return Err(anyhow!("PCM spectrum output rate is zero"));
+        }
+        let origin = position as f64 / f64::from(rate);
+        let mut outputs = self
+            .outputs
+            .lock()
+            .map_err(|_| anyhow!("PCM spectrum capture is unavailable"))?;
+        for output in outputs.values_mut() {
+            output.segments.clear();
+            output.origin = origin;
+        }
+        Ok(())
+    }
+
     pub(crate) fn tap(&self, chip: Chip, instance: Instance, output: usize) -> SpectrumTap {
         let source = SpectrumSource {
             chip,
@@ -130,6 +162,7 @@ impl SpectrumMonitor {
         SpectrumTap {
             source,
             outputs: Arc::clone(&self.outputs),
+            suspended: Arc::clone(&self.suspended),
         }
     }
 
@@ -216,6 +249,7 @@ impl SpectrumMonitor {
 pub(crate) struct SpectrumTap {
     source: SpectrumSource,
     outputs: Arc<Mutex<HashMap<SpectrumSource, CapturedOutput>>>,
+    suspended: Arc<AtomicBool>,
 }
 
 impl Clone for SpectrumTap {
@@ -223,6 +257,7 @@ impl Clone for SpectrumTap {
         Self {
             source: self.source.clone(),
             outputs: Arc::clone(&self.outputs),
+            suspended: Arc::clone(&self.suspended),
         }
     }
 }
@@ -236,7 +271,7 @@ impl NativeEffect for SpectrumTap {
         if rate.numerator() == 0 {
             return Err(chipstream::audio::AudioError::InvalidSampleRate);
         }
-        if samples.is_empty() {
+        if samples.is_empty() || self.suspended.load(Ordering::Acquire) {
             return Ok(());
         }
         let mut outputs = self
@@ -249,7 +284,10 @@ impl NativeEffect for SpectrumTap {
             .back()
             .is_none_or(|segment| segment.rate != rate)
         {
-            let start = output.segments.back().map_or(0.0, CapturedSegment::end);
+            let start = output
+                .segments
+                .back()
+                .map_or(output.origin, CapturedSegment::end);
             output.segments.push_back(CapturedSegment {
                 start,
                 rate,
@@ -848,6 +886,7 @@ pub struct ViewPlayback {
     pub playing: bool,
     pub previewing: bool,
     pub paused: bool,
+    pub seeking: bool,
     pub time: (String, String),
     pub progress: Option<f32>,
 }
@@ -925,11 +964,13 @@ pub fn view(
     hidden_channels: HashSet<(u8, u8)>,
     snapshot: Result<Snapshot, String>,
     playback_buttons: Div,
+    seek_control: Option<AnyElement>,
 ) -> Div {
     let ViewPlayback {
         playing,
         previewing,
         paused,
+        seeking,
         time,
         progress,
     } = playback;
@@ -1012,7 +1053,9 @@ pub fn view(
                             .child(format!("Composer · {artist}")),
                     )
                 })
-                .child(div().text_sm().text_color(rgb(0x82a8bb)).child(if paused {
+                .child(div().text_sm().text_color(rgb(0x82a8bb)).child(if seeking {
+                    "SEEKING"
+                } else if paused {
                     "PAUSED"
                 } else if playing {
                     "LIVE  ·  TRACKED CHIP VOICES"
@@ -1034,22 +1077,24 @@ pub fn view(
                         .text_color(rgb(0x9ab3c1))
                         .child(div().child(time.0))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h(px(3.))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(rgb(0x30414d))
-                                .when_some(progress, |bar, progress| {
-                                    bar.child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(progress))
-                                            .rounded_full()
-                                            .bg(rgb(0x64eadc)),
-                                    )
-                                }),
+                            div().flex_1().min_w_0().child(match seek_control {
+                                Some(control) => control,
+                                None => div()
+                                    .h(px(3.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgb(0x30414d))
+                                    .when_some(progress, |bar, progress| {
+                                        bar.child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(progress))
+                                                .rounded_full()
+                                                .bg(rgb(0x64eadc)),
+                                        )
+                                    })
+                                    .into_any_element(),
+                            }),
                         )
                         .child(div().child(time.1)),
                 )
@@ -1072,12 +1117,11 @@ pub fn view(
                     )
                 })
                 .when(preparing, |view| {
-                    view.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x82a8bb))
-                            .child("Preparing upcoming notes..."),
-                    )
+                    view.child(div().text_sm().text_color(rgb(0x82a8bb)).child(if seeking {
+                        "Seeking..."
+                    } else {
+                        "Preparing piano roll..."
+                    }))
                 }),
         )
         .child(
@@ -1126,6 +1170,24 @@ mod tests {
         let spectrum = monitor.spectrum(4096, 8192).unwrap().unwrap();
         assert_eq!(spectrum.len(), 56);
         assert!(spectrum.iter().any(|bin| *bin > 0.9));
+    }
+
+    #[test]
+    fn spectrum_rebases_after_suspended_seek_replay() {
+        let monitor = SpectrumMonitor::default();
+        let mut tap = monitor.tap(Chip::SegaPcm, Instance::Primary, 0);
+        let rate = SampleRate::from_hz(4096);
+        tap.process_native(&mut vec![1.0; 4096], rate).unwrap();
+        {
+            let _pause = monitor.suspend();
+            tap.process_native(&mut vec![2.0; 4096], rate).unwrap();
+            monitor.reset_at(40_960, 4096).unwrap();
+        }
+        tap.process_native(&mut vec![3.0; 2048], rate).unwrap();
+        let outputs = monitor.outputs.lock().unwrap();
+        let output = outputs.values().next().unwrap();
+        assert!(output.window(9.9).is_none());
+        assert_eq!(output.window(10.5).unwrap().1, vec![3.0; SPECTRUM_FFT_SIZE]);
     }
 
     #[test]

@@ -11,9 +11,9 @@ use anyhow::{Context, Result, bail};
 use chipstream::audio::{NativeEffect, StereoBlock};
 use chipstream::sequencer::{
     Chip, ChipFactoryRegistry, MdxSequencer, MdxSequencerOptions, NativeOutput, PlaybackDuration,
-    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerOptions,
-    XgmSequencer, XgmSequencerOptions, measure_mdx_duration_frames, measure_s98_duration_frames,
-    measure_vgm_duration_frames, measure_xgm_duration_frames,
+    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerCheckpoint,
+    VgmSequencerOptions, XgmSequencer, XgmSequencerOptions, measure_mdx_duration_frames,
+    measure_s98_duration_frames, measure_vgm_duration_frames, measure_xgm_duration_frames,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -213,6 +213,10 @@ struct PlaybackControl {
     cancel: AtomicBool,
     recording_failed: Arc<AtomicBool>,
     paused: AtomicBool,
+    seek_available: AtomicBool,
+    seeking: AtomicBool,
+    seek_serial: AtomicU64,
+    seek_request: Mutex<Option<u32>>,
     frames: AtomicU64,
     sample_rate: AtomicU32,
     visual_clock: PresentationClock,
@@ -245,6 +249,10 @@ impl PlaybackControl {
             cancel: AtomicBool::new(false),
             recording_failed: Arc::new(AtomicBool::new(false)),
             paused: AtomicBool::new(false),
+            seek_available: AtomicBool::new(false),
+            seeking: AtomicBool::new(false),
+            seek_serial: AtomicU64::new(0),
+            seek_request: Mutex::new(None),
             frames: AtomicU64::new(0),
             sample_rate: AtomicU32::new(0),
             visual_clock: PresentationClock::new(),
@@ -269,6 +277,16 @@ impl PlaybackControl {
         } else {
             self.frames.load(Ordering::Relaxed) / u64::from(rate)
         }
+    }
+
+    fn take_seek_request(&self) -> Result<Option<(u32, u64)>> {
+        let mut request = self
+            .seek_request
+            .lock()
+            .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
+        Ok(request
+            .take()
+            .map(|target| (target, self.seek_serial.load(Ordering::Acquire))))
     }
 }
 
@@ -491,6 +509,44 @@ impl Playback {
         self.control.paused.store(paused, Ordering::Relaxed);
     }
 
+    pub fn seek_available(&self) -> bool {
+        self.control.seek_available.load(Ordering::Acquire)
+            && !self.control.cancel.load(Ordering::Acquire)
+            && self
+                .control
+                .first_presentation
+                .get()
+                .is_some_and(|presentation| Instant::now() >= *presentation)
+    }
+
+    pub fn is_seeking(&self) -> bool {
+        self.control.seeking.load(Ordering::Acquire)
+    }
+
+    pub fn playback_fraction(&self, total: u32) -> Option<f32> {
+        let rate = self.control.sample_rate.load(Ordering::Acquire);
+        if rate == 0 || total == 0 {
+            return None;
+        }
+        let elapsed = self.control.frames.load(Ordering::Acquire) as f64 / f64::from(rate);
+        Some((elapsed * f64::from(VGM_SAMPLE_RATE) / f64::from(total)).clamp(0.0, 1.0) as f32)
+    }
+
+    pub fn request_seek(&self, target: u32) -> Result<()> {
+        if !self.seek_available() {
+            bail!("seeking is unavailable for this playback");
+        }
+        let mut request = self
+            .control
+            .seek_request
+            .lock()
+            .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
+        *request = Some(target);
+        self.control.seeking.store(true, Ordering::Release);
+        self.control.seek_serial.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
     pub fn set_volume(&self, volume: f32) -> Result<()> {
         self.volume.set(volume).map_err(anyhow::Error::msg)
     }
@@ -559,6 +615,7 @@ impl Playback {
         let live = self.visual_snapshot(mode)?;
         if mode == RollMode::Incoming
             && (live.rate == 0 || live.preparing)
+            && !self.is_seeking()
             && let Some(preview) = preview
         {
             let mut snapshot = preview.visual_snapshot_for_playback(&live)?;
@@ -571,6 +628,15 @@ impl Playback {
     fn visual_snapshot_at(&self, now: Instant, mode: RollMode) -> Result<Snapshot> {
         let rate = self.control.sample_rate.load(Ordering::Relaxed);
         let position = self.control.visual_clock.position(now, rate)?;
+        if self.is_seeking() {
+            return Ok(Snapshot {
+                position,
+                rate,
+                preparing: true,
+                scanning: true,
+                ..Snapshot::default()
+            });
+        }
         let started = self
             .control
             .first_presentation
@@ -600,6 +666,7 @@ impl Playback {
                         sources.iter().any(|source| source.chip == Chip::Ay8910)
                     });
                 let mut incomplete = incomplete;
+                let mut preparing = false;
                 if has_ay {
                     let mut preview = self
                         .control
@@ -609,7 +676,8 @@ impl Playback {
                     if let Some(error) = &preview.error {
                         bail!("piano roll preview: {error}");
                     }
-                    if started {
+                    preparing = !preview.done && preview.scanned < position;
+                    if started && !preparing {
                         notes.extend(
                             preview
                                 .roll
@@ -620,7 +688,7 @@ impl Playback {
                     }
                     incomplete |= preview.roll.incomplete();
                 }
-                (notes, position, incomplete, false, false)
+                (notes, position, incomplete, preparing, preparing)
             }
             RollMode::Incoming => {
                 let mut preview = self
@@ -639,7 +707,11 @@ impl Playback {
                         || preview.scanned
                             < position.saturating_add(u64::from(rate) * WINDOW_SECONDS));
                 (
-                    preview.roll.snapshot(position, rate, mode),
+                    if preview.done || preview.scanned >= position {
+                        preview.roll.snapshot(position, rate, mode)
+                    } else {
+                        Vec::new()
+                    },
                     preview.scanned,
                     incomplete,
                     preparing,
@@ -1466,6 +1538,80 @@ fn flush_visual_events(
 }
 
 impl Sequencer {
+    fn checkpoint(&mut self) -> Result<VgmSequencerCheckpoint> {
+        match self {
+            Self::Vgm(player) => Ok(player.checkpoint()?),
+            Self::Mdx(player) => Ok(player.checkpoint()?),
+            Self::S98(player) => Ok(player.checkpoint()?),
+            Self::Xgm(player) => Ok(player.checkpoint()?),
+        }
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &VgmSequencerCheckpoint) -> Result<()> {
+        match self {
+            Self::Vgm(player) => player.restore_checkpoint(checkpoint)?,
+            Self::Mdx(player) => player.restore_checkpoint(checkpoint)?,
+            Self::S98(player) => player.restore_checkpoint(checkpoint)?,
+            Self::Xgm(player) => player.restore_checkpoint(checkpoint)?,
+        }
+        Ok(())
+    }
+
+    fn replay_from_start(
+        &mut self,
+        checkpoint: &VgmSequencerCheckpoint,
+        target: usize,
+        sources: &[GainSource],
+        control: &PlaybackControl,
+        pending: &VisualEvents,
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Vec<[f32; 2]>>> {
+        if is_cancelled() {
+            return Ok(None);
+        }
+        let _spectrum_pause = control.spectrum.suspend();
+        self.restore_checkpoint(checkpoint)?;
+        control.channel_mute.reset_tracking();
+        pending.borrow_mut().clear();
+        *control
+            .visualizer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("piano roll state is unavailable"))? =
+            PianoRoll::default();
+
+        let mut gain_revision = None;
+        let mut position = 0;
+        let mut tail = Vec::new();
+        loop {
+            if is_cancelled() {
+                return Ok(None);
+            }
+            Self::apply_chip_gains(self, sources, &control.gains, &mut gain_revision)?;
+            if position == target {
+                break;
+            }
+            let block = self
+                .render()?
+                .ok_or_else(|| anyhow::anyhow!("seek target is beyond the end of the track"))?;
+            if block.frames().is_empty() {
+                bail!("sequencer produced an empty block");
+            }
+            flush_visual_events(control, pending, self.take_visual_overflow())?;
+            let count = (target - position).min(block.frames().len());
+            position += count;
+            tail.extend_from_slice(&block.frames()[count..]);
+        }
+        let spectrum_position = target
+            .checked_add(tail.len())
+            .and_then(|frame| u64::try_from(frame).ok())
+            .context("seek spectrum position overflow")?;
+        control.spectrum.reset_at(
+            spectrum_position,
+            control.sample_rate.load(Ordering::Acquire),
+        )?;
+        Ok(Some(tail))
+    }
+
     fn filter_channel_mutes(&mut self, mute: Arc<ChannelMute>) {
         macro_rules! register {
             ($player:expr) => {{
@@ -2133,6 +2279,7 @@ impl AudioConsumer {
         out.fill(T::from_sample(0.0));
         if self.ended
             || self.control.paused.load(Ordering::Relaxed)
+            || self.control.seeking.load(Ordering::Acquire)
             || self.control.cancel.load(Ordering::Relaxed)
         {
             return;
@@ -2274,13 +2421,18 @@ fn stream<T: SizedSample + FromSample<f32>>(
     rx: mpsc::Receiver<Block>,
     events: mpsc::Sender<Result<Instant>>,
     control: Arc<PlaybackControl>,
+    start_delay: bool,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
     if channels == 0 {
         bail!("audio device has no channels");
     }
     let errors = events.clone();
-    let silence_remaining = control.settings.start_delay_frames(config.sample_rate);
+    let silence_remaining = if start_delay {
+        control.settings.start_delay_frames(config.sample_rate)
+    } else {
+        0
+    };
     let mut consumer = AudioConsumer {
         rx,
         events,
@@ -2304,6 +2456,54 @@ fn stream<T: SizedSample + FromSample<f32>>(
         move |error| handle_output_error(error, &errors),
         None,
     )?)
+}
+
+fn output_stream(
+    device: &cpal::Device,
+    supported: &cpal::SupportedStreamConfig,
+    config: &cpal::StreamConfig,
+    control: Arc<PlaybackControl>,
+    start_delay: bool,
+) -> Result<(
+    mpsc::SyncSender<Block>,
+    mpsc::Receiver<Result<Instant>>,
+    cpal::Stream,
+)> {
+    let (tx, rx) = mpsc::sync_channel(QUEUE_BLOCKS);
+    let (events, event_rx) = mpsc::channel();
+    let result = match supported.sample_format() {
+        SampleFormat::F32 => {
+            stream::<f32>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::F64 => {
+            stream::<f64>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::I8 => stream::<i8>(device, config, rx, events, control.clone(), start_delay),
+        SampleFormat::I16 => {
+            stream::<i16>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::I32 => {
+            stream::<i32>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::I64 => {
+            stream::<i64>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::U8 => stream::<u8>(device, config, rx, events, control.clone(), start_delay),
+        SampleFormat::U16 => {
+            stream::<u16>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::U32 => {
+            stream::<u32>(device, config, rx, events, control.clone(), start_delay)
+        }
+        SampleFormat::U64 => {
+            stream::<u64>(device, config, rx, events, control.clone(), start_delay)
+        }
+        other => bail!("unsupported audio sample format: {other:?}"),
+    };
+    let stream = result.map_err(|error| {
+        crate::audio::with_device_busy_hint(error, control.audio_output_device.as_deref())
+    })?;
+    Ok((tx, event_rx, stream))
 }
 
 pub fn audio_output_devices() -> Result<Vec<(String, String)>> {
@@ -2601,24 +2801,19 @@ fn run_inner(
     control
         .sample_rate
         .store(config.sample_rate, Ordering::Relaxed);
-    let (tx, rx) = mpsc::sync_channel(QUEUE_BLOCKS);
-    let (events, event_rx) = mpsc::channel();
-    let stream = match supported.sample_format() {
-        SampleFormat::F32 => stream::<f32>(&device, &config, rx, events, control.clone()),
-        SampleFormat::F64 => stream::<f64>(&device, &config, rx, events, control.clone()),
-        SampleFormat::I8 => stream::<i8>(&device, &config, rx, events, control.clone()),
-        SampleFormat::I16 => stream::<i16>(&device, &config, rx, events, control.clone()),
-        SampleFormat::I32 => stream::<i32>(&device, &config, rx, events, control.clone()),
-        SampleFormat::I64 => stream::<i64>(&device, &config, rx, events, control.clone()),
-        SampleFormat::U8 => stream::<u8>(&device, &config, rx, events, control.clone()),
-        SampleFormat::U16 => stream::<u16>(&device, &config, rx, events, control.clone()),
-        SampleFormat::U32 => stream::<u32>(&device, &config, rx, events, control.clone()),
-        SampleFormat::U64 => stream::<u64>(&device, &config, rx, events, control.clone()),
-        other => bail!("unsupported audio sample format: {other:?}"),
-    }
-    .map_err(|error| {
-        crate::audio::with_device_busy_hint(error, control.audio_output_device.as_deref())
-    })?;
+    let initial_checkpoint = if hardware.is_none() {
+        match sequencer.checkpoint() {
+            Ok(checkpoint) => Some(checkpoint),
+            Err(error) => {
+                eprintln!("Seeking is unavailable for this track: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (mut tx, mut event_rx, mut stream) =
+        output_stream(&device, &supported, &config, control.clone(), true)?;
     let mut exhausted = false;
     let mut hardware_fade_scheduled = false;
     let mut prebuffered_frames = 0_usize;
@@ -2679,7 +2874,11 @@ fn run_inner(
     stream.play().map_err(|error| {
         crate::audio::with_device_busy_hint(error.into(), control.audio_output_device.as_deref())
     })?;
-    let _preview_worker = match PreviewWorker::start(path, config.sample_rate, looped, &control) {
+    control
+        .seek_available
+        .store(initial_checkpoint.is_some(), Ordering::Release);
+    let mut preview_worker = match PreviewWorker::start(path, config.sample_rate, looped, &control)
+    {
         Ok(worker) => Some(worker),
         Err(error) => {
             let mut preview = control
@@ -2691,6 +2890,129 @@ fn run_inner(
         }
     };
     'playback: while !control.cancel.load(Ordering::Relaxed) {
+        if let Some(mut request) = control.take_seek_request()? {
+            let checkpoint = initial_checkpoint
+                .as_ref()
+                .context("seek requested without an initial checkpoint")?;
+            for result in event_rx.try_iter() {
+                if let Err(error) = result {
+                    return Err(error);
+                }
+            }
+            drop(stream);
+            for result in event_rx.try_iter() {
+                if let Err(error) = result {
+                    return Err(error);
+                }
+            }
+            drop(tx);
+            drop(preview_worker.take());
+            loop {
+                let target = usize::try_from(
+                    u64::from(request.0) * u64::from(config.sample_rate)
+                        / u64::from(VGM_SAMPLE_RATE),
+                )
+                .context("seek target is too large")?;
+                let replay = sequencer.replay_from_start(
+                    checkpoint,
+                    target,
+                    &sources,
+                    &control,
+                    &visual_events,
+                    || {
+                        control.cancel.load(Ordering::Acquire)
+                            || control.recording_failed.load(Ordering::Acquire)
+                            || control.seek_serial.load(Ordering::Acquire) != request.1
+                    },
+                )?;
+                if control.cancel.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if control.recording_failed.load(Ordering::Acquire) {
+                    bail!("audio input failed");
+                }
+                if let Some(next) = control.take_seek_request()? {
+                    request = next;
+                    continue;
+                }
+                let tail = replay.context("seek replay was interrupted without a new request")?;
+                control.frames.store(target as u64, Ordering::Release);
+                control
+                    .visual_clock
+                    .publish(target as u64, 0, Instant::now())?;
+                control.silence_clock.publish(
+                    control.settings.start_delay_frames(config.sample_rate),
+                    0,
+                    Instant::now(),
+                )?;
+                *control
+                    .preview
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("piano roll preview is unavailable"))? =
+                    PreviewState::default();
+                let (new_tx, new_event_rx, new_stream) =
+                    output_stream(&device, &supported, &config, control.clone(), false)?;
+                tx = new_tx;
+                event_rx = new_event_rx;
+                stream = new_stream;
+                exhausted = false;
+                gain_revision = None;
+                if !tail.is_empty() {
+                    tx.send(Block::Audio(tail))?;
+                }
+                for _ in 0..PREBUFFER_BLOCKS {
+                    Sequencer::apply_chip_gains(
+                        &mut sequencer,
+                        &sources,
+                        &control.gains,
+                        &mut gain_revision,
+                    )?;
+                    let block = sequencer.render()?;
+                    flush_visual_events(
+                        &control,
+                        &visual_events,
+                        sequencer.take_visual_overflow(),
+                    )?;
+                    match block {
+                        Some(block) if !block.frames().is_empty() => {
+                            tx.send(Block::Audio(block.frames().to_vec()))?;
+                        }
+                        Some(_) => bail!("sequencer produced an empty block"),
+                        None => {
+                            tx.send(Block::End)?;
+                            exhausted = true;
+                            break;
+                        }
+                    }
+                }
+                stream.play().map_err(|error| {
+                    crate::audio::with_device_busy_hint(
+                        error.into(),
+                        control.audio_output_device.as_deref(),
+                    )
+                })?;
+                preview_worker =
+                    match PreviewWorker::start(path, config.sample_rate, looped, &control) {
+                        Ok(worker) => Some(worker),
+                        Err(error) => {
+                            let mut preview = control.preview.lock().map_err(|_| {
+                                anyhow::anyhow!("piano roll preview is unavailable")
+                            })?;
+                            preview.error = Some(format!("{error:#}"));
+                            None
+                        }
+                    };
+                let pending = control
+                    .seek_request
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("seek request state is unavailable"))?;
+                if pending.is_none() {
+                    control.seeking.store(false, Ordering::Release);
+                }
+                break;
+            }
+            continue;
+        }
         if control.recording_failed.load(Ordering::Acquire) {
             bail!("audio input failed");
         }
@@ -2708,6 +3030,9 @@ fn run_inner(
                 &control,
                 hardware.as_ref().map(|(_, workers)| workers),
             )?;
+            if control.seeking.load(Ordering::Acquire) {
+                continue 'playback;
+            }
             break 'playback;
         }
         if !exhausted {
@@ -2749,6 +3074,9 @@ fn run_inner(
                         if control.cancel.load(Ordering::Relaxed) {
                             return Ok(());
                         }
+                        if control.seeking.load(Ordering::Acquire) {
+                            continue 'playback;
+                        }
                         if control.recording_failed.load(Ordering::Acquire) {
                             bail!("audio input failed");
                         }
@@ -2758,6 +3086,9 @@ fn run_inner(
                                 &control,
                                 hardware.as_ref().map(|(_, workers)| workers),
                             )?;
+                            if control.seeking.load(Ordering::Acquire) {
+                                continue 'playback;
+                            }
                             break 'playback;
                         }
                         pending = block;
@@ -2797,6 +3128,7 @@ fn wait_for_audio_with_hardware(
 ) -> Result<()> {
     while (Instant::now() < deadline || control.paused.load(Ordering::Relaxed))
         && !control.cancel.load(Ordering::Relaxed)
+        && !control.seeking.load(Ordering::Acquire)
     {
         if control.recording_failed.load(Ordering::Acquire) {
             bail!("audio input failed");
@@ -4913,6 +5245,50 @@ mod tests {
     }
 
     #[test]
+    fn seek_preview_hides_notes_until_it_reaches_the_new_position() {
+        use soundlog::chip::event::ToneInfo;
+
+        let player = Playback::new();
+        let control = &player.control;
+        let now = Instant::now();
+        control.sample_rate.store(100, Ordering::Release);
+        control.first_presentation.set(now).unwrap();
+        control.visual_clock.publish(100, 0, now).unwrap();
+        *control.gain_sources.lock().unwrap() = Some(vec![GainSource {
+            chip: Chip::Ay8910,
+            instance: Instance::Primary,
+            variant_name: None,
+            hardware: false,
+            visual_only: false,
+            target: None,
+            target_device_name: None,
+        }]);
+        {
+            let mut preview = control.preview.lock().unwrap();
+            preview.roll.apply(
+                crate::visualizer::AY8910_INDEX,
+                Instance::Primary,
+                0,
+                vec![StateEvent::KeyOn {
+                    channel: 0,
+                    tone: ToneInfo::new(0, 0, Some(440.0)),
+                }],
+            );
+            preview.scanned = 20;
+        }
+        for mode in [RollMode::Incoming, RollMode::Trail] {
+            let snapshot = player.visual_snapshot_at(now, mode).unwrap();
+            assert!(snapshot.preparing);
+            assert!(snapshot.notes.is_empty());
+        }
+        control.preview.lock().unwrap().scanned = 100;
+        for mode in [RollMode::Incoming, RollMode::Trail] {
+            let snapshot = player.visual_snapshot_at(now, mode).unwrap();
+            assert_eq!(snapshot.notes.len(), 1);
+        }
+    }
+
+    #[test]
     fn spectrum_tracks_pcm_from_the_sequencer_timeline() {
         use soundlog::chip::Okim6258Spec;
         use soundlog::vgm::{VgmBuilder, command::WaitSamples};
@@ -5202,6 +5578,52 @@ mod tests {
         consumer.fill(&mut out, Duration::ZERO);
         assert!(event_rx.try_recv().unwrap().is_ok());
         assert!(consumer.ended);
+    }
+
+    #[test]
+    fn seek_requests_silence_old_audio_and_keep_the_latest_target() {
+        let player = Playback::new();
+        let control = player.control.clone();
+        assert!(player.request_seek(10).is_err());
+        control.seek_available.store(true, Ordering::Release);
+        control.first_presentation.set(Instant::now()).unwrap();
+        control.sample_rate.store(44_100, Ordering::Release);
+        let (tx, rx) = mpsc::channel();
+        let (events, event_rx) = mpsc::channel();
+        tx.send(Block::Audio(vec![[0.5, 0.5]])).unwrap();
+        let mut consumer = AudioConsumer {
+            rx,
+            events,
+            control: control.clone(),
+            frames: Vec::new(),
+            position: 0,
+            ended: false,
+            channels: 2,
+            rate: 44_100,
+            silence_remaining: 0,
+        };
+        player.set_paused(true);
+        player.request_seek(10).unwrap();
+        player.request_seek(20).unwrap();
+        player.set_paused(false);
+        let mut out = [1.0; 2];
+        consumer.fill(&mut out, Duration::ZERO);
+        assert_eq!(out, [0.0, 0.0]);
+        assert_eq!(control.frames.load(Ordering::Acquire), 0);
+        assert!(event_rx.try_recv().is_err());
+        assert_eq!(control.take_seek_request().unwrap(), Some((20, 2)));
+        assert!(player.is_seeking());
+        let snapshot = player.visual_snapshot(RollMode::Trail).unwrap();
+        assert!(snapshot.preparing);
+        assert!(snapshot.notes.is_empty());
+    }
+
+    #[test]
+    fn seek_interrupts_paused_end_of_track_wait() {
+        let player = Playback::new();
+        player.set_paused(true);
+        player.control.seeking.store(true, Ordering::Release);
+        wait_for_audio(Instant::now() + Duration::from_secs(60), &player.control).unwrap();
     }
 
     #[test]
@@ -5684,6 +6106,132 @@ mod tests {
                 }
             }
             assert!(audible > 100, "fade test must contain audible samples");
+        }
+    }
+
+    #[test]
+    fn sequencer_seek_replays_from_initial_checkpoint() {
+        use soundlog::chip::PsgSpec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seek.vgm");
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        builder.register_chip(Chip::Sn76489, Instance::Primary, 3_579_545);
+        for value in [0x82, 0x05, 0x90] {
+            builder.add_chip_write(Instance::Primary, PsgSpec { value });
+        }
+        builder.add_vgm_command(WaitSamples(4_410));
+        std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+
+        let mut sequencer = Sequencer::new(&path, 44_100, false).unwrap();
+        let control = PlaybackControl::new(Arc::new(NdsifOutputGain::new()));
+        control.sample_rate.store(44_100, Ordering::Release);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        sequencer.track_visual_events(Rc::clone(&events));
+        sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
+        let checkpoint = sequencer.checkpoint().unwrap();
+        let first = sequencer.render().unwrap().unwrap();
+        assert!(first.frames().iter().flatten().any(|sample| *sample != 0.0));
+
+        let tail = sequencer
+            .replay_from_start(&checkpoint, 333, &[], &control, &events, || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tail, &first.frames()[333..]);
+        assert!(
+            !control
+                .visualizer
+                .lock()
+                .unwrap()
+                .snapshot(333, 44_100, RollMode::Trail)
+                .is_empty()
+        );
+
+        let mut checks = 0;
+        let cancelled = sequencer
+            .replay_from_start(&checkpoint, 2_500, &[], &control, &events, || {
+                checks += 1;
+                checks == 3
+            })
+            .unwrap();
+        assert!(cancelled.is_none());
+        let retried = sequencer
+            .replay_from_start(&checkpoint, 333, &[], &control, &events, || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retried, &first.frames()[333..]);
+
+        sequencer.restore_checkpoint(&checkpoint).unwrap();
+        assert_eq!(sequencer.render().unwrap().unwrap(), first);
+    }
+
+    #[test]
+    fn seek_replay_supports_mdx_s98_and_xgm() {
+        use soundlog::s98::{
+            S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98Port, S98Version,
+        };
+        use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mdx = dir.path().join("mdx_fm_loop.mdx");
+        std::fs::write(
+            &mdx,
+            include_bytes!("../../soundlog/assets/mdx/mdx_fm_loop.mdx"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("mdx_fm_loop.pdx"),
+            include_bytes!("../../soundlog/assets/mdx/mdx_fm_loop.pdx"),
+        )
+        .unwrap();
+
+        let mut header = S98Header::new(S98Version::V3);
+        header.timer_numerator = 1;
+        header.timer_denominator = 44_100;
+        header
+            .devices
+            .push(S98Device::new(S98DeviceType::Ym2151, 4_000_000));
+        let mut builder = S98Builder::new(header);
+        builder.push(S98Command::Write {
+            device: 0,
+            port: S98Port::Normal,
+            register: 0x28,
+            value: 0x4c,
+        });
+        builder.push(S98Command::Wait(4_410));
+        let s98 = dir.path().join("song.s98");
+        std::fs::write(&s98, builder.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+        builder.add_track(XgmTrack {
+            commands: vec![
+                XgmCommand::Psg(vec![0x84, 0x10, 0x90]),
+                XgmCommand::Frame,
+                XgmCommand::Frame,
+                XgmCommand::Frame,
+                XgmCommand::End,
+            ],
+            gd3: None,
+        });
+        let xgm = dir.path().join("song.xgm");
+        std::fs::write(&xgm, builder.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        for path in [&mdx, &s98, &xgm] {
+            let mut sequencer = Sequencer::new(path, 44_100, false).unwrap();
+            let control = PlaybackControl::new(Arc::new(NdsifOutputGain::new()));
+            control.sample_rate.store(44_100, Ordering::Release);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            sequencer.track_visual_events(Rc::clone(&events));
+            sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
+            let checkpoint = sequencer.checkpoint().unwrap();
+            let first = sequencer.render().unwrap().unwrap();
+            assert!(first.frames().len() > 333, "{}", path.display());
+            let tail = sequencer
+                .replay_from_start(&checkpoint, 333, &[], &control, &events, || false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(tail, &first.frames()[333..], "{}", path.display());
         }
     }
 

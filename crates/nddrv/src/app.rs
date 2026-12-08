@@ -374,6 +374,9 @@ struct AppView {
     _subscription: Subscription,
     volume: Entity<SliderState>,
     _volume_subscription: Subscription,
+    seek_slider: Entity<SliderState>,
+    _seek_subscription: Subscription,
+    seek_drag_generation: Option<u64>,
     gain_controls: HashMap<(Chip, GainPart), GainControl>,
     gain_sources: Option<Vec<GainSource>>,
     gain_sources_failed: bool,
@@ -489,6 +492,33 @@ impl AppView {
                 }
                 cx.notify();
             }
+        });
+        let seek_slider = cx.new(|_| SliderState::new().max(1.0).step(0.001));
+        let seek_subscription = cx.subscribe(&seek_slider, |view: &mut Self, _, event, cx| {
+            match event {
+                SliderEvent::Change(SliderValue::Single(_)) => {
+                    view.seek_drag_generation = Some(view.player.generation());
+                }
+                SliderEvent::Release(SliderValue::Single(value)) => {
+                    let generation = view.seek_drag_generation.take();
+                    if generation == Some(view.player.generation())
+                        && view.playing.is_some()
+                        && !view.playing_hardware
+                        && let Some(PlaybackDuration::Finite(total)) = view.duration_estimate.total
+                        && total > 0
+                    {
+                        let target = ((f64::from(value.clamp(0.0, 1.0)) * f64::from(total)).round()
+                            as u32)
+                            .min(total - 1);
+                        if let Err(error) = view.player.request_seek(target) {
+                            view.pending_errors
+                                .push(error_notification("Seek error", error.to_string()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
         });
         if config.routing.devices.is_empty() {
             config.routing.devices.push(routing::Device {
@@ -615,6 +645,9 @@ impl AppView {
             _subscription: subscription,
             volume,
             _volume_subscription: volume_subscription,
+            seek_slider,
+            _seek_subscription: seek_subscription,
+            seek_drag_generation: None,
             gain_controls: HashMap::new(),
             gain_sources: None,
             gain_sources_failed: false,

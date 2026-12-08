@@ -189,8 +189,11 @@ impl AppView {
                                     ))
                                     .when(muted, |button| button.primary())
                                     .toggled(muted)
-                                    .disabled(rhythm)
+                                    .disabled(rhythm || self.player.is_seeking())
                                     .on_click(cx.listener(move |view, _, _, cx| {
+                                        if view.player.is_seeking() {
+                                            return;
+                                        }
                                         let state = view.piano_channel_mute();
                                         let muted = state.is_muted(&chip, instance, channel);
                                         if !state.set_muted(&chip, instance, channel, !muted) {
@@ -225,8 +228,11 @@ impl AppView {
                                     ))
                                     .when(soloed, |button| button.primary())
                                     .toggled(soloed)
-                                    .disabled(rhythm)
+                                    .disabled(rhythm || self.player.is_seeking())
                                     .on_click(cx.listener(move |view, _, _, cx| {
+                                        if view.player.is_seeking() {
+                                            return;
+                                        }
                                         let state = view.piano_channel_mute();
                                         let soloed = state.is_soloed(&solo_chip, instance, channel);
                                         if !state.set_soloed(&solo_chip, instance, channel, !soloed)
@@ -537,6 +543,34 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let seek_total = match self.duration_estimate.total {
+            Some(chipstream::sequencer::PlaybackDuration::Finite(total))
+                if total > 0
+                    && self.playing.is_some()
+                    && !self.playing_hardware
+                    && self.player.seek_available() =>
+            {
+                Some(total)
+            }
+            _ => None,
+        };
+        if self.seek_drag_generation != Some(self.player.generation()) {
+            self.seek_drag_generation = None;
+        }
+        let seek_control = seek_total.map(|total| {
+            if self.seek_drag_generation.is_none()
+                && !self.player.is_seeking()
+                && let Some(progress) = self.player.playback_fraction(total)
+                && self.seek_slider.read(cx).value() != SliderValue::Single(progress)
+            {
+                self.seek_slider
+                    .update(cx, |slider, cx| slider.set_value(progress, window, cx));
+            }
+            Slider::new(&self.seek_slider)
+                .w_full()
+                .accessibility_label("Seek playback position")
+                .into_any_element()
+        });
         let snapshot = if self.playing.is_some() {
             self.player
                 .visual_snapshot_with_preview(self.roll_mode, self.transition_preview.as_ref())
@@ -596,6 +630,7 @@ impl AppView {
                             playing: self.playing.is_some(),
                             previewing: self.playing.is_none() && !self.config.playlist.is_empty(),
                             paused: self.paused,
+                            seeking: self.player.is_seeking(),
                             time: playback_time_parts(self.elapsed, self.duration_estimate.total),
                             progress: playback_progress(self.elapsed, self.duration_estimate.total),
                         },
@@ -603,6 +638,7 @@ impl AppView {
                         self.roll_hidden_channels.clone(),
                         snapshot,
                         self.playback_buttons(cx),
+                        seek_control,
                     ))
                     .child(
                         div()
