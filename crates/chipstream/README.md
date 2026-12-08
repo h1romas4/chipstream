@@ -10,19 +10,20 @@ inspect timed commands, or track chip state without rendering PCM.
 
 ## APIs
 
-| Module | API | Purpose |
+| Area | Key APIs | Purpose |
 | --- | --- | --- |
-| [`sequencer`](sequencer) | [`VgmSequencer`](sequencer::VgmSequencer), [`MdxSequencer`], [`XgmSequencer`], [`S98Sequencer`](sequencer::S98Sequencer) | Render songs to stereo PCM. |
-| [`sequencer`](sequencer) | [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) | Replace chip backends. |
-| [`chip`](chip) | [`SoundChip`](chip::SoundChip), chip implementations | Apply writes and generate native samples. |
-| [`audio`](audio) | [`ChipCapture`](audio::ChipCapture), [`NativeBlock`](audio::NativeBlock) | Capture native samples and chip metadata. |
-| [`audio`](audio) | [`StereoMatrix`](audio::StereoMatrix), [`StereoBlock`](audio::StereoBlock) | Convert native outputs to stereo. |
-| [`audio`](audio) | [`StereoResampler`](audio::StereoResampler), [`StereoMixer`](audio::StereoMixer) | Resample and mix stereo blocks. |
-| [`audio`](audio) | [`StereoEffect`](audio::StereoEffect) | Process stereo blocks. |
+| Playback | [`VgmSequencer`](sequencer::VgmSequencer), [`MdxSequencer`](sequencer/struct.MdxSequencer.html), [`XgmSequencer`](sequencer/struct.XgmSequencer.html), [`S98Sequencer`](sequencer/struct.S98Sequencer.html), [`PlaybackOptions`](sequencer::PlaybackOptions) | Render songs to stereo PCM with loop and fade options. |
+| Custom sources | [`GeneratorConfig`](sequencer::GeneratorConfig), [`VgmSequencer::from_generator`](sequencer::VgmSequencer::from_generator) | Render commands supplied by a generator. |
+| Duration and seeking | [`PlaybackDuration`](sequencer::PlaybackDuration), [`measure_vgm_duration_frames`](sequencer::measure_vgm_duration_frames), [`checkpoint`](sequencer::VgmSequencer::checkpoint), [`seek_to_frame`](sequencer::VgmSequencer::seek_to_frame) | Measure playback duration and seek using checkpoints. |
+| Playback control and observation | [`set_chip_gain`](sequencer::VgmSequencer::set_chip_gain), [`track_state`](sequencer::VgmSequencer::track_state), [`on_write`](sequencer::VgmSequencer::on_write), [`filter_write`](sequencer::VgmSequencer::filter_write) | Adjust output gain, track chip state, observe and filter writes. |
+| Chip backends | [`SoundChip`](chip::SoundChip), [`ScheduledChip`](chip::ScheduledChip), [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) | Generate native samples or schedule writes; replace built-in backends. |
+| Audio processing | [`ChipCapture`](audio::ChipCapture), [`StereoMatrix`](audio::StereoMatrix), [`StereoResampler`](audio::StereoResampler), [`StereoMixer`](audio::StereoMixer) | Capture, route, resample, and mix audio blocks. |
+| Effects | [`NativeEffect`](audio::NativeEffect), [`StereoEffect`](audio::StereoEffect), [`DcBlocker`](audio::DcBlocker) | Process native outputs or stereo audio. |
+| Metadata | [`TrackMetadata`](metadata::TrackMetadata), [`probe_vgm_bytes`](metadata::probe_vgm_bytes) | Extract metadata from supported formats. |
 
 These components can be used without an audio device or an engine. For API
 details and limitations, see the rustdoc (`cargo doc -p chipstream --all-features
---open`). Links to feature-gated APIs use docs.rs, which builds all features.
+--open`). Feature-gated APIs require their corresponding Cargo features.
 
 Public error enums are non-exhaustive; matches in downstream crates must
 include a fallback arm for future error variants.
