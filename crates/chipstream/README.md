@@ -694,13 +694,48 @@ chip.generate(&mut samples)?;
 # Ok::<(), chipstream::chip::ChipError>(())
 ```
 
-The [`chip`](chip) module provides [`YmfmChip`](chip::YmfmChip) and, with their respective features,
-[`Okim6258`], [`Okim6258Stream`], [`Okim6295`], [`Sn76496`], [`SegaPcm`],
-[`Pwm`], and [`C140`].
+The [`chip`](chip) module provides these `SoundChip` implementations. Optional
+features are disabled by default.
 
-`Okim6258` models direct writes with a single-byte latch. VGM DAC streams and
-the `chipstream-ndsif` software fallback use `Okim6258Stream` for ordered byte
-delivery.
+| Implementation | Required feature |
+| --- | --- |
+| [`YmfmChip`](chip::YmfmChip) | Always available |
+| [`Ay8910`](chip/struct.Ay8910.html) | `ay8910` |
+| [`C140`](chip/struct.C140.html) | `c140` |
+| [`C352`](chip/struct.C352.html) | `c352` |
+| [`Es5503`](chip/struct.Es5503.html) | `es5503` |
+| [`Es550x`](chip/struct.Es550x.html) | `es550x` |
+| [`Ga20`](chip/struct.Ga20.html) | `ga20` |
+| [`GbDmg`](chip/struct.GbDmg.html) | `gb_dmg` |
+| [`Huc6280`](chip/struct.Huc6280.html) | `huc6280` |
+| [`K051649`](chip/struct.K051649.html) | `k051649` |
+| [`K053260`](chip/struct.K053260.html) | `k053260` |
+| [`K054539`](chip/struct.K054539.html) | `k054539` |
+| [`Mikey`](chip/struct.Mikey.html) | `mikey` |
+| [`MultiPcm`](chip/struct.MultiPcm.html) | `multipcm` |
+| [`NesApu`](chip/struct.NesApu.html) | `nes_apu` |
+| [`Okim6258`](chip/struct.Okim6258.html), [`Okim6258Stream`](chip/struct.Okim6258Stream.html) | `okim6258` |
+| [`Okim6295`](chip/struct.Okim6295.html) | `okim6295` |
+| [`Pokey`](chip/struct.Pokey.html) | `pokey` |
+| [`Pwm`](chip/struct.Pwm.html) | `pwm` |
+| [`Qsound`](chip/struct.Qsound.html) | `qsound` |
+| [`Rf5c`](chip/struct.Rf5c.html) | `rf5c` |
+| [`Saa1099`](chip/struct.Saa1099.html) | `saa1099` |
+| [`Scsp`](chip/struct.Scsp.html) | `scsp` |
+| [`SegaPcm`](chip/struct.SegaPcm.html) | `segapcm` |
+| [`Sn76496`](chip/struct.Sn76496.html) | `sn76496` |
+| [`Upd7759`](chip/struct.Upd7759.html) | `upd7759` |
+| [`Vsu`](chip/struct.Vsu.html) | `vsu` |
+| [`WonderSwan`](chip/struct.WonderSwan.html) | `wonderswan` |
+| [`X1010`](chip/struct.X1010.html) | `x1010` |
+| [`Ymf271`](chip/struct.Ymf271.html) | `ymf271` |
+| [`Ymz280b`](chip/struct.Ymz280b.html) | `ymz280b` |
+
+The `nes_fds` feature adds FDS expansion audio to `NesApu`. T6W28 playback
+uses an internal implementation under `sn76496`; it is not a public chip type.
+
+`Okim6258` models direct writes with a single-byte latch. VGM DAC streams use
+`Okim6258Stream` for ordered byte delivery.
 VGM software playback applies a 20 Hz high-pass filter to the decoded output
 to reduce DC-related clicks; direct chip use and MDX playback are unchanged.
 The same mono filter is available independently as [`audio::DcBlocker`](audio::DcBlocker).
