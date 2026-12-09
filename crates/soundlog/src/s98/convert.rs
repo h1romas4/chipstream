@@ -17,7 +17,7 @@ pub struct S98PlaybackOptions {
     /// Zero is treated as one play.
     pub loop_count: Option<u32>,
     /// Maximum total elapsed S98 ticks, including repeats. Default: 100,000,000.
-    pub max_ticks: Option<u64>,
+    pub max_ticks: Option<u32>,
     /// Maximum source steps without producing a sample wait, including loop
     /// boundaries.
     /// Default: 100,000. `None` disables the limit and can permit an
@@ -42,7 +42,7 @@ pub enum S98PlaybackError {
     /// The configured tick limit would be exceeded.
     TickLimitExceeded {
         /// Configured limit.
-        max_ticks: u64,
+        max_ticks: u32,
     },
     /// The configured command budget was exceeded.
     CommandLimitExceeded {
@@ -131,11 +131,11 @@ pub struct S98VgmGenerator {
     /// Number of song traversals started, including the first traversal.
     plays: u32,
     /// Source ticks elapsed, used for S98 tick-to-sample conversion.
-    ticks: u64,
+    ticks: u32,
     /// Current position on the generated 44.1 kHz VGM sample timeline.
     sample: u64,
     /// Fractional sample-conversion remainder carried between waits.
-    remainder: u128,
+    remainder: u32,
     /// VGM samples still due from the most recent S98 wait.
     pending_wait: u64,
     /// Commands executed since the last emitted wait.
@@ -401,10 +401,12 @@ impl VgmCommandGenerator for S98VgmGenerator {
                     } else {
                         self.document.header.timer_denominator
                     };
-                    let units = u128::from(ticks) * u128::from(numerator) * 44_100 + self.remainder;
+                    let units = u128::from(ticks) * u128::from(numerator) * 44_100
+                        + u128::from(self.remainder);
                     self.pending_wait = u64::try_from(units / u128::from(denominator))
                         .map_err(|_| S98PlaybackError::TimeOverflow)?;
-                    self.remainder = units % u128::from(denominator);
+                    self.remainder = u32::try_from(units % u128::from(denominator))
+                        .map_err(|_| S98PlaybackError::TimeOverflow)?;
                     if self.pending_wait != 0 {
                         return self.emit_wait();
                     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Breaking API Changes
+
+- Change `S98Command::Wait`, `S98PlaybackOptions::max_ticks`,
+  and `S98PlaybackError::TickLimitExceeded::max_ticks` from `u64` to `u32`.
+  Reject encoded waits above `u32::MAX` ticks.
+
 ## v0.21.0
 
 ### Breaking API Changes

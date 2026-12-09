@@ -231,7 +231,7 @@ enum S98Commands {
         loop_count: u32,
         /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
         #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u64,
+        max_ticks: u32,
         /// Maximum consecutive source commands without a wait (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
         max_commands: u32,
@@ -249,7 +249,7 @@ enum S98Commands {
         loop_count: u32,
         /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
         #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u64,
+        max_ticks: u32,
         /// Maximum consecutive source commands without a wait (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
         max_commands: u32,
@@ -267,7 +267,7 @@ enum S98Commands {
         loop_count: u32,
         /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
         #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u64,
+        max_ticks: u32,
         /// Maximum consecutive source commands without a wait (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
         max_commands: u32,
@@ -1133,7 +1133,7 @@ fn main() {
 
 fn s98_playback_options(
     loop_count: u32,
-    max_ticks: u64,
+    max_ticks: u32,
     max_commands: u32,
 ) -> soundlog::s98::S98PlaybackOptions {
     soundlog::s98::S98PlaybackOptions {

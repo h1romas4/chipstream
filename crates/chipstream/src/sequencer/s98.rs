@@ -16,7 +16,7 @@ pub struct S98SequencerOptions {
     /// Loop count and fade duration.
     pub playback: PlaybackOptions,
     /// Maximum total S98 ticks, including repeats and fade.
-    pub max_ticks: Option<u64>,
+    pub max_ticks: Option<u32>,
     /// Maximum source steps without generating a sample wait.
     pub max_commands_without_wait: Option<u32>,
 }

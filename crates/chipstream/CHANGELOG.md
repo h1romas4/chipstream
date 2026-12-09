@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Raise the built-in duration scan limit to 15,000,000 stream results.
+- Change `S98SequencerOptions::max_ticks` from `u64` to `u32`.
 
 ## v0.5.0
 

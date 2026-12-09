@@ -164,6 +164,52 @@ fn malformed_inputs_and_resource_limits_are_rejected() {
 }
 
 #[test]
+fn maximum_u32_wait_round_trips_and_larger_wait_is_rejected() {
+    let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+    builder.push(S98Command::Wait(u32::MAX));
+    let document = builder.finalize().unwrap();
+    let bytes = document.to_bytes().unwrap();
+    assert_eq!(
+        S98Document::parse(&bytes).unwrap().commands,
+        vec![S98Command::Wait(u32::MAX)]
+    );
+
+    let mut oversized = fixture(b'3');
+    oversized.truncate(0x30);
+    oversized[0x10..0x14].copy_from_slice(&0u32.to_le_bytes());
+    oversized[0x18..0x1c].copy_from_slice(&0u32.to_le_bytes());
+    oversized.extend_from_slice(&[0xfe, 0xfe, 0xff, 0xff, 0xff, 0x0f, 0xfd]);
+    assert!(S98Document::parse(&oversized).is_err());
+}
+
+#[test]
+fn cumulative_s98_tick_overflow_is_reported() {
+    let mut header = S98Header::new(S98Version::V3);
+    header.timer_numerator = 1;
+    header.timer_denominator = u32::MAX;
+    let mut builder = S98Builder::new(header);
+    builder
+        .push(S98Command::Wait(u32::MAX))
+        .push(S98Command::Wait(1));
+    let mut generator = S98VgmGenerator::new(
+        builder.finalize().unwrap(),
+        S98PlaybackOptions {
+            max_ticks: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(matches!(
+        generator.next_command().unwrap(),
+        Some(VgmCommand::WaitSamples(_))
+    ));
+    let error = generator.next_command().unwrap_err();
+    assert!(matches!(error, ParseError::GeneratorError(source)
+            if matches!(source.downcast_ref::<S98PlaybackError>(), Some(S98PlaybackError::TimeOverflow))));
+}
+
+#[test]
 fn default_device_and_legacy_title_before_dump() {
     let mut bytes = vec![0u8; 0x30];
     bytes[..4].copy_from_slice(b"S981");

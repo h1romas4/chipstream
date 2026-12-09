@@ -133,8 +133,8 @@ pub enum S98Command {
         /// Register value.
         value: u8,
     },
-    /// Advance by a positive number of S98 synchronization ticks.
-    Wait(u64),
+    /// Advance by a positive number of S98 synchronization ticks, up to `u32::MAX`.
+    Wait(u32),
 }
 
 /// Format version, timing, and explicit device entries.
@@ -347,7 +347,7 @@ impl S98Document {
             let command = match opcode {
                 0xff => S98Command::Wait(1),
                 0xfe => {
-                    let mut value = 0u64;
+                    let mut value = 0u32;
                     let mut shift = 0;
                     loop {
                         let byte = *bytes
@@ -355,10 +355,10 @@ impl S98Document {
                             .filter(|_| pos < dump_end)
                             .ok_or(ParseError::UnexpectedEof)?;
                         pos += 1;
-                        if shift >= 64 || (shift == 63 && byte & 0x7e != 0) {
+                        if shift >= 32 || (shift == 28 && byte & 0xf0 != 0) {
                             return Err(invalid("S98 wait value overflow"));
                         }
-                        value |= u64::from(byte & 0x7f) << shift;
+                        value |= u32::from(byte & 0x7f) << shift;
                         if byte & 0x80 == 0 {
                             break;
                         }
