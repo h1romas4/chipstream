@@ -90,6 +90,10 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
   volume modifier is not zero.
 - Chip tags include VGM clock-selected variants as well as their base chip names;
   secondary extra-header clock overrides are reflected.
+- Select a tag such as `YM2203x2` to match tracks with two instances; the
+  unnumbered tag still matches either one or two. Variant tags such as
+  `YM3438x2` require two instances of that variant. If a name is both a base
+  chip and a variant, its counted tag matches the base chip count.
 - Chip flag conditions inspect the main header, not extra-header overrides,
   and require a nonzero clock frequency. Dedicated flag-byte conditions match
   zero or nonzero values, including reserved bits; absent header fields parse

@@ -140,7 +140,7 @@ pub(super) fn chip_suggestions(
     text: &str,
     cursor: usize,
     tokens: &[InlineTokenSpan],
-    chips: &[&'static str],
+    chips: &[String],
     systems: &[String],
     nanodrive_connected: bool,
 ) -> Option<(Range<usize>, Vec<String>)> {
@@ -172,7 +172,7 @@ pub(super) fn chip_suggestions(
         let matches: Vec<_> = ["MDX", "VGM", "XGM", "S98"]
             .into_iter()
             .chain(nanodrive_connected.then_some("NanoDrive"))
-            .chain(chips.iter().copied())
+            .chain(chips.iter().map(String::as_str))
             .map(str::to_owned)
             .chain(
                 systems
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn chip_suggestions_match_at_the_cursor_and_skip_existing_tokens() {
-        let chips = ["Sega PCM", "YM2151", "YM2612"];
+        let chips = ["Sega PCM", "YM2151", "YM2612"].map(str::to_owned);
         let systems = vec!["Mega Drive".to_owned(), "Sharp X68000".to_owned()];
         assert_eq!(
             chip_suggestions("game ym", 7, &[], &chips, &systems, false),
@@ -360,6 +360,24 @@ mod tests {
         );
         assert_eq!(super::search_suggestion_kind("YM2151"), "Chip");
         assert_eq!(super::search_suggestion_kind("VGM"), "Format");
+    }
+
+    #[test]
+    fn chip_count_suggestions_and_search_tokens_round_trip() {
+        let chips = ["YM2203", "YM2203x2"].map(str::to_owned);
+        assert_eq!(
+            chip_suggestions("ym2203x", 7, &[], &chips, &[], false),
+            Some((0..7, vec!["YM2203x2".into()]))
+        );
+        let content = InputContent::new("YM2203x2")
+            .with_token(0..8, InlineToken::new("YM2203x2", "YM2203x2"))
+            .unwrap();
+        let restored = restore_music_search(&snapshot_music_search(&content)).unwrap();
+        assert_eq!(restored, content);
+        assert_eq!(
+            search_terms(restored.text(), restored.tokens()),
+            (String::new(), vec!["YM2203x2".into()])
+        );
     }
 
     #[test]

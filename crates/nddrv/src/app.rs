@@ -368,7 +368,7 @@ struct AppView {
     query: Entity<InputState>,
     advanced_search_generation: Arc<AtomicU64>,
     advanced_search_progress: Option<AdvancedSearchProgress>,
-    available_chips: Vec<&'static str>,
+    available_chips: Vec<String>,
     available_systems: Vec<String>,
     suggestion_index: usize,
     suggestions_hidden: bool,

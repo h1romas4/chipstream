@@ -132,6 +132,7 @@ impl ChipTag {
     }
 
     pub fn is_ymfm_name(name: &str) -> bool {
+        let name = split_chip_count(name).map_or(name, |(name, _)| name);
         matches!(name, "VRC7" | "YM3438" | "YM2164" | "YM2610" | "YM2610B")
             || YMFM_CHIPS.iter().any(|chip| Track::chip_name(chip) == name)
     }
@@ -155,6 +156,42 @@ impl ChipTag {
     pub fn search_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         std::iter::once(self.name).chain(self.variant_names.iter().flatten().copied())
     }
+
+    pub fn search_tags(&self) -> impl Iterator<Item = String> + '_ {
+        self.search_names()
+            .map(str::to_owned)
+            .chain((self.instances > 1).then(|| self.label()))
+            .chain(self.variant_names.iter().flatten().filter_map(|name| {
+                let count = self
+                    .variant_names
+                    .iter()
+                    .filter(|variant| variant.as_ref() == Some(name))
+                    .count();
+                (count > 1).then(|| format!("{name}x{count}"))
+            }))
+    }
+
+    fn matches_search_tag(&self, query: &str) -> bool {
+        if self.search_names().any(|name| name == query) {
+            return true;
+        }
+        let Some((name, count)) = split_chip_count(query) else {
+            return false;
+        };
+        (name == self.name && count == self.instances)
+            || self
+                .variant_names
+                .iter()
+                .filter(|variant| **variant == Some(name))
+                .count()
+                == count
+    }
+}
+
+fn split_chip_count(name: &str) -> Option<(&str, usize)> {
+    let (name, count) = name.rsplit_once('x')?;
+    let count = count.parse::<usize>().ok()?;
+    (count > 1).then_some((name, count))
 }
 
 #[derive(Clone, Debug)]
@@ -467,7 +504,7 @@ pub fn filter_indices_with_chips(
                 tracks[index]
                     .chips
                     .iter()
-                    .any(|tag| tag.search_names().any(|name| name == chip))
+                    .any(|tag| tag.matches_search_tag(chip))
             })
         });
     }
@@ -1558,6 +1595,15 @@ mod tests {
         );
         assert_eq!(restored.tracks[0].chips, scanned.tracks[0].chips);
         assert_eq!(filter_indices(&restored.tracks, "original", None), vec![0]);
+        assert_eq!(
+            filter_indices_with_tags(&restored.tracks, "", None, &["AY8910x2".into()]),
+            [0]
+        );
+        assert!(
+            restored.tracks[0].chips[1]
+                .search_tags()
+                .any(|tag| tag == "AY8910x2")
+        );
         assert_eq!(restored.directories.len(), scanned.directories.len());
         for (actual, expected) in restored.directories.iter().zip(&scanned.directories) {
             assert_eq!(
@@ -2241,6 +2287,52 @@ mod tests {
             vec![2]
         );
         assert!(filter_indices_with_chips(&tracks, "", None, &["YM2612".into()]).is_empty());
+    }
+
+    #[test]
+    fn chip_count_tags_filter_base_and_matching_variants() {
+        use soundlog::vgm::command::Instance;
+
+        let make_track =
+            |path, chip| Track::new(PathBuf::from(path), TrackMetadata::default(), vec![chip]);
+        let single = ChipTag::new(&Chip::Ym2203);
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        builder.register_chip(Chip::Ym2203, Instance::Primary, 4_000_000);
+        builder.register_chip(Chip::Ym2203, Instance::Secondary, 4_000_000);
+        let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        let dual = Track::track_chips(&bytes, false).unwrap().remove(0);
+        assert_eq!(dual.instances, 2);
+        let mut mixed = ChipTag::new(&Chip::Ym2612);
+        mixed.instances = 2;
+        mixed.variant_names = [Some("YM3438"), None];
+        let mut dual_variant = mixed.clone();
+        dual_variant.variant_names = [Some("YM3438"), Some("YM3438")];
+        let mut overlapping_name = ChipTag::new(&Chip::Es5506U8);
+        overlapping_name.instances = 2;
+        overlapping_name.variant_names = [Some("ES5506"), Some("ES5505")];
+
+        assert!(!single.search_tags().any(|tag| tag == "YM2203x2"));
+        assert!(dual.search_tags().any(|tag| tag == "YM2203x2"));
+        assert!(!mixed.search_tags().any(|tag| tag == "YM3438x2"));
+        assert!(dual_variant.search_tags().any(|tag| tag == "YM3438x2"));
+        let tracks = vec![
+            make_track("/music/single.vgm", single),
+            make_track("/music/dual.vgm", dual),
+            make_track("/music/mixed.vgm", mixed),
+            make_track("/music/variants.vgm", dual_variant),
+            make_track("/music/overlap.vgm", overlapping_name),
+        ];
+        let search = |tag: &str| filter_indices_with_tags(&tracks, "", None, &[tag.into()]);
+        assert_eq!(search("YM2203"), [0, 1]);
+        assert_eq!(search("YM2203x2"), [1]);
+        assert!(search("YM2203x1").is_empty());
+        assert_eq!(search("YM2612x2"), [2, 3]);
+        assert_eq!(search("YM3438"), [2, 3]);
+        assert_eq!(search("YM3438x2"), [3]);
+        assert_eq!(search("ES5506x2"), [4]);
+        assert!(search("ES5505x2").is_empty());
+        assert!(ChipTag::is_ymfm_name("YM2203x2"));
+        assert!(!ChipTag::is_ymfm_name("SN76489x2"));
     }
 
     #[test]
