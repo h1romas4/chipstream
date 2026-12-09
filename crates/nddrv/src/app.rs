@@ -101,7 +101,7 @@ pub(super) fn run() {
             app_id: Some("nddrv".into()),
             ..TitleBar::window_options()
         };
-        open_window(options, cx, |window, cx| {
+        open_window(options, cx, move |window, cx| {
             window.set_window_title(APP_TITLE);
             cx.new(|cx| {
                 let mut app = AppView::new(
@@ -156,7 +156,7 @@ pub(super) fn run() {
                 app
             })
         })
-        .expect("failed to open nddrv window");
+        .detach_and_log_err(cx);
     });
 }
 

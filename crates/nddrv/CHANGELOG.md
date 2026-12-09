@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Update `jiff` to 1.1.1, `serde` to 1.0.230, `serde_json` to 1.0.157,
-  and `ureq` to 3.6.0.
+- Update `jiff` to 1.1.1, `serde` to 1.0.230, `serde_json` to 1.0.157 and `ureq` to 3.6.0.
 - Update `walkdir` to 3.1.0.
+- Update `gpui-kit` to 0.13.0.
 
 ## v0.22.0
 
