@@ -747,6 +747,12 @@ impl AppView {
         let details = details.join(" · ");
         let collapsed = self.collapsed_albums.contains(&directory);
         let toggle_directory = directory.clone();
+        let property_directory = directory.clone();
+        let has_properties = self
+            .config
+            .folder_properties
+            .iter()
+            .any(|properties| properties.path == directory);
         let row_directory = directory.clone();
         div()
             .id(SharedString::from(format!("album-row-{index}")))
@@ -803,7 +809,7 @@ impl AppView {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .pr_8()
+                    .pr(px(64.))
                     .gap_1()
                     .child(
                         div()
@@ -814,6 +820,43 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(metadata.title),
                     )
+                    .child(
+                        Button::new(("album-properties", index))
+                            .icon(assets::IconName::Settings)
+                            .ghost()
+                            .small()
+                            .w(px(28.))
+                            .h(px(28.))
+                            .p_0()
+                            .absolute()
+                            .right(px(40.))
+                            .top(px((86. - 28.) / 2.))
+                            .tooltip(if has_properties {
+                                "Folder properties (configured)"
+                            } else {
+                                "Folder properties"
+                            })
+                            .accessibility_label(if has_properties {
+                                "Folder properties (configured)"
+                            } else {
+                                "Folder properties"
+                            })
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.open_folder_properties(property_directory.clone(), window, cx);
+                            })),
+                    )
+                    .when(has_properties, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .right(px(41.))
+                                .top(px(29.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(ACCENT_COLOR)),
+                        )
+                    })
                     .child(
                         div()
                             .flex()

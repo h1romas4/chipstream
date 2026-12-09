@@ -62,10 +62,6 @@ cargo install --git https://github.com/h1romas4/chipstream --bin nddrv --locked 
 4. Use the Playlist transport to play, pause, stop, or change tracks.
 5. Use **Rescan** to refresh a registered folder after its contents change.
 
-The window size and maximized state are restored on startup. When the primary
-display's available area is known, the window is centered and fitted to it;
-otherwise, placement is left to the window system.
-
 ## Library
 
 Library scan results are cached in gzip-compressed `library-cache.json.gz`

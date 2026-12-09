@@ -928,6 +928,13 @@ impl WindowSettings {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct FolderProperties {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_adjustment: Option<i8>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Config {
     pub directories: Vec<PathBuf>,
     pub playlist: Vec<PathBuf>,
@@ -959,6 +966,57 @@ pub struct Config {
     pub selected_library_directory: Option<PathBuf>,
     #[serde(default)]
     pub music_all_albums_collapsed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_properties: Vec<FolderProperties>,
+}
+
+impl Config {
+    pub fn folder_volume_adjustment(&self, directory: &Path) -> i8 {
+        self.folder_properties
+            .iter()
+            .find(|properties| properties.path == directory)
+            .and_then(|properties| properties.volume_adjustment)
+            .unwrap_or(0)
+    }
+
+    pub fn set_folder_volume_adjustment(&mut self, directory: &Path, adjustment: i8) -> Result<()> {
+        if !(-20..=20).contains(&adjustment) {
+            bail!("folder volume adjustment must be between -20% and +20%");
+        }
+        if let Some(index) = self
+            .folder_properties
+            .iter()
+            .position(|p| p.path == directory)
+        {
+            if adjustment == 0 {
+                self.folder_properties.remove(index);
+            } else {
+                self.folder_properties[index].volume_adjustment = Some(adjustment);
+            }
+        } else if adjustment != 0 {
+            self.folder_properties.push(FolderProperties {
+                path: directory.to_path_buf(),
+                volume_adjustment: Some(adjustment),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_folder_properties(&self) -> Result<()> {
+        let mut paths = HashSet::new();
+        for properties in &self.folder_properties {
+            if !paths.insert(&properties.path) {
+                bail!("duplicate folder properties: {}", properties.path.display());
+            }
+            if properties
+                .volume_adjustment
+                .is_some_and(|value| !(-20..=20).contains(&value))
+            {
+                bail!("folder volume adjustment must be between -20% and +20%");
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for Config {
@@ -980,6 +1038,7 @@ impl Default for Config {
             advanced_search: crate::advanced_search::AdvancedSearch::default(),
             selected_library_directory: None,
             music_all_albums_collapsed: false,
+            folder_properties: Vec::new(),
         }
     }
 }
@@ -1004,6 +1063,9 @@ pub fn load_config(path: &Path) -> Result<Config> {
                 .playback
                 .validate()
                 .context("invalid playback configuration")?;
+            config
+                .validate_folder_properties()
+                .context("invalid folder properties")?;
             if let Some(window) = config.window {
                 window.validate().context("invalid window configuration")?;
             }
@@ -1026,6 +1088,9 @@ pub fn load_config(path: &Path) -> Result<Config> {
 }
 
 pub fn save_config(path: &Path, config: &Config) -> Result<()> {
+    config
+        .validate_folder_properties()
+        .context("invalid folder properties")?;
     config
         .playback
         .validate()
@@ -1376,6 +1441,56 @@ pub fn scan_with_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_properties_round_trip_and_remove_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("library.json");
+        let album = dir.path().join("album");
+        let other = dir.path().join("other");
+        let mut config: Config =
+            serde_json::from_str(r#"{"directories":[],"playlist":[]}"#).unwrap();
+        assert_eq!(config.folder_volume_adjustment(&album), 0);
+        assert!(
+            serde_json::to_value(&config)
+                .unwrap()
+                .get("folder_properties")
+                .is_none()
+        );
+
+        config.set_folder_volume_adjustment(&album, -20).unwrap();
+        config.set_folder_volume_adjustment(&other, 20).unwrap();
+        assert!(config.set_folder_volume_adjustment(&album, 21).is_err());
+        save_config(&config_path, &config).unwrap();
+        let mut restored = load_config(&config_path).unwrap();
+        assert_eq!(restored.folder_volume_adjustment(&album), -20);
+        assert_eq!(restored.folder_volume_adjustment(&other), 20);
+        assert_eq!(restored.folder_volume_adjustment(&album.join("child")), 0);
+        restored.set_folder_volume_adjustment(&album, 0).unwrap();
+        assert_eq!(restored.folder_properties.len(), 1);
+        restored.set_folder_volume_adjustment(&other, 0).unwrap();
+        save_config(&config_path, &restored).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
+        assert!(stored.get("folder_properties").is_none());
+    }
+
+    #[test]
+    fn invalid_folder_properties_are_rejected_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        for properties in [
+            r#"[{"path":"/music","volume_adjustment":21}]"#,
+            r#"[{"path":"/music","volume_adjustment":5},{"path":"/music","volume_adjustment":-5}]"#,
+        ] {
+            fs::write(
+                &path,
+                format!(r#"{{"directories":[],"playlist":[],"folder_properties":{properties}}}"#),
+            )
+            .unwrap();
+            assert!(load_config(&path).is_err());
+        }
+    }
 
     fn save_library_cache(path: &Path, roots: &[PathBuf], result: &ScanResult) -> Result<()> {
         publish_library_cache(prepare_library_cache(path, roots, result)?, path)
@@ -2699,6 +2814,7 @@ mod tests {
             advanced_search: Default::default(),
             selected_library_directory: None,
             music_all_albums_collapsed: false,
+            folder_properties: Vec::new(),
         };
         let path = dir.path().join("config/config.json");
         save_config(&path, &config).unwrap();

@@ -1,6 +1,7 @@
 mod advanced_search;
 mod devices;
 mod devices_view;
+mod folder_properties;
 mod library_scan;
 mod library_view;
 mod notification;
@@ -374,6 +375,8 @@ struct AppView {
     _subscription: Subscription,
     volume: Entity<SliderState>,
     _volume_subscription: Subscription,
+    folder_volume_control: Option<GainControl>,
+    folder_properties_save_pending: Option<Instant>,
     seek_slider: Entity<SliderState>,
     _seek_subscription: Subscription,
     seek_drag_generation: Option<u64>,
@@ -643,6 +646,8 @@ impl AppView {
             _subscription: subscription,
             volume,
             _volume_subscription: volume_subscription,
+            folder_volume_control: None,
+            folder_properties_save_pending: None,
             seek_slider,
             _seek_subscription: seek_subscription,
             seek_drag_generation: None,
@@ -1485,6 +1490,15 @@ impl AppView {
             .routing
             .playback_plan(&self.config.routing.devices, self.config.vgm);
         if let Some(path) = self.config.playlist.get(index).cloned() {
+            let adjustment = path.parent().map_or(0, |directory| {
+                self.config.folder_volume_adjustment(directory)
+            });
+            if let Err(error) = self.player.set_next_folder_volume_adjustment(adjustment) {
+                self.pending_errors
+                    .push(error_notification("Folder volume error", error.to_string()));
+                cx.notify();
+                return;
+            }
             self.player.set_settings(self.config.playback);
             self.player.set_vgm_settings(self.config.vgm);
             self.player
@@ -1939,6 +1953,13 @@ impl AppView {
             }
         }
         self.poll_window(window, cx);
+        if self
+            .folder_properties_save_pending
+            .is_some_and(|updated| updated.elapsed() >= Duration::from_millis(500))
+        {
+            self.folder_properties_save_pending = None;
+            self.save();
+        }
         self.poll_mame(cx);
         self.poll_devices(window, cx);
         self.poll_scan_notifications(window, cx);
