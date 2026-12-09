@@ -15,5 +15,5 @@ workspace = true
 anyhow = "1.0"
 eframe = "0.36.2"
 flate2 = "1.0"
-rfd = "0.17.2"
+rfd = "0.18.0"
 soundlog = { workspace = true, features = ["mdx", "s98", "xgm"] }

@@ -19,6 +19,6 @@ default = []
 source-map = []
 
 [dependencies]
-pest = "2.9.1"
-pest_derive = "2.9.1"
+pest = "2.9.7"
+pest_derive = "2.9.7"
 soundlog = { workspace = true, features = ["mdx"] }

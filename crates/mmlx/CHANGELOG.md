@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Dependencies
+
+- Update `pest` and `pest_derive` to 2.9.7.
+
 ## v0.6.0
 
 ### Breaking API Changes

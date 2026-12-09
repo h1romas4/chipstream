@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Update `jiff` to 1.1.1, `serde` to 1.0.230, `serde_json` to 1.0.157,
+  and `ureq` to 3.6.0.
+
 ## v0.22.0
 
 - Add seeking from the Piano Roll playback bar for software-only playback with
