@@ -1,9 +1,36 @@
 use gpui_kit::*;
+use std::path::Path;
 
 use super::{
     ACCENT_COLOR, AppView, Button, GainControl, PathBuf, Slider, SliderEvent, SliderState,
     SliderValue, WindowExt, error_notification,
 };
+
+#[cfg(any(windows, test))]
+fn windows_display_path(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_owned();
+    };
+    if rest
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\"))
+    {
+        return format!(r"\\{}", &rest[4..]);
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        return rest.to_owned();
+    }
+    path.to_owned()
+}
+
+fn display_folder_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    return windows_display_path(&text);
+    #[cfg(not(windows))]
+    text
+}
 
 impl AppView {
     pub(super) fn open_folder_properties(
@@ -62,7 +89,7 @@ impl AppView {
                             div()
                                 .text_sm()
                                 .text_color(rgb(0xa6b6c3))
-                                .child(directory.display().to_string()),
+                                .child(display_folder_path(&directory)),
                         )
                         .child(div().child("Volume adjustment"))
                         .child(
@@ -132,6 +159,35 @@ impl AppView {
         {
             self.pending_errors
                 .push(error_notification("Folder volume error", error.to_string()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_display_path;
+
+    #[test]
+    fn windows_paths_display_without_extended_prefix_when_possible() {
+        assert_eq!(
+            windows_display_path(r"\\?\C:\Users\music\album"),
+            r"C:\Users\music\album"
+        );
+        assert_eq!(
+            windows_display_path(r"\\?\UNC\server\share\album"),
+            r"\\server\share\album"
+        );
+        assert_eq!(
+            windows_display_path(r"\\?\unc\server\share"),
+            r"\\server\share"
+        );
+        for path in [
+            r"C:\music",
+            r"\\server\share",
+            r"\\?\Volume{123}\music",
+            r"\\?\C:relative",
+        ] {
+            assert_eq!(windows_display_path(path), path);
         }
     }
 }
