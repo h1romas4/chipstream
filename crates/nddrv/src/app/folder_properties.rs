@@ -1,3 +1,4 @@
+use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use std::path::Path;
 
@@ -91,7 +92,7 @@ impl AppView {
                                 .text_color(rgb(0xa6b6c3))
                                 .child(display_folder_path(&directory)),
                         )
-                        .child(div().child("Volume adjustment"))
+                        .child(Label::new("Volume adjustment").text_sm())
                         .child(
                             div()
                                 .flex()
@@ -104,7 +105,11 @@ impl AppView {
                                         .flex_1(),
                                 )
                                 .child(
-                                    div().w(px(48.)).text_right().child(format!("{value:+.0}%")),
+                                    div()
+                                        .w(px(48.))
+                                        .text_right()
+                                        .text_sm()
+                                        .child(format!("{value:+.0}%")),
                                 ),
                         )
                         .child(
