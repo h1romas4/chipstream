@@ -45,7 +45,7 @@ sha1_smol = "1.0.1"
 soundlog = { workspace = true, features = ["mdx", "s98", "xgm"] }
 tempfile = "3"
 ureq = { version = "3.6.0", features = ["json"] }
-walkdir = "2"
+walkdir = "3.1.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18.2", features = ["pipewire"] }
