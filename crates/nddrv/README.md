@@ -117,6 +117,8 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Playlist context menu | Right-click selected rows to remove them or clear the playlist. |
 
 Album rows animate when expanded or collapsed, unless reduced motion is enabled.
+Folder properties provide a saved -12 dB to +12 dB adjustment for emulated
+audio; amplification may clip.
 
 Track Info shows metadata and folder artwork. Properties shows file details,
 metadata, and active VGM chip settings. Displayed flags do not guarantee

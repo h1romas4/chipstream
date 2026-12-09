@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,8 +31,8 @@ use soundlog::xgm::{XgmDocument, XgmLoopMarker, XgmPlaybackOptions, XgmVgmGenera
 use crate::channel_mute::{ChannelMute, TrackingSnapshot};
 use crate::device::{DeviceHandle, DeviceLease};
 use crate::library::{
-    PlaybackSettings, RecordingSettings, VgmSettings, extension, read_bounded, read_track,
-    track_format,
+    FOLDER_VOLUME_MAX_DB, FOLDER_VOLUME_MIN_DB, PlaybackSettings, RecordingSettings, VgmSettings,
+    extension, folder_volume_gain, read_bounded, read_track, track_format,
 };
 use crate::routing::{PlaybackPlan, RoutingPlan};
 use crate::visualizer::{
@@ -48,9 +48,12 @@ const SEEK_CHECKPOINT_COUNT: usize = 3;
 const FADEOUT_SAMPLES: u32 = 2 * 44_100;
 const YM2608_RHYTHM_ROM: &str = "ym2608_adpcm_rom.bin";
 
-fn validate_folder_volume_adjustment(adjustment: i8) -> Result<()> {
-    if !(-20..=20).contains(&adjustment) {
-        bail!("folder volume adjustment must be between -20% and +20%");
+fn validate_folder_volume_gain(gain: f32) -> Result<()> {
+    if !gain.is_finite()
+        || !(folder_volume_gain(FOLDER_VOLUME_MIN_DB)..=folder_volume_gain(FOLDER_VOLUME_MAX_DB))
+            .contains(&gain)
+    {
+        bail!("folder volume gain must be between -12 dB and +12 dB");
     }
     Ok(())
 }
@@ -79,7 +82,7 @@ pub struct Playback {
     audio_sample_rate: Option<u32>,
     recording: Option<RecordingSettings>,
     volume: Arc<NdsifOutputGain>,
-    next_folder_volume_adjustment: i8,
+    next_folder_volume_gain: f32,
     gains: Arc<GainState>,
     generation: u64,
     backend: Arc<dyn PlaybackBackend>,
@@ -242,7 +245,7 @@ struct PlaybackControl {
     spectrum: SpectrumMonitor,
     preview: Mutex<PreviewState>,
     volume: Arc<NdsifOutputGain>,
-    folder_volume_adjustment: AtomicI8,
+    folder_volume_gain: AtomicU32,
     gains: Arc<GainState>,
     channel_mute: Arc<ChannelMute>,
     gain_sources: Mutex<Option<Vec<GainSource>>>,
@@ -280,7 +283,7 @@ impl PlaybackControl {
             spectrum: SpectrumMonitor::default(),
             preview: Mutex::new(PreviewState::default()),
             volume,
-            folder_volume_adjustment: AtomicI8::new(0),
+            folder_volume_gain: AtomicU32::new(1.0_f32.to_bits()),
             gains,
             channel_mute: Arc::new(ChannelMute::default()),
             gain_sources: Mutex::new(None),
@@ -430,7 +433,7 @@ impl Playback {
             audio_sample_rate: None,
             recording: None,
             volume,
-            next_folder_volume_adjustment: 0,
+            next_folder_volume_gain: 1.0,
             gains,
             generation: 0,
             backend: Arc::new(EmulationBackend),
@@ -496,8 +499,8 @@ impl Playback {
         self.stop();
         let mut control = PlaybackControl::with_gains(self.volume.clone(), self.gains.clone());
         control
-            .folder_volume_adjustment
-            .store(self.next_folder_volume_adjustment, Ordering::Relaxed);
+            .folder_volume_gain
+            .store(self.next_folder_volume_gain.to_bits(), Ordering::Relaxed);
         control.settings = self.settings;
         control.vgm_settings = self.vgm_settings;
         control.ym2608_rhythm_rom = self.ym2608_rhythm_rom.clone();
@@ -642,17 +645,17 @@ impl Playback {
         self.volume.set(volume).map_err(anyhow::Error::msg)
     }
 
-    pub fn set_next_folder_volume_adjustment(&mut self, adjustment: i8) -> Result<()> {
-        validate_folder_volume_adjustment(adjustment)?;
-        self.next_folder_volume_adjustment = adjustment;
+    pub fn set_next_folder_volume_gain(&mut self, gain: f32) -> Result<()> {
+        validate_folder_volume_gain(gain)?;
+        self.next_folder_volume_gain = gain;
         Ok(())
     }
 
-    pub fn set_folder_volume_adjustment(&self, adjustment: i8) -> Result<()> {
-        validate_folder_volume_adjustment(adjustment)?;
+    pub fn set_folder_volume_gain(&self, gain: f32) -> Result<()> {
+        validate_folder_volume_gain(gain)?;
         self.control
-            .folder_volume_adjustment
-            .store(adjustment, Ordering::Release);
+            .folder_volume_gain
+            .store(gain.to_bits(), Ordering::Release);
         Ok(())
     }
 
@@ -2542,11 +2545,8 @@ impl AudioConsumer {
         {
             return;
         }
-        let adjustment = self
-            .control
-            .folder_volume_adjustment
-            .load(Ordering::Acquire);
-        let volume = self.control.volume.get() * (1.0 + f32::from(adjustment) / 100.0);
+        let gain = f32::from_bits(self.control.folder_volume_gain.load(Ordering::Acquire));
+        let volume = self.control.volume.get() * gain;
         let mut played = 0;
         let mut silence = 0_u64;
         let total_silence = self.control.settings.start_delay_frames(self.rate);
@@ -5817,7 +5817,7 @@ mod tests {
 
     #[test]
     fn folder_volume_adjustment_updates_audio_without_changing_master() {
-        let player = Playback::new();
+        let mut player = Playback::new();
         let control = player.control.clone();
         let (tx, rx) = mpsc::channel();
         let (events, _) = mpsc::channel();
@@ -5835,15 +5835,28 @@ mod tests {
             silence_remaining: 0,
         };
         player.set_volume(0.5).unwrap();
-        player.set_folder_volume_adjustment(-20).unwrap();
+        let minimum_gain = folder_volume_gain(-12.0);
+        player.set_folder_volume_gain(minimum_gain).unwrap();
         let mut out = [0.0_f32; 2];
         consumer.fill(&mut out, Duration::ZERO);
-        assert_eq!(out, [0.2, -0.2]);
-        player.set_folder_volume_adjustment(20).unwrap();
+        assert!((out[0] - 0.25 * minimum_gain).abs() < 0.000001);
+        assert!((out[1] + 0.25 * minimum_gain).abs() < 0.000001);
+        player.set_folder_volume_gain(2.0).unwrap();
         consumer.fill(&mut out, Duration::ZERO);
-        assert_eq!(out, [0.3, -0.3]);
+        assert_eq!(out, [0.5, -0.5]);
         assert_eq!(control.volume.get(), 0.5);
-        assert!(player.set_folder_volume_adjustment(21).is_err());
+        assert!(player.set_folder_volume_gain(0.0).is_err());
+        assert!(
+            player
+                .set_folder_volume_gain(minimum_gain - 0.0001)
+                .is_err()
+        );
+        assert!(player.set_folder_volume_gain(4.0).is_err());
+        assert!(player.set_next_folder_volume_gain(f32::NAN).is_err());
+        assert!(player.set_next_folder_volume_gain(4.0).is_err());
+        player
+            .set_folder_volume_gain(10.0_f32.powf(12.0 / 20.0))
+            .unwrap();
         player.set_volume(1.0).unwrap();
         consumer.fill(&mut out, Duration::ZERO);
         assert_eq!(out, [1.0 - f32::EPSILON, -1.0]);
@@ -6062,7 +6075,7 @@ mod tests {
         let mut player = Playback::new();
         player.backend = Arc::new(TestBackend(tx));
         player.set_volume(0.25).unwrap();
-        player.set_next_folder_volume_adjustment(15).unwrap();
+        player.set_next_folder_volume_gain(1.15).unwrap();
         player
             .set_chip_gain(Chip::Ym2203, GainPart::Ssg, 0.6)
             .unwrap();
@@ -6074,7 +6087,10 @@ mod tests {
         let first_generation = player.generation;
         let (looped, first) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(looped);
-        assert_eq!(first.folder_volume_adjustment.load(Ordering::Acquire), 15);
+        assert_eq!(
+            f32::from_bits(first.folder_volume_gain.load(Ordering::Acquire)),
+            1.15
+        );
         assert_eq!(
             first.ym2608_rhythm_rom.as_deref(),
             Some(Path::new("first.rom"))
@@ -6106,13 +6122,19 @@ mod tests {
         );
         player.set_paused(true);
         assert!(first.paused.load(Ordering::Relaxed));
-        player.set_folder_volume_adjustment(-10).unwrap();
-        player.set_next_folder_volume_adjustment(0).unwrap();
-        assert_eq!(first.folder_volume_adjustment.load(Ordering::Acquire), -10);
+        player.set_folder_volume_gain(0.9).unwrap();
+        player.set_next_folder_volume_gain(1.0).unwrap();
+        assert_eq!(
+            f32::from_bits(first.folder_volume_gain.load(Ordering::Acquire)),
+            0.9
+        );
         player.play(PathBuf::from("second.vgm"), false, None);
         let (looped, second) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(!looped);
-        assert_eq!(second.folder_volume_adjustment.load(Ordering::Acquire), 0);
+        assert_eq!(
+            f32::from_bits(second.folder_volume_gain.load(Ordering::Acquire)),
+            1.0
+        );
         assert_eq!(
             second.ym2608_rhythm_rom.as_deref(),
             Some(Path::new("second.rom"))

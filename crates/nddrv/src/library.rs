@@ -19,6 +19,20 @@ use soundlog::xgm::XgmDocument;
 use walkdir::WalkDir;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const FOLDER_VOLUME_MIN_DB: f32 = -12.0;
+pub(crate) const FOLDER_VOLUME_MAX_DB: f32 = 12.0;
+
+fn validate_folder_volume_db(db: f32) -> Result<()> {
+    if !db.is_finite() || !(FOLDER_VOLUME_MIN_DB..=FOLDER_VOLUME_MAX_DB).contains(&db) {
+        bail!("folder volume adjustment must be between -12 dB and +12 dB");
+    }
+    Ok(())
+}
+
+pub(crate) fn folder_volume_gain(db: f32) -> f32 {
+    10.0_f32.powf(db / 20.0)
+}
+
 pub(crate) fn chip_clock_active(clock: u32) -> bool {
     clock & 0x3fff_ffff != 0
 }
@@ -931,7 +945,7 @@ impl WindowSettings {
 pub struct FolderProperties {
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volume_adjustment: Option<i8>,
+    pub volume_db: Option<f32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -971,32 +985,30 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn folder_volume_adjustment(&self, directory: &Path) -> i8 {
+    pub(crate) fn folder_volume(&self, directory: &Path) -> f32 {
         self.folder_properties
             .iter()
             .find(|properties| properties.path == directory)
-            .and_then(|properties| properties.volume_adjustment)
-            .unwrap_or(0)
+            .and_then(|properties| properties.volume_db)
+            .unwrap_or(0.0)
     }
 
-    pub fn set_folder_volume_adjustment(&mut self, directory: &Path, adjustment: i8) -> Result<()> {
-        if !(-20..=20).contains(&adjustment) {
-            bail!("folder volume adjustment must be between -20% and +20%");
-        }
+    pub(crate) fn set_folder_volume(&mut self, directory: &Path, db: f32) -> Result<()> {
+        validate_folder_volume_db(db)?;
         if let Some(index) = self
             .folder_properties
             .iter()
             .position(|p| p.path == directory)
         {
-            if adjustment == 0 {
+            if db == 0.0 {
                 self.folder_properties.remove(index);
             } else {
-                self.folder_properties[index].volume_adjustment = Some(adjustment);
+                self.folder_properties[index].volume_db = Some(db);
             }
-        } else if adjustment != 0 {
+        } else if db != 0.0 {
             self.folder_properties.push(FolderProperties {
                 path: directory.to_path_buf(),
-                volume_adjustment: Some(adjustment),
+                volume_db: Some(db),
             });
         }
         Ok(())
@@ -1008,11 +1020,8 @@ impl Config {
             if !paths.insert(&properties.path) {
                 bail!("duplicate folder properties: {}", properties.path.display());
             }
-            if properties
-                .volume_adjustment
-                .is_some_and(|value| !(-20..=20).contains(&value))
-            {
-                bail!("folder volume adjustment must be between -20% and +20%");
+            if let Some(db) = properties.volume_db {
+                validate_folder_volume_db(db)?;
             }
         }
         Ok(())
@@ -1450,7 +1459,7 @@ mod tests {
         let other = dir.path().join("other");
         let mut config: Config =
             serde_json::from_str(r#"{"directories":[],"playlist":[]}"#).unwrap();
-        assert_eq!(config.folder_volume_adjustment(&album), 0);
+        assert_eq!(config.folder_volume(&album), 0.0);
         assert!(
             serde_json::to_value(&config)
                 .unwrap()
@@ -1458,17 +1467,19 @@ mod tests {
                 .is_none()
         );
 
-        config.set_folder_volume_adjustment(&album, -20).unwrap();
-        config.set_folder_volume_adjustment(&other, 20).unwrap();
-        assert!(config.set_folder_volume_adjustment(&album, 21).is_err());
+        config.set_folder_volume(&album, -12.0).unwrap();
+        config.set_folder_volume(&other, 12.0).unwrap();
+        for db in [-12.1, 12.1, f32::NAN] {
+            assert!(config.set_folder_volume(&album, db).is_err());
+        }
         save_config(&config_path, &config).unwrap();
         let mut restored = load_config(&config_path).unwrap();
-        assert_eq!(restored.folder_volume_adjustment(&album), -20);
-        assert_eq!(restored.folder_volume_adjustment(&other), 20);
-        assert_eq!(restored.folder_volume_adjustment(&album.join("child")), 0);
-        restored.set_folder_volume_adjustment(&album, 0).unwrap();
+        assert_eq!(restored.folder_volume(&album), -12.0);
+        assert_eq!(restored.folder_volume(&other), 12.0);
+        assert_eq!(restored.folder_volume(&album.join("child")), 0.0);
+        restored.set_folder_volume(&album, 0.0).unwrap();
         assert_eq!(restored.folder_properties.len(), 1);
-        restored.set_folder_volume_adjustment(&other, 0).unwrap();
+        restored.set_folder_volume(&other, 0.0).unwrap();
         save_config(&config_path, &restored).unwrap();
         let stored: serde_json::Value =
             serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
@@ -1480,8 +1491,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.json");
         for properties in [
-            r#"[{"path":"/music","volume_adjustment":21}]"#,
-            r#"[{"path":"/music","volume_adjustment":5},{"path":"/music","volume_adjustment":-5}]"#,
+            r#"[{"path":"/music","volume_db":-12.1}]"#,
+            r#"[{"path":"/music","volume_db":12.1}]"#,
+            r#"[{"path":"/music","volume_db":5},{"path":"/music","volume_db":-5}]"#,
         ] {
             fs::write(
                 &path,
@@ -1490,6 +1502,13 @@ mod tests {
             .unwrap();
             assert!(load_config(&path).is_err());
         }
+    }
+
+    #[test]
+    fn folder_volume_decibels_map_to_linear_gain() {
+        assert_eq!(folder_volume_gain(0.0), 1.0);
+        assert!((folder_volume_gain(-12.0) - 0.25118864).abs() < 0.000001);
+        assert!((folder_volume_gain(12.0) - 3.9810717).abs() < 0.000001);
     }
 
     fn save_library_cache(path: &Path, roots: &[PathBuf], result: &ScanResult) -> Result<()> {

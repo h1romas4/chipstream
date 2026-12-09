@@ -1490,10 +1490,10 @@ impl AppView {
             .routing
             .playback_plan(&self.config.routing.devices, self.config.vgm);
         if let Some(path) = self.config.playlist.get(index).cloned() {
-            let adjustment = path.parent().map_or(0, |directory| {
-                self.config.folder_volume_adjustment(directory)
+            let gain = path.parent().map_or(1.0, |directory| {
+                library::folder_volume_gain(self.config.folder_volume(directory))
             });
-            if let Err(error) = self.player.set_next_folder_volume_adjustment(adjustment) {
+            if let Err(error) = self.player.set_next_folder_volume_gain(gain) {
                 self.pending_errors
                     .push(error_notification("Folder volume error", error.to_string()));
                 cx.notify();
