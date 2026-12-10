@@ -1180,7 +1180,6 @@ dependencies = [
  "chipstream-ndsif",
  "flate2",
  "gstreamer",
- "gstreamer-audio",
  "gstreamer-base",
  "ndsif",
  "ndsif-transport",
@@ -4094,35 +4093,6 @@ dependencies = [
  "pin-project-lite",
  "smallvec",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "gstreamer-audio"
-version = "0.25.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "544f14e19e3b7221845be0e5c2f2cf284576b7baa16835ac16def6e734bfa866"
-dependencies = [
- "cfg-if",
- "glib",
- "gstreamer",
- "gstreamer-audio-sys",
- "gstreamer-base",
- "libc",
- "smallvec",
-]
-
-[[package]]
-name = "gstreamer-audio-sys"
-version = "0.25.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09a010deb715bc29953a07c6714249132e736b3daf3a529e70586b58a7063888"
-dependencies = [
- "glib-sys",
- "gobject-sys",
- "gstreamer-base-sys",
- "gstreamer-sys",
- "libc",
- "system-deps 9.0.1",
 ]
 
 [[package]]

@@ -20,7 +20,6 @@ chipstream = { path = "../chipstream", version = "0.5.0", features = ["mdx", "s9
 chipstream-ndsif = { path = "../chipstream-ndsif", version = "0.5.0" }
 ndsif-transport = { path = "../ndsif-transport", version = "0.1.0" }
 gstreamer = "0.25"
-gstreamer-audio = "0.25"
 gstreamer-base = "0.25"
 flate2 = "1.0"
 soundlog = { workspace = true, features = ["mdx", "s98", "xgm"] }
