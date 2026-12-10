@@ -8389,7 +8389,7 @@ dependencies = [
 
 [[package]]
 name = "soundlog"
-version = "0.21.0"
+version = "0.22.0"
 
 [[package]]
 name = "soundlog-cli"

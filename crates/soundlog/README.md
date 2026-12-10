@@ -352,7 +352,7 @@ The source-time limit defaults to 20 minutes per shared song-loop traversal;
 the optional total-step limit does not reset at loops.
 
 MDX support is disabled by default. Enable it with
-`soundlog = { version = "0.21", features = ["mdx"] }`.
+`soundlog = { version = "0.22", features = ["mdx"] }`.
 
 ```rust
 # #[cfg(feature = "mdx")]

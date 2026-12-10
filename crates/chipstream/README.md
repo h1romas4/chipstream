@@ -99,7 +99,7 @@ direct dependency when using its types, as in the examples below:
 ```toml
 [dependencies]
 chipstream = { version = "0.5", features = ["mdx", "xgm", "s98", "okim6258", "sn76496"] }
-soundlog = { version = "0.21", features = ["mdx", "xgm", "s98"] }
+soundlog = { version = "0.22", features = ["mdx", "xgm", "s98"] }
 ```
 
 Except for AY8910, if a VGM header declares one of these chips without its
