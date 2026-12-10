@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.6.0
 
+- Update the `soundlog` dependency to v0.22.0.
 - Use periodically rebased 32-bit Mikey timer timestamps to avoid long-running saturation.
 - Limit XGM's cumulative generated sample position and PCM event index to `u32`;
   exceeding their range returns `ParseError::DataInconsistency`.
