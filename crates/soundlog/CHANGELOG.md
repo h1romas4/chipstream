@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Return explicit errors when the VGM stream sample position or completed
+  traversal count overflows instead of saturating.
 - Reset MDX and S98 playback tick limits and the XGM playback frame limit at
   song-loop boundaries. MDX waits until every active track has looped or ended;
   finite nested repeats and no-time-progress limits are unchanged.

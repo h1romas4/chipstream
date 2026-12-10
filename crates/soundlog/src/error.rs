@@ -28,6 +28,8 @@ use std::fmt;
 ///         | ParseError::BufferSizeExceeded { .. }
 ///         | ParseError::CommandLimitExceeded { .. }
 ///         | ParseError::StreamStepLimitExceeded { .. }
+///         | ParseError::SamplePositionOverflow
+///         | ParseError::LoopCountOverflow
 ///         | ParseError::DataBlockCountExceeded { .. }
 ///         | ParseError::UnknownOpcode { .. }
 ///         | ParseError::DataInconsistency(_)
@@ -164,6 +166,12 @@ pub enum ParseError {
         limit: u32,
     },
 
+    /// The VGM stream's 44.1 kHz sample position cannot be represented.
+    SamplePositionOverflow,
+
+    /// The VGM stream's completed traversal count cannot be represented.
+    LoopCountOverflow,
+
     /// Processing another data block would exceed the configured count limit.
     DataBlockCountExceeded {
         /// Number of data blocks processed so far.
@@ -276,6 +284,8 @@ impl fmt::Display for ParseError {
                 f,
                 "DAC stream step limit exceeded: {limit} steps during one input wait"
             ),
+            ParseError::SamplePositionOverflow => write!(f, "VGM sample position overflow"),
+            ParseError::LoopCountOverflow => write!(f, "VGM loop count overflow"),
             ParseError::DataBlockCountExceeded {
                 current_count,
                 limit,
@@ -365,6 +375,11 @@ mod tests {
                 ParseError::StreamStepLimitExceeded { limit: 1_000_000 },
                 "DAC stream step limit exceeded: 1000000 steps during one input wait",
             ),
+            (
+                ParseError::SamplePositionOverflow,
+                "VGM sample position overflow",
+            ),
+            (ParseError::LoopCountOverflow, "VGM loop count overflow"),
             (
                 ParseError::DataBlockCountExceeded {
                     current_count: 256,

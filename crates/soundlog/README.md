@@ -68,11 +68,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `VgmStream` processes commands incrementally on the VGM timeline.
 [`current_sample()`](VgmStream::current_sample) and callback timestamps use
-44.1 kHz samples and reset when a loop begins. They track command processing,
-not audio device playback.
+44.1 kHz samples and reset at stream-level loop boundaries; generator-internal
+loops do not reset them. They track command processing, not audio device playback.
 Parsing and DAC expansion can allocate or decompress data. Neither
 `VgmStream` nor `VgmCallbackStream` guarantees real-time safety; process
 commands outside the audio device callback.
+If the sample position or completed traversal count cannot be represented,
+the stream reports `ParseError::SamplePositionOverflow` or
+`ParseError::LoopCountOverflow` instead of saturating. Stop processing after
+an error.
 
 - It yields `VgmCommand` values wrapped in stream results as it parses
   input and as it generates writes from DAC streams.

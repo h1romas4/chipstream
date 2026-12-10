@@ -1476,7 +1476,7 @@ impl VgmStream {
     fn process_command(&mut self, command: VgmCommand) -> Result<Option<StreamResult>, ParseError> {
         match &command {
             VgmCommand::EndOfData(_) => {
-                self.handle_end_of_data();
+                self.handle_end_of_data()?;
                 return Ok(None);
             }
             VgmCommand::DataBlock(block) => {
@@ -1663,6 +1663,8 @@ impl VgmStream {
     }
 
     /// Gets the current loop iteration count.
+    ///
+    /// An increment beyond `u32::MAX` returns [`ParseError::LoopCountOverflow`].
     pub fn current_loop_count(&self) -> u32 {
         self.current_loops
     }
@@ -1744,7 +1746,10 @@ impl VgmStream {
     /// Gets the current sample position (at 44.1 kHz).
     ///
     /// This returns the number of samples that have elapsed since the start of the stream
-    /// or since the last loop point. When the stream loops, this value is reset to 0.
+    /// or since the last loop point. Stream-level loops reset this value to 0;
+    /// loops handled internally by a generator do not.
+    /// A wait that would exceed `usize::MAX` returns
+    /// [`ParseError::SamplePositionOverflow`].
     ///
     /// # Examples
     ///
@@ -2068,12 +2073,15 @@ impl VgmStream {
     }
 
     /// Handles end of data command, potentially starting a new loop.
-    fn handle_end_of_data(&mut self) {
-        self.current_loops = self.current_loops.saturating_add(1);
+    fn handle_end_of_data(&mut self) -> Result<(), ParseError> {
+        self.current_loops = self
+            .current_loops
+            .checked_add(1)
+            .ok_or(ParseError::LoopCountOverflow)?;
 
         if !self.has_loop_point() {
             self.encountered_end = true;
-            return;
+            return Ok(());
         }
 
         if let Some(max_loops) = self.effective_loop_count() {
@@ -2095,6 +2103,7 @@ impl VgmStream {
             self.jump_to_loop_point();
             self.reset_loop_state();
         }
+        Ok(())
     }
 
     /// Returns whether the stream can continue playback from a loop point.
@@ -2839,7 +2848,10 @@ impl VgmStream {
             .fadeout_remaining_samples
             .map_or(wait_samples, |remaining| wait_samples.min(remaining));
 
-        let target_sample = self.current_sample.saturating_add(wait_samples);
+        let target_sample = self
+            .current_sample
+            .checked_add(wait_samples)
+            .ok_or(ParseError::SamplePositionOverflow)?;
 
         let next_stream_write_sample = self.find_next_stream_write_sample(target_sample);
 
@@ -3268,6 +3280,92 @@ mod tests {
     use crate::chip::{Chip, Okim6258Spec};
     use crate::vgm::VgmBuilder;
     use crate::vgm::detail::CompressionType;
+
+    #[test]
+    fn sample_position_overflow_is_reported_at_the_stream_boundary() {
+        let mut stream = VgmStream::new();
+        stream.current_sample = usize::MAX - 1;
+        stream
+            .push_chunk(&[0x61, 1, 0, 0x61, 0, 0, 0x61, 1, 0])
+            .unwrap();
+
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            StreamResult::Command(VgmCommand::WaitSamples(WaitSamples(1)))
+        ));
+        assert_eq!(stream.current_sample(), usize::MAX);
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            StreamResult::Command(VgmCommand::WaitSamples(WaitSamples(0)))
+        ));
+        assert!(matches!(
+            stream.next().unwrap(),
+            Err(ParseError::SamplePositionOverflow)
+        ));
+        assert_eq!(stream.current_sample(), usize::MAX);
+
+        stream.reset().unwrap();
+        assert_eq!(stream.current_sample(), 0);
+        stream.push_chunk(&[0x61, 1, 0]).unwrap();
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            StreamResult::Command(VgmCommand::WaitSamples(WaitSamples(1)))
+        ));
+    }
+
+    #[test]
+    fn sample_overflow_check_respects_fade_truncation_and_callback_errors() {
+        let mut stream = VgmStream::new();
+        stream.current_sample = usize::MAX - 1;
+        stream.fadeout_remaining_samples = Some(1);
+        stream.push_chunk(&[0x61, 2, 0]).unwrap();
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            StreamResult::Command(VgmCommand::WaitSamples(WaitSamples(1)))
+        ));
+        assert_eq!(stream.current_sample(), usize::MAX);
+
+        let mut stream = VgmStream::new();
+        stream.current_sample = usize::MAX;
+        stream.push_chunk(&[0x61, 1, 0]).unwrap();
+        let mut callbacks = crate::vgm::VgmCallbackStream::new(stream);
+        assert!(matches!(
+            callbacks.next().unwrap(),
+            Err(ParseError::SamplePositionOverflow)
+        ));
+    }
+
+    #[test]
+    fn loop_count_overflow_is_reported_after_the_exact_maximum() {
+        let mut stream = VgmStream::new();
+        stream.set_loop_count(None);
+        stream.current_loops = u32::MAX - 1;
+        stream.current_sample = 42;
+        stream.push_chunk(&[0x66]).unwrap();
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            StreamResult::NeedsMoreData
+        ));
+        assert_eq!(stream.current_loop_count(), u32::MAX);
+        assert_eq!(stream.current_sample(), 0);
+
+        stream.push_chunk(&[0x66]).unwrap();
+        assert!(matches!(
+            stream.next().unwrap(),
+            Err(ParseError::LoopCountOverflow)
+        ));
+        assert_eq!(stream.current_loop_count(), u32::MAX);
+        stream.reset().unwrap();
+        assert_eq!(stream.current_loop_count(), 0);
+
+        let mut finite = VgmStream::from_document(VgmBuilder::new().finalize());
+        finite.current_loops = u32::MAX - 1;
+        assert!(matches!(
+            finite.next().unwrap().unwrap(),
+            StreamResult::EndOfStream
+        ));
+        assert_eq!(finite.current_loop_count(), u32::MAX);
+    }
 
     #[test]
     fn generated_writes_expose_their_stream_id_without_marking_raw_writes() {
