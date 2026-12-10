@@ -231,16 +231,45 @@ the file's requested chip, not a guarantee of hardware compatibility.
 | Playback position | Click or drag to seek during software-only playback with a known finite duration. The target time appears by the handle while dragging. Left / Right seek by 5 seconds. |
 | Channels | Select which tracked voices are visible. |
 | Chip Gain | Adjusts software-emulated output. |
-| Channel mute / solo | Controls supported FM, SSG, and PSG channels in emulation and NanoDrive playback. |
+| Channel mute / solo | Controls supported FM, SSG, PSG, and wavetable channels. |
 
 Seeking is unavailable while playback is starting. Seeks beyond the rendered
 position continue from there; earlier seeks use one of three recent checkpoints
 (roughly 10 seconds apart) or start from the beginning. Long seeks show progress,
 and paused playback remains paused.
 
-The Piano Roll tracks pitched voices from register writes; PCM, noise, and
-Mikey are excluded. Envelopes, length counters, and modulation are not
-simulated, and envelope-enabled tones are treated as active.
+The Piano Roll tracks pitched voices from register writes. Sample playback,
+noise, and Mikey are excluded. Envelopes, length counters, and modulation are
+not simulated, and envelope-enabled tones are treated as active.
+
+| Chip | Keyboard / note display | Channel mute / solo |
+| --- | --- | --- |
+| YM2151 | 8 FM | 8 FM |
+| YM2203 | 3 FM + 3 SSG | 3 FM + 3 SSG |
+| YM2413 | 9 FM | 9 FM, except rhythm-mode channels |
+| YM2608 / YM2610(B) | 6 FM + 3 SSG | 6 FM + 3 SSG |
+| YM2612 | 6 FM | 6 FM |
+| YM3526 / Y8950 / YM3812 | 9 FM | 9 FM, except rhythm-mode channels |
+| YMF262 / YMF278B | 18 FM | 18 FM, except rhythm-mode channels; paired channels are controlled together in 4-operator mode |
+| SN76489 | 3 tone | 3 tone + noise |
+| AY8910 / YM2149 | 3 tone | 3 channels |
+| K051649 | 5 wavetable | 5 channels |
+| SAA1099 | 6 tone | 6 channels |
+| WonderSwan | 4 wavetable | 4 channels |
+| VSU | 5 wavetable | 5 wavetable + noise |
+| HuC6280 | 6 wavetable | Not supported |
+| POKEY | 4 tone | Not supported |
+| Game Boy DMG | 2 pulse + 1 wave | Not supported |
+| NES APU / FDS | 2 pulse + triangle + FDS | Not supported |
+| YMF271 | FM voices, up to 48 physical slots | Not supported |
+| Other chips | Not supported | Not supported |
+
+For VSU, mute and solo affect newly generated audio without waiting for a
+register write; already buffered audio may still be heard. For the other
+supported chips, they apply to subsequent key-on or volume writes, not
+immediately to already sounding notes. Solo affects supported channels only.
+The PCM and ADPCM parts of FM chips are not controlled. NanoDrive routing
+supports mute and solo for its supported FM and PSG channels.
 
 | Chip | Piano Roll behavior |
 | --- | --- |

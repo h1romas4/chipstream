@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use chipstream::sequencer::Chip;
 use soundlog::vgm::command::Instance;
 
-pub const CHIP_COUNT: usize = 13;
+pub const CHIP_COUNT: usize = 17;
 
 pub fn chip_index(chip: &Chip) -> Option<usize> {
     Some(match chip {
@@ -20,6 +20,10 @@ pub fn chip_index(chip: &Chip) -> Option<usize> {
         Chip::Ymf278b => 10,
         Chip::Sn76489 => 11,
         Chip::Ay8910 => 12,
+        Chip::K051649 => 13,
+        Chip::Saa1099 => 14,
+        Chip::WonderSwan => 15,
+        Chip::Vsu => 16,
         _ => return None,
     })
 }
@@ -46,6 +50,9 @@ pub fn mask_channels(chip: &Chip) -> Option<u8> {
     match chip {
         Chip::Sn76489 => Some(4),
         Chip::Ay8910 => Some(3),
+        Chip::K051649 => Some(5),
+        Chip::Saa1099 | Chip::Vsu => Some(6),
+        Chip::WonderSwan => Some(4),
         _ => tracked_channels(chip),
     }
 }
@@ -339,6 +346,33 @@ impl ChannelMute {
         value
     }
 
+    pub fn k051649_write(&self, instance: Instance, port: u8, register: u8, value: u8) -> u8 {
+        if port == 2
+            && register < 5
+            && self.is_effectively_muted(&Chip::K051649, instance, register)
+        {
+            return value & !0x0f;
+        }
+        value
+    }
+
+    pub fn saa1099_write(&self, instance: Instance, register: u8, value: u8) -> u8 {
+        let register = register & 0x1f;
+        if register < 6 && self.is_effectively_muted(&Chip::Saa1099, instance, register) {
+            return 0;
+        }
+        value
+    }
+
+    pub fn wonderswan_write(&self, instance: Instance, register: u8, value: u8) -> u8 {
+        if (0x08..=0x0b).contains(&register)
+            && self.is_effectively_muted(&Chip::WonderSwan, instance, register - 0x08)
+        {
+            return 0;
+        }
+        value
+    }
+
     pub fn sn76489_write(&self, instance: Instance, value: u8) -> u8 {
         let Some(source) = self.source(&Chip::Sn76489, instance) else {
             return value;
@@ -368,6 +402,58 @@ impl ChannelMute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wavetable_mutes_filter_only_the_selected_channel_and_instance() {
+        let mute = ChannelMute::default();
+        let primary = Instance::Primary;
+        let secondary = Instance::Secondary;
+        for (chip, count) in [
+            (Chip::K051649, 5),
+            (Chip::Saa1099, 6),
+            (Chip::WonderSwan, 4),
+        ] {
+            assert!(!mute.set_muted(&chip, primary, count, true));
+            for channel in 0..count {
+                assert!(mute.set_muted(&chip, primary, channel, true));
+                let filter = |instance, value| match chip {
+                    Chip::K051649 => mute.k051649_write(instance, 2, channel, value),
+                    Chip::Saa1099 => mute.saa1099_write(instance, channel, value),
+                    Chip::WonderSwan => mute.wonderswan_write(instance, 8 + channel, value),
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    filter(primary, 0xff),
+                    if chip == Chip::K051649 { 0xf0 } else { 0 }
+                );
+                assert_eq!(filter(secondary, 0xff), 0xff);
+                assert!(mute.set_muted(&chip, primary, channel, false));
+                assert_eq!(filter(primary, 0xff), 0xff);
+            }
+        }
+        assert_eq!(mute.k051649_write(primary, 1, 0, 0xff), 0xff);
+        assert_eq!(mute.k051649_write(primary, 2, 5, 0xff), 0xff);
+        assert_eq!(mute.wonderswan_write(primary, 0x10, 0xff), 0xff);
+        assert!(mute.set_muted(&Chip::Saa1099, primary, 0, true));
+        assert_eq!(mute.saa1099_write(primary, 0x20, 0xff), 0);
+    }
+
+    #[test]
+    fn wavetable_solo_interoperates_with_other_chips() {
+        let mute = ChannelMute::default();
+        let instance = Instance::Primary;
+        assert!(mute.set_soloed(&Chip::Saa1099, instance, 1, true));
+        assert_eq!(mute.saa1099_write(instance, 0, 0xff), 0);
+        assert_eq!(mute.saa1099_write(instance, 1, 0xff), 0xff);
+        assert_eq!(mute.k051649_write(instance, 2, 0, 0xff), 0xf0);
+        assert_eq!(mute.wonderswan_write(instance, 8, 0xff), 0);
+        assert!(mute.is_effectively_muted(&Chip::Vsu, instance, 0));
+        assert!(mute.is_effectively_muted(&Chip::Vsu, instance, 5));
+        assert_eq!(mute.ay8910_write(instance, 8, 0x1f), 0);
+        assert!(mute.set_soloed(&Chip::Saa1099, instance, 1, false));
+        assert!(mute.set_soloed(&Chip::Ym2151, instance, 0, true));
+        assert_eq!(mute.saa1099_write(instance, 1, 0xff), 0);
+    }
 
     #[test]
     fn reset_tracking_preserves_selections_and_clears_register_history() {

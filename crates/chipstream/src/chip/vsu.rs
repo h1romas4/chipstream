@@ -97,6 +97,7 @@ impl Channel {
 #[derive(Clone)]
 pub struct Vsu {
     clock: u32,
+    channel_mute_mask: u8,
     waves: [[u8; 32]; 5],
     modulation: [i8; 32],
     channels: [Channel; 6],
@@ -124,6 +125,7 @@ impl Vsu {
         }
         Ok(Self {
             clock,
+            channel_mute_mask: 0,
             waves: [[0; 32]; 5],
             modulation: [0; 32],
             channels: [Channel::default(); 6],
@@ -139,6 +141,15 @@ impl Vsu {
             noise_shift: 0,
             noise_output: 0,
         })
+    }
+
+    /// Mute individual channels in the output mix, without stopping their state.
+    ///
+    /// Bits 0–4 select wavetable channels and bit 5 selects noise. Changes
+    /// affect the next generated samples. Reset clears the mask and snapshots
+    /// include it.
+    pub fn set_channel_mute_mask(&mut self, mask: u8) {
+        self.channel_mute_mask = mask & 0x3f;
     }
 
     fn write_register(&mut self, offset: u16, value: u8) {
@@ -295,6 +306,9 @@ impl Vsu {
     fn sample(&self) -> [i32; 2] {
         let mut output = [0_u32; 2];
         for (index, channel) in self.channels.iter().copied().enumerate() {
+            if self.channel_mute_mask & (1 << index) != 0 {
+                continue;
+            }
             let sample = if index == 5 {
                 self.noise_output
             } else if channel.bank < 5 {

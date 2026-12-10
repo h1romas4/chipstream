@@ -1865,8 +1865,9 @@ impl Sequencer {
         macro_rules! register {
             ($player:expr) => {{
                 use soundlog::chip::{
-                    Ay8910Spec, PsgSpec, Y8950Spec, Ym2151Spec, Ym2203Spec, Ym2413Spec, Ym2608Spec,
-                    Ym2610Spec, Ym2612Spec, Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf278bSpec,
+                    Ay8910Spec, PsgSpec, Saa1099Spec, Scc1Spec, WonderSwanRegSpec, Y8950Spec,
+                    Ym2151Spec, Ym2203Spec, Ym2413Spec, Ym2608Spec, Ym2610Spec, Ym2612Spec,
+                    Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf278bSpec,
                 };
                 let state = Arc::clone(&mute);
                 $player.filter_write(move |instance, mut write: Ym2151Spec, _| {
@@ -1891,6 +1892,22 @@ impl Sequencer {
                 let state = Arc::clone(&mute);
                 $player.filter_write(move |instance, mut write: Ay8910Spec, _| {
                     write.value = state.ay8910_write(instance, write.register, write.value);
+                    write
+                });
+                let state = Arc::clone(&mute);
+                $player.filter_write(move |instance, mut write: Scc1Spec, _| {
+                    write.value =
+                        state.k051649_write(instance, write.port, write.register, write.value);
+                    write
+                });
+                let state = Arc::clone(&mute);
+                $player.filter_write(move |instance, mut write: Saa1099Spec, _| {
+                    write.value = state.saa1099_write(instance, write.register, write.value);
+                    write
+                });
+                let state = Arc::clone(&mute);
+                $player.filter_write(move |instance, mut write: WonderSwanRegSpec, _| {
+                    write.value = state.wonderswan_write(instance, write.register, write.value);
                     write
                 });
                 let state = Arc::clone(&mute);
@@ -2999,6 +3016,7 @@ fn run_inner(
             &routing,
             crate::adapter::AdapterMode::Playback,
         );
+        crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
         let sequencer = Sequencer::for_playback_with_settings(
             path,
             config.sample_rate,
@@ -3020,6 +3038,7 @@ fn run_inner(
             &routing,
             crate::adapter::AdapterMode::Playback,
         );
+        crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
         (
             Sequencer::for_playback_with_settings(
                 path,
@@ -4531,8 +4550,158 @@ mod tests {
     }
 
     #[test]
-    fn channel_mute_silences_fm_psg_and_ssg_fixtures() {
-        use soundlog::chip::Ay8910Spec;
+    fn channel_mute_and_solo_isolate_wavetable_voices() {
+        use soundlog::chip::{Saa1099Spec, Scc1Spec, VsuSpec, WonderSwanRegSpec, WonderSwanSpec};
+        use soundlog::vgm::command::WaitSamples;
+
+        for chip in [Chip::K051649, Chip::Saa1099, Chip::WonderSwan, Chip::Vsu] {
+            let mut builder = soundlog::vgm::VgmBuilder::new();
+            let clock = match chip {
+                Chip::K051649 => 3_579_545,
+                Chip::Saa1099 => 8_000_000,
+                Chip::WonderSwan => 3_072_000,
+                Chip::Vsu => 5_000_000,
+                _ => unreachable!(),
+            };
+            builder.register_chip(chip.clone(), Instance::Primary, clock);
+            match chip {
+                Chip::K051649 => {
+                    for register in 0..64 {
+                        builder.add_chip_write(
+                            Instance::Primary,
+                            Scc1Spec {
+                                port: 0,
+                                register,
+                                value: if register % 32 < 16 { 64 } else { 192 },
+                            },
+                        );
+                    }
+                    for (port, register, value) in
+                        [(2, 0, 15), (2, 1, 15), (1, 0, 70), (1, 2, 140), (3, 0, 3)]
+                    {
+                        builder.add_chip_write(
+                            Instance::Primary,
+                            Scc1Spec {
+                                port,
+                                register,
+                                value,
+                            },
+                        );
+                    }
+                }
+                Chip::Saa1099 => {
+                    for (register, value) in [
+                        (0, 0xff),
+                        (1, 0xff),
+                        (8, 0xe3),
+                        (9, 0xc3),
+                        (0x10, 0x33),
+                        (0x14, 3),
+                        (0x1c, 1),
+                    ] {
+                        builder.add_chip_write(Instance::Primary, Saa1099Spec { register, value });
+                    }
+                }
+                Chip::WonderSwan => {
+                    for offset in 0..32 {
+                        builder.add_chip_write(
+                            Instance::Primary,
+                            WonderSwanSpec {
+                                offset,
+                                value: if offset % 16 < 8 { 0xff } else { 0 },
+                            },
+                        );
+                    }
+                    for (register, value) in [
+                        (0, 0x26),
+                        (1, 7),
+                        (2, 0x70),
+                        (3, 7),
+                        (8, 0xff),
+                        (9, 0xff),
+                        (0x11, 8),
+                        (0x10, 3),
+                    ] {
+                        builder.add_chip_write(
+                            Instance::Primary,
+                            WonderSwanRegSpec { register, value },
+                        );
+                    }
+                }
+                Chip::Vsu => {
+                    for offset in 0..32 {
+                        builder.add_chip_write(
+                            Instance::Primary,
+                            VsuSpec {
+                                offset,
+                                value: if offset < 16 { 63 } else { 0 },
+                            },
+                        );
+                    }
+                    for channel in 0..2 {
+                        let base = 0x100 + channel * 0x10;
+                        for (offset, value) in [
+                            (1, 0xff),
+                            (2, 0xa0 + channel as u8 * 32),
+                            (3, 7),
+                            (4, 0xf0),
+                            (0, 0x80),
+                        ] {
+                            builder.add_chip_write(
+                                Instance::Primary,
+                                VsuSpec {
+                                    offset: base + offset,
+                                    value,
+                                },
+                            );
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+            builder.add_vgm_command(WaitSamples(4_410));
+            let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+            let render = |muted: Option<u8>, soloed: Option<u8>| {
+                let mute = Arc::new(ChannelMute::default());
+                if let Some(channel) = muted {
+                    assert!(mute.set_muted(&chip, Instance::Primary, channel, true));
+                }
+                if let Some(channel) = soloed {
+                    assert!(mute.set_soloed(&chip, Instance::Primary, channel, true));
+                }
+                let mut factories = ChipFactoryRegistry::new();
+                crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&mute));
+                let mut player = Sequencer::Vgm(
+                    VgmSequencer::from_vgm_with_factories(
+                        data.as_slice(),
+                        44_100,
+                        1024,
+                        Default::default(),
+                        factories,
+                    )
+                    .unwrap(),
+                );
+                player.filter_channel_mutes(mute);
+                let mut frames = Vec::new();
+                while let Some(block) = player.render().unwrap() {
+                    frames.extend_from_slice(block.frames());
+                }
+                frames
+            };
+            let both = render(None, None);
+            let first = render(Some(1), None);
+            let second = render(Some(0), None);
+            assert_ne!(both, first, "{chip:?}");
+            assert_ne!(both, second, "{chip:?}");
+            assert_ne!(first, second, "{chip:?}");
+            assert_eq!(first, render(None, Some(0)), "{chip:?}");
+            assert_eq!(second, render(None, Some(1)), "{chip:?}");
+        }
+    }
+
+    #[test]
+    fn channel_mute_silences_supported_chip_fixtures() {
+        use soundlog::chip::{Ay8910Spec, VsuSpec};
         use soundlog::vgm::command::WaitSamples;
         use soundlog::vgm::header::Ay8910ChipType;
 
@@ -4546,6 +4715,24 @@ mod tests {
             let mut document = builder.finalize();
             document.header.ay_chip_type = Ay8910ChipType::Ym2149;
             Vec::<u8>::try_from(document).unwrap()
+        };
+        let vsu_fixture = {
+            let mut builder = soundlog::vgm::VgmBuilder::new();
+            builder.register_chip(Chip::Vsu, Instance::Primary, 5_000_000);
+            for offset in 0..32 {
+                builder.add_chip_write(Instance::Primary, VsuSpec { offset, value: 63 });
+            }
+            for (offset, value) in [
+                (0x101, 0xff),
+                (0x102, 0xa0),
+                (0x103, 7),
+                (0x104, 0xf0),
+                (0x100, 0x80),
+            ] {
+                builder.add_chip_write(Instance::Primary, VsuSpec { offset, value });
+            }
+            builder.add_vgm_command(WaitSamples(44_100));
+            Vec::<u8>::try_from(builder.finalize()).unwrap()
         };
         let fixtures: &[(Chip, &[u8])] = &[
             (
@@ -4609,8 +4796,28 @@ mod tests {
                 include_bytes!("../../soundlog/assets/vgm/sn76489_a4.vgm"),
             ),
             (Chip::Ay8910, &ay_fixture),
+            (
+                Chip::K051649,
+                include_bytes!("../../soundlog/assets/vgm/k051649_a4.vgm"),
+            ),
+            (
+                Chip::Saa1099,
+                include_bytes!("../../soundlog/assets/vgm/saa1099_a4.vgm"),
+            ),
+            (
+                Chip::WonderSwan,
+                include_bytes!("../../soundlog/assets/vgm/wonderswan_a4.vgm"),
+            ),
+            (Chip::Vsu, &vsu_fixture),
         ];
         let render = |chip: &Chip, data: &[u8], muted: Option<bool>| {
+            let mute = muted.map(|muted| {
+                let mute = Arc::new(ChannelMute::default());
+                for channel in 0..crate::channel_mute::mask_channels(chip).unwrap() {
+                    assert!(mute.set_muted(chip, Instance::Primary, channel, muted));
+                }
+                mute
+            });
             let mut player = if *chip == Chip::Ay8910 {
                 let mut factories = ChipFactoryRegistry::new();
                 register_ay_emulation(
@@ -4629,16 +4836,25 @@ mod tests {
                     )
                     .unwrap(),
                 )
+            } else if let Some(mute) = &mute {
+                let mut factories = ChipFactoryRegistry::new();
+                crate::adapter::register_vsu_mute(&mut factories, Arc::clone(mute));
+                Sequencer::Vgm(
+                    VgmSequencer::from_vgm_with_factories(
+                        data,
+                        44_100,
+                        1024,
+                        Default::default(),
+                        factories,
+                    )
+                    .unwrap(),
+                )
             } else {
                 Sequencer::Vgm(
                     VgmSequencer::from_vgm(data, 44_100, 1024, Default::default()).unwrap(),
                 )
             };
-            if let Some(muted) = muted {
-                let mute = Arc::new(ChannelMute::default());
-                for channel in 0..crate::channel_mute::mask_channels(chip).unwrap() {
-                    assert!(mute.set_muted(chip, Instance::Primary, channel, muted));
-                }
+            if let Some(mute) = mute {
                 player.filter_channel_mutes(mute);
             }
             let mut frames = Vec::new();

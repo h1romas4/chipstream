@@ -84,6 +84,9 @@ impl AppView {
                     }
                     let mut swatches = Vec::new();
                     for color_channel in colors {
+                        if source.chip == Chip::Vsu && color_channel == 5 {
+                            continue;
+                        }
                         let hidden = self
                             .roll_hidden_channels
                             .contains(&(chip_id, color_channel));
@@ -115,7 +118,9 @@ impl AppView {
                                 })),
                         );
                     }
-                    let label = if source.chip == Chip::Sn76489 && channel == 3 {
+                    let label = if (source.chip == Chip::Sn76489 && channel == 3)
+                        || (source.chip == Chip::Vsu && channel == 5)
+                    {
                         "Noise".to_string()
                     } else if matches!(source.chip, Chip::Sn76489 | Chip::Ay8910) {
                         format!("Tone {}", channel + 1)
@@ -172,7 +177,9 @@ impl AppView {
                                     .w(px(25.))
                                     .h(px(25.))
                                     .p_0()
-                                    .tooltip(if rhythm {
+                                    .tooltip(if source.chip == Chip::Vsu {
+                                        "Toggle channel mute (effective on newly generated audio)"
+                                    } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"
                                     } else {
                                         if channel < fm_count {
@@ -211,7 +218,9 @@ impl AppView {
                                     .w(px(25.))
                                     .h(px(25.))
                                     .p_0()
-                                    .tooltip(if rhythm {
+                                    .tooltip(if source.chip == Chip::Vsu {
+                                        "Toggle channel solo (effective on newly generated audio)"
+                                    } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"
                                     } else {
                                         if channel < fm_count {

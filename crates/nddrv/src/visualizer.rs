@@ -19,7 +19,7 @@ const SPECTRUM_BINS: usize = 56;
 const SPECTRUM_MIN_HZ: f32 = 40.0;
 const SPECTRUM_MAX_HZ: f32 = 16_000.0;
 pub const WINDOW_SECONDS: u64 = 6;
-pub const SN76489_INDEX: u8 = crate::channel_mute::CHIP_COUNT as u8;
+pub const SN76489_INDEX: u8 = 13;
 pub const AY8910_INDEX: u8 = SN76489_INDEX + 1;
 pub const WONDERSWAN_INDEX: u8 = AY8910_INDEX + 1;
 pub const VSU_INDEX: u8 = WONDERSWAN_INDEX + 1;
@@ -584,7 +584,7 @@ pub fn tracked_chip(chip: &chipstream::sequencer::Chip) -> Option<(u8, u8)> {
     } else if matches!(chip, chipstream::sequencer::Chip::WonderSwan) {
         Some((WONDERSWAN_INDEX, 4))
     } else if matches!(chip, chipstream::sequencer::Chip::Vsu) {
-        Some((VSU_INDEX, 5))
+        Some((VSU_INDEX, 6))
     } else if matches!(chip, chipstream::sequencer::Chip::Saa1099) {
         Some((SAA1099_INDEX, 6))
     } else if matches!(chip, chipstream::sequencer::Chip::K051649) {

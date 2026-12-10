@@ -164,6 +164,43 @@ fn ram_restrictions_snapshot_reset_and_errors() {
 }
 
 #[test]
+fn output_mute_preserves_wavetable_and_noise_state() {
+    let mut chip = Vsu::new(5_000_000).unwrap();
+    for i in 0..32 {
+        write(&mut chip, i * 4, 63);
+    }
+    for base in [0x400, 0x540] {
+        for (offset, value) in [(4, 0xff), (8, 0xa0), (12, 7), (16, 0xf0), (0, 0x80)] {
+            write(&mut chip, base + offset, value);
+        }
+    }
+    let mut reference = chip.clone();
+    let mut noise = chip.clone();
+    noise.set_channel_mute_mask(1);
+    let mut sound = [0; 1024];
+    noise.generate(&mut sound).unwrap();
+    assert!(sound.iter().any(|&sample| sample != 0));
+
+    chip.set_channel_mute_mask(0x3f);
+    chip.generate(&mut sound).unwrap();
+    assert!(sound.iter().all(|&sample| sample == 0));
+    reference.generate(&mut sound).unwrap();
+    assert!(sound.iter().any(|&sample| sample != 0));
+
+    let muted_state = chip.save_state().unwrap();
+    chip.set_channel_mute_mask(0);
+    let mut actual = [0; 1024];
+    let mut expected = [0; 1024];
+    chip.generate(&mut actual).unwrap();
+    reference.generate(&mut expected).unwrap();
+    assert_eq!(actual, expected);
+
+    chip.restore_state(muted_state.as_ref()).unwrap();
+    chip.generate(&mut actual).unwrap();
+    assert!(actual.iter().all(|&sample| sample == 0));
+}
+
+#[test]
 fn interval_expiration_silences_channel() {
     let mut chip = Vsu::new(5_000_000).unwrap();
     for i in 0..32 {
