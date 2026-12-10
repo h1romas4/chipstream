@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 const PCM_RATE: u64 = 14_000;
 const VGM_RATE: u64 = 44_100;
@@ -23,10 +24,10 @@ pub struct XgmPlaybackOptions {
     /// Zero is treated as one play. The frame and command limits still apply.
     /// A finite-playback loop count cannot exceed `u32::MAX`.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed XGM frames per traversal; resets on a loop.
-    /// Default: 72,000 frames (20 minutes at 60 Hz, 24 minutes at 50 Hz).
+    /// Maximum source time per traversal; resets on a loop.
+    /// Default: 20 minutes for both NTSC and PAL.
     /// `None` disables the limit, including for infinite playback.
-    pub max_frames: Option<u32>,
+    pub max_duration: Option<Duration>,
     /// Maximum XGM commands between frame waits. Default: 100,000.
     /// `None` disables the limit; zero rejects every command. Disabling it can
     /// make `next_command` run indefinitely on a loop without output or waits.
@@ -38,7 +39,7 @@ impl Default for XgmPlaybackOptions {
         Self {
             track: 0,
             loop_count: Some(1),
-            max_frames: Some(72_000),
+            max_duration: Some(Duration::from_secs(20 * 60)),
             max_commands_per_frame: Some(100_000),
         }
     }
@@ -54,7 +55,7 @@ impl Default for XgmPlaybackOptions {
 ///
 /// fn describe(error: XgmPlaybackError) {
 ///     match error {
-///         XgmPlaybackError::FrameLimitExceeded { .. } => {}
+///         XgmPlaybackError::DurationLimitExceeded { .. } => {}
 ///         XgmPlaybackError::CommandLimitExceeded { .. } => {}
 ///         XgmPlaybackError::LoopCountOverflow => {}
 ///     }
@@ -63,10 +64,10 @@ impl Default for XgmPlaybackOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum XgmPlaybackError {
-    /// Playback would advance beyond the configured total frame count.
-    FrameLimitExceeded {
-        /// Configured frame limit.
-        max_frames: u32,
+    /// Playback would advance beyond the configured source-time limit.
+    DurationLimitExceeded {
+        /// Configured source-time limit.
+        max_duration: Duration,
     },
     /// Too many commands were executed without a frame wait.
     CommandLimitExceeded {
@@ -80,11 +81,8 @@ pub enum XgmPlaybackError {
 impl fmt::Display for XgmPlaybackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FrameLimitExceeded { max_frames } => {
-                write!(
-                    f,
-                    "XGM playback frame limit exceeded (maximum {max_frames})"
-                )
+            Self::DurationLimitExceeded { max_duration } => {
+                write!(f, "XGM playback duration limit exceeded ({max_duration:?})")
             }
             Self::CommandLimitExceeded {
                 max_commands_per_frame,
@@ -357,11 +355,18 @@ impl VgmCommandGenerator for XgmVgmGenerator {
                 }
                 .into());
             }
-            if matches!(command, XgmCommand::Frame)
-                && let Some(limit) = self.options.max_frames
-                && self.frames >= limit
-            {
-                return Err(XgmPlaybackError::FrameLimitExceeded { max_frames: limit }.into());
+            if matches!(command, XgmCommand::Frame) {
+                let next_frame = self.frames.checked_add(1).ok_or_else(|| {
+                    ParseError::DataInconsistency("XGM frame count overflow".into())
+                })?;
+                let fps = 44_100 / u32::from(self.document.header.timing.frame_samples());
+                if let Some(max_duration) = self.options.max_duration
+                    && max_duration
+                        .checked_mul(fps)
+                        .is_some_and(|limit| Duration::from_secs(u64::from(next_frame)) > limit)
+                {
+                    return Err(XgmPlaybackError::DurationLimitExceeded { max_duration }.into());
+                }
             }
             if self.options.loop_count.is_some() && matches!(command, XgmCommand::Loop(_)) {
                 self.loops = self
@@ -373,7 +378,7 @@ impl VgmCommandGenerator for XgmVgmGenerator {
             self.command_index += 1;
             match command {
                 XgmCommand::Frame => {
-                    self.frames = self.frames.saturating_add(1);
+                    self.frames += 1;
                     self.commands_since_frame = 0;
                     self.wait = self.document.header.timing.frame_samples();
                 }
@@ -463,7 +468,7 @@ mod tests {
             builder.finalize().unwrap(),
             XgmPlaybackOptions {
                 loop_count: None,
-                max_frames: Some(1),
+                max_duration: Some(Duration::from_nanos(16_666_667)),
                 ..Default::default()
             },
         )
@@ -616,7 +621,7 @@ mod tests {
                 document.clone(),
                 XgmPlaybackOptions {
                     loop_count: None,
-                    max_frames: Some(1),
+                    max_duration: Some(Duration::from_nanos(16_666_667)),
                     ..Default::default()
                 },
             )

@@ -1143,10 +1143,10 @@ fn mdx_options(looped: bool, settings: PlaybackSettings) -> MdxSequencerOptions 
             },
             fadeout: (!looped).then(|| Duration::from_millis(u64::from(settings.fadeout_millis))),
         },
-        max_ticks: if looped {
+        max_duration: if looped {
             None
         } else {
-            MdxSequencerOptions::default().max_ticks
+            MdxSequencerOptions::default().max_duration
         },
         ..MdxSequencerOptions::default()
     }
@@ -1155,10 +1155,10 @@ fn mdx_options(looped: bool, settings: PlaybackSettings) -> MdxSequencerOptions 
 fn s98_options(looped: bool, settings: PlaybackSettings) -> S98SequencerOptions {
     S98SequencerOptions {
         playback: mdx_options(looped, settings).playback,
-        max_ticks: if looped {
+        max_duration: if looped {
             None
         } else {
-            S98SequencerOptions::default().max_ticks
+            S98SequencerOptions::default().max_duration
         },
         ..Default::default()
     }
@@ -1167,10 +1167,10 @@ fn s98_options(looped: bool, settings: PlaybackSettings) -> S98SequencerOptions 
 fn xgm_options(looped: bool, settings: PlaybackSettings) -> XgmSequencerOptions {
     XgmSequencerOptions {
         playback: mdx_options(looped, settings).playback,
-        max_frames: if looped {
+        max_duration: if looped {
             None
         } else {
-            XgmSequencerOptions::default().max_frames
+            XgmSequencerOptions::default().max_duration
         },
         ..Default::default()
     }
@@ -1331,19 +1331,7 @@ fn run_preview(
         (stream, marker)
     } else if track_format(path) == "S98" {
         let document = S98Document::parse(&bytes).context("parse S98")?;
-        let options = S98PlaybackOptions {
-            loop_count: if looped {
-                None
-            } else {
-                Some(control.settings.loop_count)
-            },
-            max_ticks: if looped {
-                None
-            } else {
-                S98PlaybackOptions::default().max_ticks
-            },
-            ..Default::default()
-        };
+        let options: S98PlaybackOptions = s98_options(looped, control.settings).into();
         let (generator, marker) = if !looped && control.settings.fadeout_samples() > 0 {
             let (generator, marker) = S98VgmGenerator::new_with_loop_marker(document, options)?;
             (generator, Some(PreviewLoopMarker::S98(marker)))
@@ -1363,10 +1351,10 @@ fn run_preview(
             } else {
                 Some(control.settings.loop_count)
             },
-            max_frames: if looped {
+            max_duration: if looped {
                 None
             } else {
-                XgmPlaybackOptions::default().max_frames
+                XgmPlaybackOptions::default().max_duration
             },
             ..Default::default()
         };
@@ -4058,6 +4046,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0x84, 0x10, 0x90]
         );
+    }
+
+    #[test]
+    fn s98_millisecond_timer_duration_and_playback_options() {
+        use soundlog::s98::{S98Builder, S98Command, S98Header, S98Version};
+        use soundlog::vgm::VgmCommandGenerator;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("song.s98");
+        let mut header = S98Header::new(S98Version::V3);
+        header.timer_numerator = 1;
+        header.timer_denominator = 1000;
+        let mut builder = S98Builder::new(header);
+        builder.push(S98Command::Wait(124_826));
+        let document = builder.finalize().unwrap();
+        std::fs::write(&path, document.to_bytes().unwrap()).unwrap();
+
+        let settings = PlaybackSettings::default();
+        assert_eq!(
+            measure_duration(&path, false, settings).unwrap(),
+            PlaybackDuration::Finite((124_826_u64 * 44_100 / 1000) as u32)
+        );
+        let options = s98_options(false, settings);
+        let mut generator = S98VgmGenerator::new(document, options.into()).unwrap();
+        while generator.next_command().unwrap().is_some() {}
+        assert!(options.max_duration.is_some());
+        assert!(s98_options(true, settings).max_duration.is_none());
     }
 
     #[test]

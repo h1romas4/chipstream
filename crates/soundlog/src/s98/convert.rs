@@ -9,6 +9,7 @@ use crate::{ExecutionEvent, VgmCommandGenerator, VgmHeader};
 use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Resource limits and repetition policy for S98 playback.
 #[derive(Debug, Clone, Copy)]
@@ -17,9 +18,9 @@ pub struct S98PlaybackOptions {
     /// Zero is treated as one play. Only finite playback counts traversals;
     /// exceeding `u32::MAX` while continuing after the limit is an error.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed S98 ticks per traversal; resets on a loop.
-    /// Default: 120,000 ticks (20 minutes with a 10 ms timer).
-    pub max_ticks: Option<u32>,
+    /// Maximum elapsed source time per traversal; resets on a loop.
+    /// Default: 20 minutes. `None` disables this limit.
+    pub max_duration: Option<Duration>,
     /// Maximum source steps without producing a sample wait, including loop
     /// boundaries.
     /// Default: 100,000. `None` disables the limit and can permit an
@@ -31,7 +32,7 @@ impl Default for S98PlaybackOptions {
     fn default() -> Self {
         Self {
             loop_count: Some(1),
-            max_ticks: Some(120_000),
+            max_duration: Some(Duration::from_secs(20 * 60)),
             max_commands_without_wait: Some(100_000),
         }
     }
@@ -41,10 +42,10 @@ impl Default for S98PlaybackOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum S98PlaybackError {
-    /// The configured tick limit would be exceeded.
-    TickLimitExceeded {
+    /// The configured source-time limit would be exceeded.
+    DurationLimitExceeded {
         /// Configured limit.
-        max_ticks: u32,
+        max_duration: Duration,
     },
     /// The configured command budget was exceeded.
     CommandLimitExceeded {
@@ -60,8 +61,8 @@ pub enum S98PlaybackError {
 impl fmt::Display for S98PlaybackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TickLimitExceeded { max_ticks } => {
-                write!(f, "S98 playback tick limit exceeded ({max_ticks})")
+            Self::DurationLimitExceeded { max_duration } => {
+                write!(f, "S98 playback duration limit exceeded ({max_duration:?})")
             }
             Self::CommandLimitExceeded {
                 max_commands_without_wait,
@@ -402,12 +403,6 @@ impl VgmCommandGenerator for S98VgmGenerator {
                         .ticks
                         .checked_add(ticks)
                         .ok_or(S98PlaybackError::TimeOverflow)?;
-                    if let Some(max) = self.options.max_ticks
-                        && elapsed > max
-                    {
-                        return Err(S98PlaybackError::TickLimitExceeded { max_ticks: max }.into());
-                    }
-                    self.ticks = elapsed;
                     let numerator = if self.document.header.timer_numerator == 0 {
                         10
                     } else {
@@ -418,6 +413,16 @@ impl VgmCommandGenerator for S98VgmGenerator {
                     } else {
                         self.document.header.timer_denominator
                     };
+                    if let Some(max_duration) = self.options.max_duration
+                        && max_duration.checked_mul(denominator).is_some_and(|limit| {
+                            Duration::from_secs(u64::from(elapsed))
+                                .checked_mul(numerator)
+                                .is_none_or(|elapsed| elapsed > limit)
+                        })
+                    {
+                        return Err(S98PlaybackError::DurationLimitExceeded { max_duration }.into());
+                    }
+                    self.ticks = elapsed;
                     let units = u128::from(ticks) * u128::from(numerator) * 44_100
                         + u128::from(self.remainder);
                     self.pending_wait = u32::try_from(units / u128::from(denominator))
@@ -511,7 +516,7 @@ mod tests {
                 looping_document(),
                 S98PlaybackOptions {
                     loop_count: None,
-                    max_ticks: Some(1),
+                    max_duration: Some(Duration::from_millis(10)),
                     ..Default::default()
                 },
             )
@@ -576,8 +581,14 @@ mod tests {
             header.timer_numerator = numerator;
             let mut builder = S98Builder::new(header.clone());
             builder.push(S98Command::Wait(ticks));
-            let mut generator =
-                S98VgmGenerator::new(builder.finalize().unwrap(), Default::default()).unwrap();
+            let mut generator = S98VgmGenerator::new(
+                builder.finalize().unwrap(),
+                S98PlaybackOptions {
+                    max_duration: None,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             if ticks == 1 {
                 assert!(matches!(
                     generator.next_command().unwrap(),

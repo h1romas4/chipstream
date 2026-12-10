@@ -56,14 +56,14 @@ mod tests {
         for loop_count in [None, Some(1)] {
             let options = MdxToVgmOptions {
                 loop_count,
-                max_ticks: Some(2),
+                max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
                 ..Default::default()
             };
             let error = convert_mdx(&input, &output, None, &options).unwrap_err();
             assert!(
                 error
                     .to_string()
-                    .contains("MDX conversion tick limit exceeded (maximum 2 ticks)")
+                    .contains("MDX playback duration limit exceeded")
             );
             assert_eq!(fs::read(&output).unwrap(), b"existing output");
             fs::remove_file(&output).unwrap();

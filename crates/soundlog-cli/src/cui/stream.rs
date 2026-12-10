@@ -901,7 +901,7 @@ mod tests {
             pdx: None,
         };
         let options = MdxToVgmOptions {
-            max_ticks: Some(2),
+            max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
             ..Default::default()
         };
         let stream = VgmStream::from_generator((package, options).into());
@@ -913,7 +913,9 @@ mod tests {
             std::error::Error::source(parse_error)
                 .unwrap()
                 .downcast_ref::<MdxConvertError>(),
-            Some(&MdxConvertError::TickLimitExceeded { max_ticks: 2 }),
+            Some(&MdxConvertError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_micros(2 * 14_336)
+            }),
         );
     }
 

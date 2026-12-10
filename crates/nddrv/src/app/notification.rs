@@ -29,6 +29,21 @@ pub(super) fn notification_copy_text(title: &str, message: &str, details: Option
     text
 }
 
+pub(super) fn error_chain_text(error: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in error.chain() {
+        let message = cause.to_string();
+        if text == message || text.ends_with(&format!(": {message}")) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(": ");
+        }
+        text.push_str(&message);
+    }
+    text
+}
+
 pub(super) fn notification_copy_row(text: SharedString) -> Div {
     div().flex().justify_end().child(
         Button::new("copy-notification")
@@ -75,7 +90,24 @@ fn error_notification_with_details(
 
 #[cfg(test)]
 mod tests {
-    use super::notification_copy_text;
+    use super::{error_chain_text, notification_copy_text};
+
+    #[test]
+    fn error_chain_text_omits_embedded_duplicate_causes() {
+        let error = anyhow::Error::new(soundlog::ParseError::GeneratorError(Box::new(
+            soundlog::s98::S98PlaybackError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_secs(1200),
+            },
+        )));
+        let error = anyhow::Error::new(chipstream::sequencer::VgmSequencerError::Parse(
+            error.downcast::<soundlog::ParseError>().unwrap(),
+        ))
+        .context("duration scan");
+        assert_eq!(
+            error_chain_text(&error),
+            "duration scan: VGM parsing failed: S98 playback duration limit exceeded (1200s)"
+        );
+    }
 
     #[test]
     fn notification_copy_text_includes_full_message_and_details() {

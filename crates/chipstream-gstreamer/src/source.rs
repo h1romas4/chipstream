@@ -1561,7 +1561,7 @@ fn load_sequencer_with_factories(
                 ..S98SequencerOptions::default()
             };
             if settings.play_count == 0 {
-                options.max_ticks = None;
+                options.max_duration = None;
             }
             let duration_frames =
                 measure_s98_duration_frames(document.clone(), settings.sample_rate, options)
@@ -1604,7 +1604,7 @@ fn load_sequencer_with_factories(
                 ..MdxSequencerOptions::default()
             };
             if settings.play_count == 0 {
-                options.max_ticks = None;
+                options.max_duration = None;
             }
             let duration_frames =
                 measure_mdx_duration_frames(package.clone(), settings.sample_rate, options)
@@ -1660,7 +1660,7 @@ fn load_sequencer_with_factories(
                     ..Default::default()
                 };
                 if settings.play_count == 0 {
-                    options.max_frames = None;
+                    options.max_duration = None;
                 }
                 let duration_frames =
                     measure_xgm_duration_frames(document.clone(), settings.sample_rate, options)

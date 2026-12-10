@@ -10,17 +10,14 @@
   `MdxConvertError::SamplePositionOverflow` beyond `u32::MAX` generated samples.
 - Limit the cumulative S98 generated sample position to `u32::MAX`; exceeding
   it returns `S98PlaybackError::TimeOverflow`, including during unlimited looping.
-- Raise the default MDX playback tick limit to 120,000 per shared loop interval
-  (about 20 minutes 29 seconds at tempo t120).
-- Reduce the default S98 tick limit to 120,000 and XGM frame limit to 72,000
-  per traversal, approximately 20 minutes with a 10 ms S98 timer or 60 Hz XGM.
+- Replace MDX and S98 tick limits and the XGM frame limit with a source-time
+  limit, `max_duration`, defaulting to 20 minutes per traversal.
 - Propagate finite S98 and XGM loop-count overflow errors; unlimited playback
   does not accumulate those counts.
 - Propagate MDX loop-count overflow errors.
 - Propagate VGM stream sample-position and loop-count overflow errors.
-- Reset MDX and S98 tick limits and the XGM frame limit at song-loop boundaries.
+- Reset source-time limits at song-loop boundaries.
 - Raise the built-in duration scan limit to 15,000,000 stream results.
-- Change `S98SequencerOptions::max_ticks` from `u64` to `u32`.
 
 ## v0.5.0
 

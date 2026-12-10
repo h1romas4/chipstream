@@ -249,7 +249,7 @@ fn s98_natural_end_and_tick_limit() {
     while player.render().unwrap().is_some() {}
     assert_eq!(player.position_frames(), 100);
     let limited = S98SequencerOptions {
-        max_ticks: Some(99),
+        max_duration: Some(Duration::from_millis(2)),
         ..options
     };
     assert!(measure_s98_duration_frames(document.clone(), 44_100, limited).is_err());

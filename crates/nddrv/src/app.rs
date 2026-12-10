@@ -1638,7 +1638,7 @@ impl AppView {
                     if let Err(error) = result {
                         view.pending_errors.push(error_notification(
                             "Duration estimation error",
-                            format!("{error:#}"),
+                            notification::error_chain_text(&error),
                         ));
                     }
                     cx.notify();

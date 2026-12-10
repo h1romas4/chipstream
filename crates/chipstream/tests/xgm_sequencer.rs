@@ -89,7 +89,7 @@ fn unlimited_playback_still_allows_natural_end() {
             loop_count: None,
             fadeout: Some(Duration::from_secs(1)),
         },
-        max_frames: None,
+        max_duration: None,
         ..Default::default()
     };
     let doc = document(XgmTiming::Ntsc, false);
@@ -132,7 +132,7 @@ fn natural_end_and_resource_limits_are_preserved() {
     );
 
     let limited = XgmSequencerOptions {
-        max_frames: Some(1),
+        max_duration: Some(std::time::Duration::from_nanos(16_666_667)),
         ..options
     };
     let doc = document(XgmTiming::Ntsc, true);

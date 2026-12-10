@@ -21,10 +21,10 @@ pub struct XgmSequencerOptions {
     pub playback: PlaybackOptions,
     /// Zero-based track index.
     pub track: usize,
-    /// Maximum XGM frames per traversal, including during fade; resets on a loop.
-    /// Default: 72,000 frames (20 minutes at 60 Hz, 24 minutes at 50 Hz).
+    /// Maximum source time per traversal, including during fade; resets on a loop.
+    /// Default: 20 minutes.
     /// `None` disables the limit.
-    pub max_frames: Option<u32>,
+    pub max_duration: Option<std::time::Duration>,
     /// Maximum XGM commands between frame waits; `None` disables the limit.
     pub max_commands_per_frame: Option<u32>,
 }
@@ -35,7 +35,7 @@ impl Default for XgmSequencerOptions {
         Self {
             playback: PlaybackOptions::default(),
             track: defaults.track,
-            max_frames: defaults.max_frames,
+            max_duration: defaults.max_duration,
             max_commands_per_frame: defaults.max_commands_per_frame,
         }
     }
@@ -46,7 +46,7 @@ impl From<XgmSequencerOptions> for XgmPlaybackOptions {
         Self {
             track: options.track,
             loop_count: options.playback.loop_count,
-            max_frames: options.max_frames,
+            max_duration: options.max_duration,
             max_commands_per_frame: options.max_commands_per_frame,
         }
     }
@@ -69,7 +69,7 @@ pub(super) fn xgm_generator(
 ///
 /// Playback and PCM mixing follow soundlog's XGM generator. A finite loop
 /// count with a nonzero fade continues from the loop boundary while fading.
-/// `max_frames` limits each traversal and resets at a loop boundary.
+/// `max_duration` limits each traversal and resets at a loop boundary.
 /// Rendering and checkpoint restoration may allocate and are not real-time safe.
 pub struct XgmSequencer<'a> {
     player: VgmSequencer<'a>,

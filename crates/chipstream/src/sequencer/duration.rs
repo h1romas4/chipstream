@@ -651,7 +651,7 @@ mod tests {
                 loop_count: None,
                 fadeout: None,
             },
-            max_ticks: None,
+            max_duration: None,
             ..Default::default()
         };
         assert_eq!(

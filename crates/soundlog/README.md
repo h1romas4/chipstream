@@ -346,8 +346,10 @@ MDX conversion uses the same interface: its lazy generator is one
 the `mdx` feature is only required when using the MDX implementation.
 
 Commands are converted on demand, without retaining the complete VGM command
-list. `MdxToVgmOptions` controls playback-tick, per-tick command, and decoded PCM
-cache limits, plus the retained-output limit for eager conversion.
+list. `MdxToVgmOptions` controls source-time, total-step, per-tick command, and
+decoded PCM cache limits, plus the retained-output limit for eager conversion.
+The source-time limit defaults to 20 minutes per shared song-loop traversal;
+the optional total-step limit does not reset at loops.
 
 MDX support is disabled by default. Enable it with
 `soundlog = { version = "0.21", features = ["mdx"] }`.
@@ -398,6 +400,8 @@ use `to_vgm_stream_generator_with_observer_and_loop_marker`.
 
 Enable the optional `xgm` feature to parse or build XGM v1 documents and
 play a track through `VgmStream`.
+`XgmPlaybackOptions::max_duration` defaults to 20 minutes per traversal for
+both NTSC and PAL; `None` disables this source-time limit.
 The 44.1 kHz generated sample position accumulates across loops; exceeding
 `u32::MAX` samples (about 27 hours) returns `ParseError::DataInconsistency`.
 
@@ -433,6 +437,8 @@ let mut stream = VgmStream::from_generator(Box::new(generator));
 Enable the optional `s98` feature to parse, construct, and serialize
 uncompressed S98 files. `S98Document::parse_with_limits` bounds input, command,
 and tag sizes. Loop targets are command indices; serialization recalculates offsets.
+Playback defaults to a 20-minute source-time limit per traversal, independent of
+the S98 timer. `S98PlaybackOptions::max_duration` adjusts or disables it.
 During playback, the 44.1 kHz sample position accumulates across loops and
 returns `S98PlaybackError::TimeOverflow` beyond `u32::MAX` samples (about 27 hours).
 A single wait exceeding that sample count is rejected before emitting it.

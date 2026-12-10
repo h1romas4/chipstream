@@ -159,9 +159,9 @@ enum XgmCommands {
         /// Number of whole-song playthroughs (default: 1; 0 means 1)
         #[arg(long, value_name = "COUNT", default_value_t = 1)]
         loop_count: u32,
-        /// Maximum elapsed XGM frames across all loops (0 disables the limit)
-        #[arg(long, value_name = "FRAMES", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_frames.unwrap_or(0))]
-        max_frames: u32,
+        /// Maximum source time in seconds per traversal (0 disables the limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
         /// Maximum commands between frame waits (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
         max_commands: u32,
@@ -180,9 +180,9 @@ enum XgmCommands {
         /// Number of whole-song playthroughs to write (default: 1; 0 means 1)
         #[arg(long, value_name = "COUNT", default_value_t = 1)]
         loop_count: u32,
-        /// Maximum elapsed XGM frames across all loops (0 disables the limit)
-        #[arg(long, value_name = "FRAMES", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_frames.unwrap_or(0))]
-        max_frames: u32,
+        /// Maximum source time in seconds per traversal (0 disables the limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
         /// Maximum commands between frame waits (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
         max_commands: u32,
@@ -201,9 +201,9 @@ enum XgmCommands {
         /// Number of whole-song playthroughs (default: 1; 0 means 1)
         #[arg(long, value_name = "COUNT", default_value_t = 1)]
         loop_count: u32,
-        /// Maximum elapsed XGM frames across all loops (0 disables the limit)
-        #[arg(long, value_name = "FRAMES", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_frames.unwrap_or(0))]
-        max_frames: u32,
+        /// Maximum source time in seconds per traversal (0 disables the limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
         /// Maximum commands between frame waits (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
         max_commands: u32,
@@ -229,9 +229,9 @@ enum S98Commands {
         /// Number of whole-song playthroughs (default: 1; 0 means 1)
         #[arg(long, value_name = "COUNT", default_value_t = 1)]
         loop_count: u32,
-        /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
-        #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u32,
+        /// Maximum source time in seconds per traversal (0 disables the time limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
         /// Maximum consecutive source commands without a wait (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
         max_commands: u32,
@@ -247,9 +247,9 @@ enum S98Commands {
         /// Number of whole-song playthroughs to write (default: 1; 0 means 1)
         #[arg(long, value_name = "COUNT", default_value_t = 1)]
         loop_count: u32,
-        /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
-        #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u32,
+        /// Maximum source time in seconds per traversal (0 disables the time limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
         /// Maximum consecutive source commands without a wait (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
         max_commands: u32,
@@ -265,9 +265,9 @@ enum S98Commands {
         /// Number of whole-song playthroughs (default: 1; 0 means 1)
         #[arg(long, value_name = "COUNT", default_value_t = 1)]
         loop_count: u32,
-        /// Maximum elapsed S98 ticks across all loops (0 disables the limit)
-        #[arg(long, value_name = "TICKS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u32,
+        /// Maximum source time in seconds per traversal (0 disables the time limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
         /// Maximum consecutive source commands without a wait (0 disables the limit)
         #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
         max_commands: u32,
@@ -370,9 +370,9 @@ enum MdxCommands {
         /// ADPCM mode: through, resample, or lpf (default: through)
         #[arg(long, value_enum, default_value_t = AdpcmModeArg::Through)]
         adpcm_mode: AdpcmModeArg,
-        /// Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit)
-        #[arg(long, value_name = "TICKS", default_value_t = MdxToVgmOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u32,
+        /// Maximum source time in seconds between shared loop boundaries (0 disables the limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
     },
     /// Convert an MDX file to a VGM file
     Convert {
@@ -409,9 +409,9 @@ enum MdxCommands {
         /// ADPCM mode: through, resample, or lpf
         #[arg(long, value_enum, default_value_t = AdpcmModeArg::Through)]
         adpcm_mode: AdpcmModeArg,
-        /// Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit)
-        #[arg(long, value_name = "TICKS", default_value_t = MdxToVgmOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u32,
+        /// Maximum source time in seconds between shared loop boundaries (0 disables the limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
     },
     /// Convert an MDX or MML file lazily to a command stream and print register writes
     /// and events in the same format as `soundlog stream`
@@ -444,9 +444,9 @@ enum MdxCommands {
         /// ADPCM mode: through, resample, or lpf (default: through)
         #[arg(long, value_enum, default_value_t = AdpcmModeArg::Through)]
         adpcm_mode: AdpcmModeArg,
-        /// Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit)
-        #[arg(long, value_name = "TICKS", default_value_t = MdxToVgmOptions::default().max_ticks.unwrap_or(0))]
-        max_ticks: u32,
+        /// Maximum source time in seconds between shared loop boundaries (0 disables the limit)
+        #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
+        max_seconds: u32,
     },
 }
 
@@ -669,7 +669,7 @@ fn main() {
                 okim6258_clock,
                 loop_count,
                 adpcm_mode,
-                max_ticks,
+                max_seconds,
             } => {
                 logger = Arc::new(Logger::new_stdout(dry_run));
                 let options = MdxToVgmOptions {
@@ -677,7 +677,7 @@ fn main() {
                     okim6258_clock,
                     loop_count,
                     adpcm_mode: adpcm_mode.into(),
-                    max_ticks: (max_ticks != 0).then_some(max_ticks),
+                    max_duration: duration_limit(max_seconds),
                     ..Default::default()
                 };
                 match cui::mdx::test_mdx(&input, pdx.as_deref(), logger.clone(), &options) {
@@ -697,7 +697,7 @@ fn main() {
                 loop_count,
                 native_loop,
                 adpcm_mode,
-                max_ticks,
+                max_seconds,
             } => {
                 let options = MdxToVgmOptions {
                     ym2151_clock,
@@ -708,7 +708,7 @@ fn main() {
                         Some(loop_count.unwrap_or(1))
                     },
                     adpcm_mode: adpcm_mode.into(),
-                    max_ticks: (max_ticks != 0).then_some(max_ticks),
+                    max_duration: duration_limit(max_seconds),
                     ..Default::default()
                 };
                 match cui::mdx::convert_mdx(&input, &output, pdx.as_deref(), &options) {
@@ -727,7 +727,7 @@ fn main() {
                 okim6258_clock,
                 loop_count,
                 adpcm_mode,
-                max_ticks,
+                max_seconds,
             } => {
                 // Configure logger according to dry_run so main's messages respect it.
                 logger = Arc::new(Logger::new_stdout(dry_run));
@@ -737,7 +737,7 @@ fn main() {
                     okim6258_clock,
                     loop_count,
                     adpcm_mode: adpcm_mode.into(),
-                    max_ticks: (max_ticks != 0).then_some(max_ticks),
+                    max_duration: duration_limit(max_seconds),
                     ..Default::default()
                 };
                 match cui::mdx::stream_mdx(&input, pdx.as_deref(), logger.clone(), &options) {
@@ -768,7 +768,7 @@ fn main() {
                 track,
                 dry_run,
                 loop_count,
-                max_frames,
+                max_seconds,
                 max_commands,
             } => {
                 logger = Arc::new(Logger::new_stdout(dry_run));
@@ -777,7 +777,7 @@ fn main() {
                         &input,
                         &bytes,
                         logger.clone(),
-                        xgm_playback_options(track, loop_count, max_frames, max_commands),
+                        xgm_playback_options(track, loop_count, max_seconds, max_commands),
                     ) {
                         Ok(()) => process::exit(0),
                         Err(error) => {
@@ -796,14 +796,14 @@ fn main() {
                 output,
                 track,
                 loop_count,
-                max_frames,
+                max_seconds,
                 max_commands,
             } => match load_bytes_from_path(&input) {
                 Ok(bytes) => match cui::xgm::convert_xgm(
                     &input,
                     &output,
                     &bytes,
-                    xgm_playback_options(track, loop_count, max_frames, max_commands),
+                    xgm_playback_options(track, loop_count, max_seconds, max_commands),
                 ) {
                     Ok(()) => process::exit(0),
                     Err(error) => {
@@ -821,7 +821,7 @@ fn main() {
                 track,
                 dry_run,
                 loop_count,
-                max_frames,
+                max_seconds,
                 max_commands,
             } => {
                 logger = Arc::new(Logger::new_stdout(dry_run));
@@ -830,7 +830,7 @@ fn main() {
                         &input,
                         &bytes,
                         logger.clone(),
-                        xgm_playback_options(track, loop_count, max_frames, max_commands),
+                        xgm_playback_options(track, loop_count, max_seconds, max_commands),
                     ) {
                         Ok(()) => process::exit(0),
                         Err(error) => {
@@ -863,7 +863,7 @@ fn main() {
                 input,
                 dry_run,
                 loop_count,
-                max_ticks,
+                max_seconds,
                 max_commands,
             } => {
                 logger = Arc::new(Logger::new_stdout(dry_run));
@@ -872,7 +872,7 @@ fn main() {
                         &input,
                         &bytes,
                         logger.clone(),
-                        s98_playback_options(loop_count, max_ticks, max_commands),
+                        s98_playback_options(loop_count, max_seconds, max_commands),
                     ) {
                         Ok(()) => process::exit(0),
                         Err(error) => {
@@ -890,14 +890,14 @@ fn main() {
                 input,
                 output,
                 loop_count,
-                max_ticks,
+                max_seconds,
                 max_commands,
             } => match load_s98_bytes(&input) {
                 Ok(bytes) => match cui::s98::convert_s98(
                     &input,
                     &output,
                     &bytes,
-                    s98_playback_options(loop_count, max_ticks, max_commands),
+                    s98_playback_options(loop_count, max_seconds, max_commands),
                 ) {
                     Ok(()) => process::exit(0),
                     Err(error) => {
@@ -914,7 +914,7 @@ fn main() {
                 input,
                 dry_run,
                 loop_count,
-                max_ticks,
+                max_seconds,
                 max_commands,
             } => {
                 logger = Arc::new(Logger::new_stdout(dry_run));
@@ -923,7 +923,7 @@ fn main() {
                         &input,
                         &bytes,
                         logger.clone(),
-                        s98_playback_options(loop_count, max_ticks, max_commands),
+                        s98_playback_options(loop_count, max_seconds, max_commands),
                     ) {
                         Ok(()) => process::exit(0),
                         Err(error) => {
@@ -1131,14 +1131,18 @@ fn main() {
     }
 }
 
+fn duration_limit(seconds: u32) -> Option<std::time::Duration> {
+    (seconds != 0).then(|| std::time::Duration::from_secs(u64::from(seconds)))
+}
+
 fn s98_playback_options(
     loop_count: u32,
-    max_ticks: u32,
+    max_seconds: u32,
     max_commands: u32,
 ) -> soundlog::s98::S98PlaybackOptions {
     soundlog::s98::S98PlaybackOptions {
         loop_count: Some(loop_count),
-        max_ticks: (max_ticks != 0).then_some(max_ticks),
+        max_duration: duration_limit(max_seconds),
         max_commands_without_wait: (max_commands != 0).then_some(max_commands),
     }
 }
@@ -1146,13 +1150,13 @@ fn s98_playback_options(
 fn xgm_playback_options(
     track: usize,
     loop_count: u32,
-    max_frames: u32,
+    max_seconds: u32,
     max_commands: u32,
 ) -> soundlog::xgm::XgmPlaybackOptions {
     soundlog::xgm::XgmPlaybackOptions {
         track,
         loop_count: Some(loop_count),
-        max_frames: (max_frames != 0).then_some(max_frames),
+        max_duration: duration_limit(max_seconds),
         max_commands_per_frame: (max_commands != 0).then_some(max_commands),
     }
 }
@@ -1333,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn mdx_conversion_arguments_accept_tick_limits() {
+    fn mdx_conversion_arguments_accept_duration_limits() {
         for command in ["convert", "stream", "test"] {
             for value in [None, Some("0"), Some("2"), Some("4294967295")] {
                 let mut arguments = vec!["soundlog", "mdx", command, "song.mdx"];
@@ -1341,28 +1345,28 @@ mod tests {
                     arguments.push("song.vgm");
                 }
                 if let Some(value) = value {
-                    arguments.extend(["--max-ticks", value]);
+                    arguments.extend(["--max-seconds", value]);
                 }
                 let args = Args::try_parse_from(arguments).unwrap();
-                let max_ticks = match args.command {
+                let max_seconds = match args.command {
                     Commands::Mdx {
                         command:
-                            MdxCommands::Convert { max_ticks, .. }
-                            | MdxCommands::Stream { max_ticks, .. }
-                            | MdxCommands::Test { max_ticks, .. },
-                    } => max_ticks,
+                            MdxCommands::Convert { max_seconds, .. }
+                            | MdxCommands::Stream { max_seconds, .. }
+                            | MdxCommands::Test { max_seconds, .. },
+                    } => max_seconds,
                     _ => panic!("expected MDX conversion arguments"),
                 };
                 assert_eq!(
-                    max_ticks,
-                    value.map_or(120_000, |value| value.parse().unwrap())
+                    max_seconds,
+                    value.map_or(1200, |value| value.parse().unwrap())
                 );
             }
             let mut arguments = vec!["soundlog", "mdx", command, "song.mdx"];
             if command == "convert" {
                 arguments.push("song.vgm");
             }
-            arguments.extend(["--max-ticks", "4294967296"]);
+            arguments.extend(["--max-seconds", "4294967296"]);
             assert!(Args::try_parse_from(arguments).is_err());
         }
         let args = Args::try_parse_from([
@@ -1372,7 +1376,7 @@ mod tests {
             "song.mdx",
             "song.vgm",
             "--native-loop",
-            "--max-ticks",
+            "--max-seconds",
             "2",
         ])
         .unwrap();
@@ -1381,7 +1385,7 @@ mod tests {
             Commands::Mdx {
                 command: MdxCommands::Convert {
                     native_loop: true,
-                    max_ticks: 2,
+                    max_seconds: 2,
                     ..
                 }
             }
@@ -1406,7 +1410,7 @@ mod tests {
             "song.vgm",
             "--loop-count",
             "3",
-            "--max-ticks",
+            "--max-seconds",
             "5000",
             "--max-commands",
             "25",
@@ -1417,12 +1421,42 @@ mod tests {
             Commands::S98 {
                 command: S98Commands::Convert {
                     loop_count: 3,
-                    max_ticks: 5000,
+                    max_seconds: 5000,
                     max_commands: 25,
                     ..
                 }
             }
         ));
+    }
+
+    #[test]
+    fn s98_duration_limit_can_be_disabled() {
+        for command in ["test", "convert", "stream"] {
+            for enabled in [false, true] {
+                let mut args = vec!["soundlog", "s98", command, "song.s98"];
+                if command == "convert" {
+                    args.push("song.vgm");
+                }
+                if enabled {
+                    args.extend(["--max-seconds", "0"]);
+                }
+                let args = Args::try_parse_from(args).unwrap();
+                let max_seconds = match args.command {
+                    Commands::S98 {
+                        command:
+                            S98Commands::Test { max_seconds, .. }
+                            | S98Commands::Convert { max_seconds, .. }
+                            | S98Commands::Stream { max_seconds, .. },
+                    } => max_seconds,
+                    _ => panic!("expected S98 conversion arguments"),
+                };
+                let options = s98_playback_options(1, max_seconds, 100_000);
+                assert_eq!(
+                    options.max_duration,
+                    (!enabled).then(|| std::time::Duration::from_secs(1200))
+                );
+            }
+        }
     }
 
     #[test]
@@ -1445,7 +1479,7 @@ mod tests {
             "2",
             "--loop-count",
             "3",
-            "--max-frames",
+            "--max-seconds",
             "5000",
             "--max-commands",
             "25",
@@ -1457,7 +1491,7 @@ mod tests {
                 command: XgmCommands::Convert {
                     track: 2,
                     loop_count: 3,
-                    max_frames: 5000,
+                    max_seconds: 5000,
                     max_commands: 25,
                     ..
                 }

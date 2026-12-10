@@ -2,6 +2,7 @@
 
 ## v1.0.0 (unreleased)
 
+- Fix S98 playback and duration estimation for files with short timer intervals.
 - Add a Diagnostics settings page with copyable configuration and device information.
 - Document configuration and library cache locations for each platform.
 - Filter chip tags by instance count, such as `YM2203x2`.

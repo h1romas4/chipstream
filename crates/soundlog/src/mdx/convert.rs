@@ -33,6 +33,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Number of microseconds in one second, used as the fixed-point time scale
 /// for sample and PCM-byte remainder calculations.
@@ -189,13 +190,16 @@ pub struct MdxToVgmOptions {
     /// With a finite count, exceeding a tracked loop counter returns
     /// [`MdxConvertError::LoopCountOverflow`], including during fadeout.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed playback ticks between shared song-loop boundaries,
+    /// Maximum source time between shared song-loop boundaries,
     /// including synchronization waits. A boundary is reached after every
     /// active track has looped or ended. Finite nested repeats do not reset it.
     /// Applies to eager conversion and lazy streaming; `None` disables the
     /// limit but still resets the counter at shared song-loop boundaries.
-    /// Default: 120,000 ticks, about 20 minutes 29 seconds at tempo `t120`.
-    pub max_ticks: Option<u32>,
+    /// Default: 20 minutes.
+    pub max_duration: Option<Duration>,
+    /// Maximum total playback steps for bounded conversion; `None` disables it.
+    /// Unlike `max_duration`, this processing budget does not reset at loops.
+    pub max_steps: Option<u32>,
     /// Maximum MDX commands executed across all tracks without advancing
     /// playback time. The count resets only when a tick of time elapses,
     /// not at generator calls or loop boundaries. Applies to eager conversion
@@ -223,7 +227,8 @@ impl Default for MdxToVgmOptions {
             okim6258_clock: pcm_mixer::PCM8_RECOMMENDED_OKIM6258_CLOCK_HZ,
             adpcm_mode: AdpcmMode::default(),
             loop_count: None,
-            max_ticks: Some(120_000),
+            max_duration: Some(Duration::from_secs(20 * 60)),
+            max_steps: None,
             max_commands_per_tick: Some(100_000),
             max_output_commands: Some(14_000_000),
             max_decoded_pcm_samples: Some(32_000_000),
@@ -241,7 +246,8 @@ impl Default for MdxToVgmOptions {
 ///
 /// fn describe(error: MdxConvertError) {
 ///     match error {
-///         MdxConvertError::TickLimitExceeded { .. }
+///         MdxConvertError::DurationLimitExceeded { .. }
+///         | MdxConvertError::StepLimitExceeded { .. }
 ///         | MdxConvertError::CommandLimitExceeded { .. }
 ///         | MdxConvertError::OutputCommandLimitExceeded { .. }
 ///         | MdxConvertError::DecodedPcmSampleLimitExceeded { .. }
@@ -258,10 +264,15 @@ impl Default for MdxToVgmOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MdxConvertError {
-    /// Playback would exceed the configured elapsed-tick limit.
-    TickLimitExceeded {
-        /// Configured maximum number of elapsed playback ticks.
-        max_ticks: u32,
+    /// Playback would exceed the configured source-time limit.
+    DurationLimitExceeded {
+        /// Configured source-time limit.
+        max_duration: Duration,
+    },
+    /// Playback would exceed the configured total processing budget.
+    StepLimitExceeded {
+        /// Configured maximum number of playback steps.
+        max_steps: u32,
     },
     /// Playback would execute too many MDX commands without advancing time.
     CommandLimitExceeded {
@@ -310,11 +321,11 @@ pub enum MdxConvertError {
 impl fmt::Display for MdxConvertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MdxConvertError::TickLimitExceeded { max_ticks } => {
-                write!(
-                    f,
-                    "MDX conversion tick limit exceeded (maximum {max_ticks} ticks)"
-                )
+            MdxConvertError::DurationLimitExceeded { max_duration } => {
+                write!(f, "MDX playback duration limit exceeded ({max_duration:?})")
+            }
+            MdxConvertError::StepLimitExceeded { max_steps } => {
+                write!(f, "MDX playback step limit exceeded ({max_steps})")
             }
             MdxConvertError::InvalidOptions(reason) => write!(f, "invalid options: {reason}"),
             MdxConvertError::SamplePositionOverflow => {
@@ -613,7 +624,8 @@ fn convert_document(
             std::mem::take(&mut generator.playback.pcm_output.samples);
         repeat.playback.pcm_output.sample_ranges =
             std::mem::take(&mut generator.playback.pcm_output.sample_ranges);
-        repeat.playback.timing.elapsed_ticks = generator.playback.timing.elapsed_ticks;
+        repeat.playback.timing.elapsed_duration = generator.playback.timing.elapsed_duration;
+        repeat.playback.steps = generator.playback.steps;
         repeat.playback.timing.commands_since_tick = generator.playback.timing.commands_since_tick;
         if diagnostics {
             repeat.playback.check_state = Some(PlaybackCheckState::default());
@@ -1362,8 +1374,8 @@ struct PlaybackTimingState {
     /// Fractional VGM samples owed after converting elapsed tick time at the
     /// configured output sample rate.
     sample_remainder: u32,
-    /// MDX ticks elapsed since playback started or the last shared song loop.
-    elapsed_ticks: u32,
+    /// Source time since the last shared song loop.
+    elapsed_duration: Duration,
     /// Commands executed since the most recent elapsed tick.
     commands_since_tick: u32,
 }
@@ -1374,14 +1386,13 @@ impl PlaybackTimingState {
         Self {
             tempo: DEFAULT_TEMPO,
             sample_remainder: 0,
-            elapsed_ticks: 0,
+            elapsed_duration: Duration::ZERO,
             commands_since_tick: 0,
         }
     }
 
     /// Advances one MDX tick and returns its duration and VGM sample count.
     fn advance_tick(&mut self) -> (u32, u32) {
-        self.elapsed_ticks = self.elapsed_ticks.saturating_add(1);
         self.commands_since_tick = 0;
         let tick_microseconds = 256 * u32::from(256u16 - u16::from(self.tempo));
         let sample_accumulator = self.sample_remainder + tick_microseconds * VGM_SAMPLE_RATE;
@@ -1497,6 +1508,8 @@ struct PlaybackState<P: Borrow<MdxPackage>> {
     /// Maximum MDX commands executed across all tracks between elapsed ticks.
     /// `None` disables the limit.
     max_commands_per_tick: Option<u32>,
+    /// Total playback steps performed, including loop-boundary steps.
+    steps: u32,
     /// Per-track command cursors and playback state for the MDX tracks.
     tracks: Vec<TrackState>,
     /// Current document ranges, cached on the first jump for this playback.
@@ -1589,6 +1602,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             pcm_mode,
             adpcm_mode,
             max_commands_per_tick: None,
+            steps: 0,
             tracks,
             jump_source_map: None,
             check_state: None,
@@ -1627,11 +1641,18 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
     fn step(
         &mut self,
         builder: &mut VgmBuilder,
-        max_ticks: Option<u32>,
+        max_duration: Option<Duration>,
+        max_steps: Option<u32>,
     ) -> Result<StepOutcome, MdxConvertError> {
         if self.finished() {
             return Ok(StepOutcome::Finished);
         }
+        if let Some(max_steps) = max_steps
+            && self.steps >= max_steps
+        {
+            return Err(MdxConvertError::StepLimitExceeded { max_steps });
+        }
+        self.steps = self.steps.saturating_add(1);
         if let Some(state) = &mut self.check_state
             && let Some(limits) = state.limits
         {
@@ -1651,10 +1672,15 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
         if loop_restarted {
             return Ok(StepOutcome::Continue);
         }
-        if let Some(max_ticks) = max_ticks
-            && self.timing.elapsed_ticks >= max_ticks
-        {
-            return Err(MdxConvertError::TickLimitExceeded { max_ticks });
+        if let Some(max_duration) = max_duration {
+            let tick_microseconds = 256 * u32::from(256u16 - u16::from(self.timing.tempo));
+            let elapsed = self
+                .timing
+                .elapsed_duration
+                .checked_add(Duration::from_micros(u64::from(tick_microseconds)))
+                .filter(|elapsed| *elapsed <= max_duration)
+                .ok_or(MdxConvertError::DurationLimitExceeded { max_duration })?;
+            self.timing.elapsed_duration = elapsed;
         }
         self.emit_wait(builder)?;
         Ok(StepOutcome::Continue)
@@ -1726,7 +1752,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                 !state.active || self.song_loop.tick_limit_loop_arrivals.contains(&track)
             })
         {
-            self.timing.elapsed_ticks = 0;
+            self.timing.elapsed_duration = Duration::ZERO;
             self.song_loop.tick_limit_loop_arrivals.clear();
         }
         Ok(loop_restarted)
@@ -3048,8 +3074,8 @@ impl From<MdxConvertError> for MdxPlaybackCheckError {
 /// payloads that playback treats as silence. Coordinates refer to MDX commands,
 /// not source-text lines. Limits also apply within a tick, preventing command-only
 /// repeats from blocking the caller indefinitely.
-/// This check uses `limits` rather than [`MdxToVgmOptions::max_ticks`] or
-/// [`MdxToVgmOptions::max_commands_per_tick`].
+/// This check uses `limits` rather than [`MdxToVgmOptions::max_duration`],
+/// [`MdxToVgmOptions::max_steps`], or [`MdxToVgmOptions::max_commands_per_tick`].
 ///
 /// # Errors
 ///
@@ -3073,7 +3099,8 @@ pub fn check_playback(
     let mut generator = MdxVgmGenerator::new(
         package,
         MdxToVgmOptions {
-            max_ticks: None,
+            max_duration: None,
+            max_steps: None,
             max_commands_per_tick: None,
             ..options
         },
@@ -3211,10 +3238,11 @@ impl<P: Borrow<MdxPackage>> MdxVgmGenerator<P> {
             }
         }
 
-        match self
-            .playback
-            .step(&mut self.builder, self.options.max_ticks)?
-        {
+        match self.playback.step(
+            &mut self.builder,
+            self.options.max_duration,
+            self.options.max_steps,
+        )? {
             StepOutcome::Finished => {
                 self.playback.emit_closing_commands(&mut self.builder);
                 // `VgmBuilder::finalize()` is never called in the lazy path (it
@@ -3575,7 +3603,7 @@ mod tests {
         };
         let options = MdxToVgmOptions {
             max_output_commands: Some(100),
-            max_ticks: Some(100),
+            max_duration: Some(Duration::from_secs(100)),
             ..Default::default()
         };
         let expected = MdxConvertError::OutputCommandLimitExceeded {
@@ -3583,7 +3611,10 @@ mod tests {
         };
         let mut generator = MdxVgmGenerator::new(&package, options, true);
         assert_eq!(generator.run_eager_steps(0).unwrap_err(), expected);
-        assert_eq!(generator.playback.timing.elapsed_ticks, 1);
+        assert_eq!(
+            generator.playback.timing.elapsed_duration,
+            Duration::from_micros(65_280)
+        );
         assert!(generator.builder.command_count() > 100);
         assert!(generator.builder.command_count() < 2_000);
         assert_eq!(
@@ -3730,7 +3761,7 @@ mod tests {
         let package = MdxPackage::parse(&bytes, None).unwrap();
         let options = MdxToVgmOptions {
             loop_count: Some(4),
-            max_ticks: Some(1),
+            max_duration: Some(Duration::from_secs(1)),
             max_commands_per_tick: Some(5),
             ..Default::default()
         };
@@ -3747,7 +3778,7 @@ mod tests {
             error.source().unwrap().downcast_ref::<MdxConvertError>(),
             Some(&expected)
         );
-        assert_eq!(generator.playback.timing.elapsed_ticks, 0);
+        assert_eq!(generator.playback.timing.elapsed_duration, Duration::ZERO);
         assert_eq!(generator.playback.timing.commands_since_tick, 5);
     }
 
@@ -3809,7 +3840,7 @@ mod tests {
                 };
                 let options = MdxToVgmOptions {
                     loop_count: Some(u32::MAX),
-                    max_ticks: None,
+                    max_duration: None,
                     ..Default::default()
                 };
                 let mut generator = MdxVgmGenerator::new(package, options, false);
@@ -3881,7 +3912,7 @@ mod tests {
         };
         let options = MdxToVgmOptions {
             loop_count: Some(u32::MAX),
-            max_ticks: None,
+            max_duration: None,
             ..Default::default()
         };
         let mut generator = MdxVgmGenerator::new(package, options, false);
@@ -3921,7 +3952,10 @@ mod tests {
         let mut timing = PlaybackTimingState::new();
         timing.tempo = 216;
         let (microseconds, _) = timing.advance_tick();
-        assert_eq!(MdxToVgmOptions::default().max_ticks, Some(120_000));
+        assert_eq!(
+            MdxToVgmOptions::default().max_duration,
+            Some(Duration::from_secs(1200))
+        );
         assert_eq!(microseconds * 120_000, 1_228_800_000);
     }
 
@@ -3945,15 +3979,7 @@ mod tests {
     }
 
     #[test]
-    fn conversion_tick_counter_does_not_wrap_when_unlimited() {
-        let mut timing = PlaybackTimingState::new();
-        timing.elapsed_ticks = u32::MAX;
-        timing.advance_tick();
-        assert_eq!(timing.elapsed_ticks, u32::MAX);
-    }
-
-    #[test]
-    fn unlimited_tick_counter_resets_only_after_all_active_tracks_loop() {
+    fn duration_counter_resets_only_after_all_active_tracks_loop() {
         let mut builder = MdxBuilder::new();
         for (track, ticks) in [(0, 1), (1, 3)] {
             builder
@@ -3972,14 +3998,16 @@ mod tests {
         };
         let options = MdxToVgmOptions {
             loop_count: None,
-            max_ticks: None,
+            max_duration: Some(Duration::from_secs(1)),
             ..Default::default()
         };
         let mut generator = MdxVgmGenerator::new(package, options, false);
-        generator.playback.timing.elapsed_ticks = u32::MAX - 1;
-        for expected in [u32::MAX, u32::MAX, u32::MAX, 1, 2, 3, 1] {
+        for expected in [1, 2, 3, 1, 2, 3, 1] {
             assert!(generator.run_step().unwrap());
-            assert_eq!(generator.playback.timing.elapsed_ticks, expected);
+            assert_eq!(
+                generator.playback.timing.elapsed_duration,
+                Duration::from_micros(expected * 14_336)
+            );
         }
     }
 
@@ -4112,7 +4140,7 @@ mod tests {
 
         for _tick in 0..4 {
             if matches!(
-                state.step(&mut builder, None).unwrap(),
+                state.step(&mut builder, None, None).unwrap(),
                 StepOutcome::Finished
             ) {
                 break;
@@ -4305,7 +4333,7 @@ mod tests {
         let mut vgm_builder = VgmBuilder::new();
 
         while playback.song_loop.f1_loop_passes_completed == 0 {
-            playback.step(&mut vgm_builder, None).unwrap();
+            playback.step(&mut vgm_builder, None, None).unwrap();
         }
 
         assert_eq!(playback.tracks[8].command_index, 1);
@@ -4349,7 +4377,7 @@ mod tests {
         let mut vgm_builder = VgmBuilder::new();
 
         while playback.song_loop.f1_loop_passes_completed == 0 {
-            playback.step(&mut vgm_builder, None).unwrap();
+            playback.step(&mut vgm_builder, None, None).unwrap();
         }
 
         assert!(playback.tracks[0].active);

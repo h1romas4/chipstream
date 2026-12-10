@@ -168,7 +168,7 @@ impl Player {
             Input::Mdx(package) => {
                 let settings = MdxSequencerOptions {
                     playback,
-                    max_ticks: None,
+                    max_duration: None,
                     ..MdxSequencerOptions::default()
                 };
                 Self::Mdx(
@@ -179,10 +179,10 @@ impl Player {
             Input::S98(document) => {
                 let settings = S98SequencerOptions {
                     playback,
-                    max_ticks: if options.loop_count.is_none() {
+                    max_duration: if options.loop_count.is_none() {
                         None
                     } else {
-                        S98SequencerOptions::default().max_ticks
+                        S98SequencerOptions::default().max_duration
                     },
                     ..Default::default()
                 };
@@ -204,7 +204,7 @@ impl Player {
                     ..Default::default()
                 };
                 if options.loop_count.is_none() {
-                    settings.max_frames = None;
+                    settings.max_duration = None;
                 }
                 Self::Xgm(
                     XgmSequencer::new(*document, rate, CHUNK_FRAMES, settings)
@@ -339,7 +339,7 @@ fn count_samples(data: &Input, options: &Options) -> Result<Option<u64>> {
         Input::Mdx(package) => {
             let generator_options = MdxToVgmOptions {
                 loop_count: options.loop_count,
-                max_ticks: None,
+                max_duration: None,
                 ..MdxToVgmOptions::default()
             };
             let fadeout_samples = options.fadeout_samples.filter(|samples| *samples != 0);
@@ -382,6 +382,11 @@ fn count_samples(data: &Input, options: &Options) -> Result<Option<u64>> {
                     fadeout: options
                         .fadeout_samples
                         .map(|samples| Duration::from_secs_f64(f64::from(samples) / 44_100.0)),
+                },
+                max_duration: if options.loop_count.is_none() {
+                    None
+                } else {
+                    S98SequencerOptions::default().max_duration
                 },
                 ..Default::default()
             };
@@ -1666,7 +1671,7 @@ mod playback_tests {
                     loop_count: Some(2),
                     fadeout: None,
                 },
-                max_ticks: None,
+                max_duration: None,
                 ..Default::default()
             },
         )
@@ -2102,7 +2107,7 @@ mod playback_tests {
                     loop_count: Some(2),
                     fadeout: Some(Duration::from_secs_f64(2111.0 / 44_100.0)),
                 },
-                max_ticks: None,
+                max_duration: None,
                 ..Default::default()
             };
             let mut reference = None;

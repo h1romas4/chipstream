@@ -8,6 +8,7 @@ use soundlog::vgm::command::{Instance, VgmCommand};
 use soundlog::{ParseError, VgmCommandGenerator};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 fn write(device: u8, port: S98Port, register: u8, value: u8) -> S98Command {
     S98Command::Write {
@@ -194,7 +195,7 @@ fn cumulative_s98_tick_overflow_is_reported() {
     let mut generator = S98VgmGenerator::new(
         builder.finalize().unwrap(),
         S98PlaybackOptions {
-            max_ticks: None,
+            max_duration: None,
             ..Default::default()
         },
     )
@@ -247,7 +248,7 @@ fn fractional_waits_and_loop_events_preserve_timeline() {
         document,
         S98PlaybackOptions {
             loop_count: Some(10),
-            max_ticks: Some(3),
+            max_duration: Some(Duration::from_millis(3)),
             ..Default::default()
         },
     )
@@ -269,27 +270,109 @@ fn fractional_waits_and_loop_events_preserve_timeline() {
 }
 
 #[test]
-fn default_tick_limit_allows_twenty_minutes_then_rejects_more() {
-    let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
-    builder
-        .push(S98Command::Wait(120_000))
-        .push(S98Command::Wait(1));
-    let mut generator =
-        S98VgmGenerator::new(builder.finalize().unwrap(), Default::default()).unwrap();
+fn default_duration_limit_uses_source_timer() {
+    for (numerator, denominator, ticks) in [
+        (0, 0, 120_000),
+        (1, 0, 1_200_000),
+        (1, 1000, 1_200_000),
+        (3, 1000, 400_000),
+    ] {
+        let mut header = S98Header::new(S98Version::V3);
+        header.timer_numerator = numerator;
+        header.timer_denominator = denominator;
+        let mut builder = S98Builder::new(header);
+        builder
+            .push(S98Command::Wait(ticks))
+            .push(S98Command::Wait(1));
+        let mut generator =
+            S98VgmGenerator::new(builder.finalize().unwrap(), Default::default()).unwrap();
+        let mut samples = 0u64;
+        while samples < 20 * 60 * 44_100 {
+            match generator.next_command().unwrap() {
+                Some(VgmCommand::WaitSamples(wait)) => samples += u64::from(wait.0),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+        assert_eq!(samples, 20 * 60 * 44_100);
+        assert!(matches!(
+            generator.next_command(),
+            Err(ParseError::GeneratorError(source))
+                if matches!(source.downcast_ref::<S98PlaybackError>(),
+                    Some(S98PlaybackError::DurationLimitExceeded { max_duration }) if *max_duration == Duration::from_secs(1200))
+        ));
+    }
+}
 
+#[test]
+fn duration_limit_resets_on_loop_and_can_be_disabled() {
+    let mut header = S98Header::new(S98Version::V3);
+    header.timer_numerator = 1;
+    header.timer_denominator = 1000;
+    let mut builder = S98Builder::new(header);
+    builder.mark_loop().push(S98Command::Wait(124_826));
+    let document = builder.finalize().unwrap();
+    let mut generator = S98VgmGenerator::new(
+        document.clone(),
+        S98PlaybackOptions {
+            loop_count: Some(2),
+            max_duration: Some(Duration::from_secs(125)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let mut samples = 0u64;
-    while samples < 20 * 60 * 44_100 {
-        match generator.next_command().unwrap() {
-            Some(VgmCommand::WaitSamples(wait)) => samples += u64::from(wait.0),
-            other => panic!("unexpected command: {other:?}"),
+    while let Some(command) = generator.next_command().unwrap() {
+        if let VgmCommand::WaitSamples(wait) = command {
+            samples += u64::from(wait.0);
         }
     }
-    assert_eq!(samples, 20 * 60 * 44_100);
-    assert!(matches!(
-        generator.next_command(),
+    assert_eq!(samples, 124_826 * 2 * 44_100 / 1000);
+    let mut limited = S98VgmGenerator::new(
+        document.clone(),
+        S98PlaybackOptions {
+            max_duration: Some(Duration::from_secs(120)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(limited.next_command(),
         Err(ParseError::GeneratorError(source))
             if matches!(source.downcast_ref::<S98PlaybackError>(),
-                Some(S98PlaybackError::TickLimitExceeded { max_ticks: 120_000 }))
+                Some(S98PlaybackError::DurationLimitExceeded { max_duration }) if *max_duration == Duration::from_secs(120))
+    ));
+    let mut builder = S98Builder::new(document.header.clone());
+    builder.push(S98Command::Wait(1_200_001));
+    let mut unlimited = S98VgmGenerator::new(
+        builder.finalize().unwrap(),
+        S98PlaybackOptions {
+            max_duration: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    while unlimited.next_command().unwrap().is_some() {}
+}
+
+#[test]
+fn duration_limit_checks_fractional_tick_exactly() {
+    let mut header = S98Header::new(S98Version::V3);
+    header.timer_numerator = 1;
+    header.timer_denominator = 3;
+    let mut builder = S98Builder::new(header);
+    builder.push(S98Command::Wait(3)).push(S98Command::Wait(1));
+    let mut generator = S98VgmGenerator::new(
+        builder.finalize().unwrap(),
+        S98PlaybackOptions {
+            max_duration: Some(Duration::from_secs(1)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(generator.next_command().unwrap().is_some());
+    assert!(matches!(generator.next_command(),
+        Err(ParseError::GeneratorError(source))
+            if matches!(source.downcast_ref::<S98PlaybackError>(),
+                Some(S98PlaybackError::DurationLimitExceeded { .. }))
     ));
 }
 
@@ -301,7 +384,7 @@ fn loop_marker_large_waits_and_playback_limits() {
     let (mut generator, marker) = S98VgmGenerator::new_with_loop_marker(
         document.clone(),
         S98PlaybackOptions {
-            max_ticks: Some(200),
+            max_duration: Some(Duration::from_secs(2)),
             ..Default::default()
         },
     )
@@ -317,14 +400,14 @@ fn loop_marker_large_waits_and_playback_limits() {
     let mut limited = S98VgmGenerator::new(
         document,
         S98PlaybackOptions {
-            max_ticks: Some(199),
+            max_duration: Some(Duration::from_millis(1990)),
             ..Default::default()
         },
     )
     .unwrap();
     let error = limited.next_command().unwrap_err();
     assert!(
-        matches!(error, ParseError::GeneratorError(source) if matches!(source.downcast_ref::<S98PlaybackError>(), Some(S98PlaybackError::TickLimitExceeded { max_ticks: 199 })))
+        matches!(error, ParseError::GeneratorError(source) if matches!(source.downcast_ref::<S98PlaybackError>(), Some(S98PlaybackError::DurationLimitExceeded { max_duration }) if *max_duration == Duration::from_millis(1990)))
     );
     let mut empty = S98Builder::new(S98Header::new(S98Version::V3));
     empty.mark_loop();

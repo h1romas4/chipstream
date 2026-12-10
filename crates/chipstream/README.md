@@ -468,9 +468,10 @@ For VGM, [`new`](sequencer::VgmSequencer::new) accepts a parsed document,
 while [`from_vgm`](sequencer::VgmSequencer::from_vgm) accepts file bytes.
 Both have `_with_factories` variants for custom chip factories.
 
-`None` allows unlimited looping, subject to resource limits. MDX and S98 tick
-limits and the XGM frame limit reset at song-loop boundaries. MDX waits for all
-active tracks to loop or end; finite nested repeats do not reset the limit.
+`None` allows unlimited looping, subject to resource limits. MDX, S98 and XGM
+default to a 20-minute source-time limit per traversal; their `max_duration`
+options adjust or disable it. The limit resets at song-loop boundaries. MDX
+waits for all active tracks to loop or end; finite nested repeats do not reset it.
 XGM track indices are zero-based.
 
 S98 and XGM sample positions accumulate across loops, including unlimited

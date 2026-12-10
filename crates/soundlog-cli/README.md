@@ -478,7 +478,7 @@ use `mdx check` separately for custom limits or loop counts.
 VGM conversion has no playback-check budgets and still reports playback errors
 with `--no-playback-check`. Both formats report available MML source positions
 and MDX track/command indices.
-VGM output uses the converter's default 120,000-tick runtime limit.
+VGM output uses the converter's default 20-minute source-time limit.
 
 ### `mdx convert`: Convert MDX to VGM
 
@@ -504,8 +504,8 @@ Options:
       Use a native VGM loop point instead of a finite loop count. Sets VGM header loop_offset and loop_samples when a loop is detected. The estimated loop point may be inaccurate for per-track MDX F1 loops
     --adpcm-mode <ADPCM_MODE>
       ADPCM mode: through, resample, or lpf [default: through] [possible values: through, resample, lpf]
-    --max-ticks <TICKS>
-      Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit) [default: 120000]
+    --max-seconds <SECONDS>
+      Maximum source time in seconds between shared loop boundaries (0 disables the limit) [default: 1200]
   -h, --help
       Print help
 ```
@@ -523,10 +523,10 @@ The conversion options include `--pdx <PDX_FILE>`, `--ym2151-clock <HZ>`,
 `--okim6258-clock <HZ>`, `--loop-count <COUNT>`, `--native-loop`, and
 `--adpcm-mode <through|resample|lpf>`.
 
-`--max-ticks <TICKS>` limits elapsed playback ticks between shared song-loop
-boundaries (default: 120,000, about 20 minutes 29 seconds at t120; `0`
+`--max-seconds <SECONDS>` limits source time between shared song-loop
+boundaries (default: 1,200; `0`
 disables this limit). A separate fixed limit of 100,000 MDX commands without
-advancing playback time remains enabled even with `--max-ticks 0`.
+advancing playback time remains enabled even with `--max-seconds 0`.
 Eager conversion also caps output at 14,000,000 VGM commands.
 
 By default, conversion writes one loop iteration as a finite VGM with no loop
@@ -598,8 +598,8 @@ Options:
       Number of whole-song playthroughs; COUNT follows VGM semantics (0 means 1)
     --adpcm-mode <ADPCM_MODE>
       ADPCM mode: through, resample, or lpf (default: through) [default: through] [possible values: through, resample, lpf]
-    --max-ticks <TICKS>
-      Maximum elapsed playback ticks across all loops (0 disables the limit) [default: 100000]
+    --max-seconds <SECONDS>
+      Maximum source time in seconds between shared loop boundaries (0 disables the limit) [default: 1200]
   -h, --help
       Print help
 ```
@@ -612,7 +612,7 @@ The test options include `--pdx <PDX_FILE>`, `--dry-run`, `--ym2151-clock <HZ>`,
 An explicit `--loop-count` uses the same iteration count as VGM playback: with
 L markers, `--loop-count 2` plays the intro once and traverses the loop region
 twice. If omitted, the test uses native loop handling.
-`--max-ticks` uses the same runtime limit as `mdx convert` (default: 120,000;
+`--max-seconds` uses the same runtime limit as `mdx convert` (default: 1,200;
 0 disables the limit).
 
 Examples:
@@ -645,8 +645,8 @@ Options:
       Number of whole-song playthroughs (default: 1; COUNT follows VGM semantics, 0 means 1)
     --adpcm-mode <ADPCM_MODE>
       ADPCM mode: through, resample, or lpf (default: through) [default: through] [possible values: through, resample, lpf]
-    --max-ticks <TICKS>
-      Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit) [default: 120000]
+    --max-seconds <SECONDS>
+      Maximum source time in seconds between shared loop boundaries (0 disables the limit) [default: 1200]
   -h, --help
       Print help
 ```
@@ -662,8 +662,8 @@ The stream options include `--pdx <PDX_FILE>`, `--dry-run`,
 The default loop count is 1. Explicit counts follow VGM playback semantics;
 for L markers, `--loop-count 2` plays the intro once and traverses the loop
 region twice.
-`--max-ticks` limits the actual lazy playback in the same way as `mdx convert`
-(default: 120,000; 0 disables the limit). Register writes already printed before
+`--max-seconds` limits the actual lazy playback in the same way as `mdx convert`
+(default: 1,200; 0 disables the limit). Register writes already printed before
 the error are not rolled back.
 
 Examples:
@@ -696,9 +696,9 @@ soundlog xgm stream samples/example.xgm --track 0
 ```
 
 `test`, `convert`, and `stream` accept `--track`, `--loop-count`,
-`--max-frames`, and `--max-commands`. Track indices are zero-based; track 0 is
-the default. The other defaults are one playthrough, 72,000 frames per
-traversal (20 minutes at 60 Hz or 24 minutes at 50 Hz), and
+`--max-seconds`, and `--max-commands`. Track indices are zero-based; track 0 is
+the default. The other defaults are one playthrough, 1,200 seconds per
+traversal for either timing mode, and
 100,000 commands between frame waits. Passing zero for either limit disables
 that limit; a loop count of zero means one playthrough. `test` and `stream` also
 accept `--dry-run`. XGM2 is not supported.
@@ -724,11 +724,11 @@ soundlog s98 convert samples/example.s98 samples/example.vgm
 soundlog s98 stream samples/example.s98
 ```
 
-`test`, `convert`, and `stream` accept `--loop-count`, `--max-ticks`, and
-`--max-commands`. The defaults are one playthrough, 120,000 elapsed S98
-ticks per traversal (20 minutes with a 10 ms timer), and 100,000 consecutive
-source commands without a wait. Passing zero for
-either limit disables that limit; a loop count of zero means one playthrough.
+`test`, `convert`, and `stream` accept `--loop-count`,
+`--max-seconds`, and `--max-commands`. The defaults are one playthrough,
+1,200 seconds of source time per traversal, and 100,000 consecutive
+source commands without a wait. Passing zero disables the corresponding limit;
+A loop count of zero means one playthrough.
 `test` and `stream` also accept `--dry-run`.
 
 ### `pdx`: PDX sample bank tools

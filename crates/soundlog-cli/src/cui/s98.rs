@@ -250,7 +250,10 @@ mod tests {
             Path::new("long.s98"),
             &bytes,
             Arc::new(Logger::new_noop()),
-            S98PlaybackOptions::default(),
+            S98PlaybackOptions {
+                max_duration: None,
+                ..Default::default()
+            },
         )
         .unwrap_err();
         assert!(error.chain().any(|cause| matches!(

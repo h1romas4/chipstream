@@ -233,7 +233,7 @@ fn loop_marker_continues_playback_but_respects_limits_and_natural_end() {
     let (mut generator, marker) = XgmVgmGenerator::new_with_loop_marker(
         document.clone(),
         XgmPlaybackOptions {
-            max_frames: Some(1),
+            max_duration: Some(std::time::Duration::from_nanos(16_666_667)),
             ..Default::default()
         },
     )
@@ -303,14 +303,14 @@ fn frame_limit_reset_preserves_pcm_timeline() {
     let document = builder.finalize().unwrap();
     let options = XgmPlaybackOptions {
         loop_count: None,
-        max_frames: Some(1),
+        max_duration: Some(std::time::Duration::from_nanos(16_666_667)),
         ..Default::default()
     };
     let mut limited = XgmVgmGenerator::new(document.clone(), options).unwrap();
     let mut unlimited = XgmVgmGenerator::new(
         document,
         XgmPlaybackOptions {
-            max_frames: None,
+            max_duration: None,
             ..options
         },
     )
@@ -645,7 +645,7 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
     let doc = builder.finalize().unwrap();
     let options = XgmPlaybackOptions {
         loop_count: None,
-        max_frames: Some(2),
+        max_duration: Some(std::time::Duration::from_nanos(33_333_334)),
         max_commands_per_frame: Some(2),
         ..Default::default()
     };
@@ -673,10 +673,12 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
     }
     assert_eq!(
         playback_error(limited.next_command().unwrap_err()),
-        XgmPlaybackError::FrameLimitExceeded { max_frames: 2 }
+        XgmPlaybackError::DurationLimitExceeded {
+            max_duration: std::time::Duration::from_nanos(33_333_334)
+        }
     );
     let unlimited = XgmPlaybackOptions {
-        max_frames: None,
+        max_duration: None,
         max_commands_per_frame: None,
         ..options
     };
@@ -766,8 +768,36 @@ fn default_limits_reject_excess_commands_and_frames() {
             Some(VgmCommand::WaitSamples(_))
         ));
     }
+
     assert_eq!(
         playback_error(generator.next_command().unwrap_err()),
-        XgmPlaybackError::FrameLimitExceeded { max_frames: 72_000 }
+        XgmPlaybackError::DurationLimitExceeded {
+            max_duration: std::time::Duration::from_secs(1200)
+        }
     );
+}
+
+#[test]
+fn duration_limit_is_twenty_minutes_for_both_timings() {
+    for (timing, frames) in [(XgmTiming::Ntsc, 72_000), (XgmTiming::Pal, 60_000)] {
+        let mut builder = XgmBuilder::new(timing);
+        let mut commands = vec![XgmCommand::Frame; frames + 1];
+        commands.push(XgmCommand::End);
+        builder.add_track(track(commands));
+        let mut generator =
+            XgmVgmGenerator::new(builder.finalize().unwrap(), XgmPlaybackOptions::default())
+                .unwrap();
+        for _ in 0..frames {
+            assert!(matches!(
+                generator.next_command().unwrap(),
+                Some(VgmCommand::WaitSamples(_))
+            ));
+        }
+        assert_eq!(
+            playback_error(generator.next_command().unwrap_err()),
+            XgmPlaybackError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_secs(1200)
+            }
+        );
+    }
 }

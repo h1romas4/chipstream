@@ -1,6 +1,7 @@
 //! Incremental S98 playback through the VGM rendering engine.
 
 use std::ops::{Deref, DerefMut};
+use std::time::Duration;
 
 use soundlog::s98::{S98Document, S98PlaybackOptions, S98VgmGenerator};
 use soundlog::vgm::{VgmCommandGenerator, VgmStream};
@@ -15,9 +16,9 @@ use super::{PlaybackOptions, VgmSequencer, VgmSequencerError};
 pub struct S98SequencerOptions {
     /// Loop count and fade duration.
     pub playback: PlaybackOptions,
-    /// Maximum S98 ticks per traversal, including during fade; resets on a loop.
-    /// Default: 120,000 ticks (20 minutes with a 10 ms timer).
-    pub max_ticks: Option<u32>,
+    /// Maximum source time per traversal, including during fade; resets on a loop.
+    /// Default: 20 minutes.
+    pub max_duration: Option<Duration>,
     /// Maximum source steps without generating a sample wait.
     pub max_commands_without_wait: Option<u32>,
 }
@@ -27,7 +28,7 @@ impl Default for S98SequencerOptions {
         let defaults = S98PlaybackOptions::default();
         Self {
             playback: PlaybackOptions::default(),
-            max_ticks: defaults.max_ticks,
+            max_duration: defaults.max_duration,
             max_commands_without_wait: defaults.max_commands_without_wait,
         }
     }
@@ -37,7 +38,7 @@ impl From<S98SequencerOptions> for S98PlaybackOptions {
     fn from(options: S98SequencerOptions) -> Self {
         Self {
             loop_count: options.playback.loop_count,
-            max_ticks: options.max_ticks,
+            max_duration: options.max_duration,
             max_commands_without_wait: options.max_commands_without_wait,
         }
     }

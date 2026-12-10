@@ -416,7 +416,7 @@ fn conversion_command_limit_stops_finite_nested_repeats() {
     for loop_count in [None, Some(1)] {
         let options = MdxToVgmOptions {
             loop_count,
-            max_ticks: Some(1),
+            max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
             max_commands_per_tick: Some(10),
             ..Default::default()
         };
@@ -459,7 +459,7 @@ fn conversion_command_limit_stops_lazy_empty_infinite_repeat() {
     let bytes = builder.finalize().unwrap().to_bytes().unwrap();
     let package = MdxPackage::parse(&bytes, None).unwrap();
     let options = MdxToVgmOptions {
-        max_ticks: Some(1),
+        max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
         max_commands_per_tick: Some(10),
         ..Default::default()
     };
@@ -566,7 +566,7 @@ fn conversion_tick_limit_allows_exact_duration() {
     for loop_count in [None, Some(1)] {
         let options = MdxToVgmOptions {
             loop_count,
-            max_ticks: Some(3),
+            max_duration: Some(std::time::Duration::from_micros(3 * 14_336)),
             ..Default::default()
         };
         assert!(to_vgm_document(&package, &options).is_ok());
@@ -574,7 +574,7 @@ fn conversion_tick_limit_allows_exact_duration() {
             to_vgm_document(
                 &package,
                 &MdxToVgmOptions {
-                    max_ticks: None,
+                    max_duration: None,
                     ..options
                 }
             )
@@ -584,21 +584,96 @@ fn conversion_tick_limit_allows_exact_duration() {
             to_vgm_document(
                 &package,
                 &MdxToVgmOptions {
-                    max_ticks: Some(2),
+                    max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
                     ..options
                 }
             )
             .unwrap_err(),
-            MdxConvertError::TickLimitExceeded { max_ticks: 2 },
+            MdxConvertError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_micros(2 * 14_336)
+            },
         );
     }
 }
 
 #[test]
-fn default_tick_limit_allows_120000_ticks() {
-    for (final_ticks, exceeds_limit) in [(64, false), (65, true)] {
+fn duration_limit_accounts_for_tempo_changes() {
+    let mut builder = MdxBuilder::new();
+    builder.add_mdx_command(0, MdxRest { ticks: 1 });
+    builder.add_mdx_command(0, MdxTempo { value: 224 });
+    builder.add_mdx_command(0, MdxRest { ticks: 1 });
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    let exact = std::time::Duration::from_micros(14_336 + 8_192);
+    for (limit, succeeds) in [
+        (exact, true),
+        (exact - std::time::Duration::from_nanos(1), false),
+    ] {
+        let options = MdxToVgmOptions {
+            loop_count: Some(1),
+            max_duration: Some(limit),
+            ..Default::default()
+        };
+        assert_eq!(to_vgm_document(&package, &options).is_ok(), succeeds);
+        let mut generator: Box<dyn VgmCommandGenerator> = (package.clone(), options).into();
+        let result = loop {
+            match generator.next_command() {
+                Ok(Some(_)) => {}
+                Ok(None) => break true,
+                Err(_) => break false,
+            }
+        };
+        assert_eq!(result, succeeds);
+    }
+}
+
+#[test]
+fn step_limit_is_independent_of_duration_and_does_not_reset_at_loops() {
+    let mut builder = MdxBuilder::new();
+    builder.add_mdx_command(0, MdxRest { ticks: 1 });
+    builder.add_mdx_command(
+        0,
+        MdxCommand::EndOfTrackLoop(soundlog::mdx::command::MdxRelativeOffset {
+            opcode: 0xf1,
+            offset: -4,
+        }),
+    );
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    let options = MdxToVgmOptions {
+        loop_count: Some(3),
+        max_duration: Some(std::time::Duration::from_micros(14_336)),
+        max_steps: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(
+        to_vgm_document(&package, &options).unwrap_err(),
+        MdxConvertError::StepLimitExceeded { max_steps: 2 }
+    );
+    let mut generator: Box<dyn VgmCommandGenerator> = (package, options).into();
+    let error = loop {
+        match generator.next_command() {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("expected step limit"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(
+        error.source().unwrap().downcast_ref::<MdxConvertError>(),
+        Some(&MdxConvertError::StepLimitExceeded { max_steps: 2 })
+    );
+}
+
+#[test]
+fn default_duration_limit_allows_twenty_minutes() {
+    for (final_ticks, exceeds_limit) in [(124, false), (125, true)] {
         let mut builder = MdxBuilder::new();
-        for _ in 0..937 {
+        builder.add_mdx_command(0, MdxTempo { value: 131 });
+        for _ in 0..292 {
             builder.add_mdx_command(0, MdxRest { ticks: 128 });
         }
         builder.add_mdx_command(0, MdxRest { ticks: final_ticks });
@@ -614,7 +689,9 @@ fn default_tick_limit_allows_120000_ticks() {
         if exceeds_limit {
             assert_eq!(
                 result.unwrap_err(),
-                MdxConvertError::TickLimitExceeded { max_ticks: 120_000 }
+                MdxConvertError::DurationLimitExceeded {
+                    max_duration: std::time::Duration::from_secs(1200)
+                }
             );
         } else {
             assert!(result.is_ok());
@@ -632,7 +709,7 @@ fn conversion_tick_limit_reaches_lazy_error_source() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(1),
-        max_ticks: Some(2),
+        max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
         ..Default::default()
     };
     let mut generator: Box<dyn VgmCommandGenerator> = (package, options).into();
@@ -641,7 +718,9 @@ fn conversion_tick_limit_reaches_lazy_error_source() {
         .expect("lazy conversion reaches its tick limit");
     assert_eq!(
         error.source().unwrap().downcast_ref::<MdxConvertError>(),
-        Some(&MdxConvertError::TickLimitExceeded { max_ticks: 2 }),
+        Some(&MdxConvertError::DurationLimitExceeded {
+            max_duration: std::time::Duration::from_micros(2 * 14_336)
+        }),
     );
 }
 
@@ -663,17 +742,19 @@ fn conversion_tick_limit_resets_for_song_loops() {
     for loop_count in [None, Some(3)] {
         let options = MdxToVgmOptions {
             loop_count,
-            max_ticks: Some(1),
+            max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
             ..Default::default()
         };
         assert!(to_vgm_document(&package, &options).is_ok());
         let options = MdxToVgmOptions {
-            max_ticks: Some(0),
+            max_duration: Some(std::time::Duration::from_micros(0 * 14_336)),
             ..options
         };
         assert_eq!(
             to_vgm_document(&package, &options).unwrap_err(),
-            MdxConvertError::TickLimitExceeded { max_ticks: 0 },
+            MdxConvertError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_micros(0 * 14_336)
+            },
         );
         let mut generator: Box<dyn VgmCommandGenerator> = (package.clone(), options).into();
         let error = (0..128)
@@ -681,7 +762,9 @@ fn conversion_tick_limit_resets_for_song_loops() {
             .expect("looping lazy playback also stops at its tick limit");
         assert_eq!(
             error.source().unwrap().downcast_ref::<MdxConvertError>(),
-            Some(&MdxConvertError::TickLimitExceeded { max_ticks: 0 }),
+            Some(&MdxConvertError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_micros(0 * 14_336)
+            }),
         );
     }
 }
@@ -708,22 +791,24 @@ fn conversion_tick_limit_waits_for_all_active_tracks() {
     for loop_count in [None, Some(5)] {
         let options = MdxToVgmOptions {
             loop_count,
-            max_ticks: Some(5),
+            max_duration: Some(std::time::Duration::from_micros(5 * 14_336)),
             ..Default::default()
         };
         assert_eq!(
             to_vgm_document(&package, &options).unwrap_err(),
-            MdxConvertError::TickLimitExceeded { max_ticks: 5 }
+            MdxConvertError::DurationLimitExceeded {
+                max_duration: std::time::Duration::from_micros(5 * 14_336)
+            }
         );
         let options = MdxToVgmOptions {
-            max_ticks: Some(6),
+            max_duration: Some(std::time::Duration::from_micros(6 * 14_336)),
             ..options
         };
         let limited = to_vgm_document(&package, &options).unwrap();
         let unlimited = to_vgm_document(
             &package,
             &MdxToVgmOptions {
-                max_ticks: None,
+                max_duration: None,
                 ..options
             },
         )
@@ -774,7 +859,7 @@ fn conversion_tick_limit_resets_before_eager_f1_restart() {
         to_vgm_document(
             &package,
             &MdxToVgmOptions {
-                max_ticks: Some(6),
+                max_duration: Some(std::time::Duration::from_micros(6 * 14_336)),
                 ..Default::default()
             }
         )
@@ -803,7 +888,7 @@ fn playback_check_tick_budget_remains_cumulative_across_song_loops() {
             &package,
             MdxToVgmOptions {
                 loop_count: Some(10),
-                max_ticks: Some(1),
+                max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
                 ..Default::default()
             },
             MdxPlaybackCheckLimits {
@@ -845,12 +930,14 @@ fn conversion_tick_limit_does_not_reset_for_finite_repeats() {
         to_vgm_document(
             &package,
             &MdxToVgmOptions {
-                max_ticks: Some(2),
+                max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
                 ..Default::default()
             }
         )
         .unwrap_err(),
-        MdxConvertError::TickLimitExceeded { max_ticks: 2 }
+        MdxConvertError::DurationLimitExceeded {
+            max_duration: std::time::Duration::from_micros(2 * 14_336)
+        }
     );
 }
 
@@ -863,12 +950,14 @@ fn conversion_tick_limit_counts_synchronization_waits() {
         pdx: None,
     };
     let options = MdxToVgmOptions {
-        max_ticks: Some(2),
+        max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
         ..Default::default()
     };
     assert_eq!(
         to_vgm_document(&package, &options).unwrap_err(),
-        MdxConvertError::TickLimitExceeded { max_ticks: 2 },
+        MdxConvertError::DurationLimitExceeded {
+            max_duration: std::time::Duration::from_micros(2 * 14_336)
+        },
     );
 }
 
@@ -1097,14 +1186,14 @@ fn conversion_diagnostics_preserve_output_and_do_not_apply_check_budgets() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(1),
-        max_ticks: None,
+        max_duration: None,
         ..Default::default()
     };
     assert!(matches!(
         check_playback(
             &package,
             MdxToVgmOptions {
-                max_ticks: Some(1),
+                max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
                 ..options
             },
             MdxPlaybackCheckLimits::default(),
@@ -3647,7 +3736,7 @@ fn mdx_loop_marker_ignores_forward_jumps_and_continues_backward_repeats() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(1),
-        max_ticks: Some(2),
+        max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
         ..Default::default()
     };
     let mut builder = MdxBuilder::new();
@@ -3739,7 +3828,7 @@ fn mdx_loop_marker_uses_synchronized_f1_boundary_and_continues() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(2),
-        max_ticks: Some(3),
+        max_duration: Some(std::time::Duration::from_micros(3 * 14_336)),
         ..Default::default()
     };
     let finite = to_vgm_stream_generator(package.clone(), options).unwrap();
@@ -3803,7 +3892,7 @@ fn mdx_loop_marker_handles_count_zero_repeat() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(2),
-        max_ticks: Some(2),
+        max_duration: Some(std::time::Duration::from_micros(2 * 14_336)),
         ..Default::default()
     };
     let (mut generator, marker) =

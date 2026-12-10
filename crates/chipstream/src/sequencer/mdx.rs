@@ -62,9 +62,9 @@ pub struct MdxSequencerOptions {
     pub okim6258_clock: u32,
     /// ADPCM processing mode.
     pub adpcm_mode: AdpcmMode,
-    /// Maximum driver ticks between shared song-loop boundaries; `None` disables it.
-    /// Default: 120,000 ticks (about 20 minutes 29 seconds at tempo t120).
-    pub max_ticks: Option<u32>,
+    /// Maximum source time between shared song-loop boundaries; `None` disables it.
+    /// Default: 20 minutes.
+    pub max_duration: Option<std::time::Duration>,
     /// Maximum commands per tick; `None` disables the limit.
     pub max_commands_per_tick: Option<u32>,
     /// Maximum decoded PCM samples cached by the driver; `None` disables the limit.
@@ -80,7 +80,7 @@ impl Default for MdxSequencerOptions {
             ym2151_clock: driver.ym2151_clock,
             okim6258_clock: driver.okim6258_clock,
             adpcm_mode: driver.adpcm_mode,
-            max_ticks: driver.max_ticks,
+            max_duration: driver.max_duration,
             max_commands_per_tick: driver.max_commands_per_tick,
             max_decoded_pcm_samples: driver.max_decoded_pcm_samples,
         }
@@ -95,7 +95,7 @@ impl From<MdxSequencerOptions> for MdxToVgmOptions {
             okim6258_clock: options.okim6258_clock,
             adpcm_mode: options.adpcm_mode,
             loop_count: options.playback.loop_count,
-            max_ticks: options.max_ticks,
+            max_duration: options.max_duration,
             max_commands_per_tick: options.max_commands_per_tick,
             max_decoded_pcm_samples: options.max_decoded_pcm_samples,
             ..Self::default()

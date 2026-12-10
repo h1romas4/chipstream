@@ -1,6 +1,7 @@
 #![cfg(feature = "mdx")]
 
 use std::error::Error;
+use std::time::Duration;
 
 use chipstream::sequencer::{
     Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerOptions, NativeOutput,
@@ -428,7 +429,7 @@ fn finite_and_infinite_loops_are_driven_incrementally() {
             loop_count,
             fadeout: None,
         },
-        max_ticks: None,
+        max_duration: None,
         ..Default::default()
     };
     let once =
@@ -463,7 +464,7 @@ fn mdx_constructors_apply_explicit_loop_options() {
             loop_count: Some(2),
             fadeout: None,
         },
-        max_ticks: None,
+        max_duration: None,
         ..Default::default()
     };
     let mut players = [
@@ -584,7 +585,7 @@ fn invalid_inputs_limits_and_playback_errors_are_reported() {
     };
     assert!(MdxSequencer::new(fm_package(), 48_000, 128, options).is_err());
     let options = MdxSequencerOptions {
-        max_ticks: Some(1),
+        max_duration: Some(Duration::from_micros(14_336)),
         ..Default::default()
     };
     let mut player = MdxSequencer::new(fm_package(), 48_000, 128, options).unwrap();
@@ -598,7 +599,12 @@ fn invalid_inputs_limits_and_playback_errors_are_reported() {
     let mut source: &(dyn Error + 'static) = &error;
     loop {
         if let Some(error) = source.downcast_ref::<MdxConvertError>() {
-            assert_eq!(*error, MdxConvertError::TickLimitExceeded { max_ticks: 1 });
+            assert_eq!(
+                *error,
+                MdxConvertError::DurationLimitExceeded {
+                    max_duration: Duration::from_micros(14_336)
+                }
+            );
             break;
         }
         source = source.source().expect("typed MDX error in source chain");

@@ -10,27 +10,26 @@
   their range returns `ParseError::DataInconsistency`, including during looping.
 - Limit the cumulative S98 generated sample position to `u32::MAX`; exceeding
   it returns `S98PlaybackError::TimeOverflow`, including during unlimited looping.
-- Raise the default MDX playback tick limit to 120,000 per shared loop interval
-  (about 20 minutes 29 seconds at tempo t120).
-- Reduce the default S98 tick limit to 120,000 and XGM frame limit to 72,000
-  per traversal, approximately 20 minutes with a 10 ms S98 timer or 60 Hz XGM.
+- Limit MDX, XGM and S98 playback to 20 minutes of source time per traversal
+  by default, independent of tempo or timer frequency.
 - Return explicit errors if finite S98 or XGM loop counts overflow; unlimited
   playback no longer accumulates those counts.
 - Return an explicit error if a tracked MDX loop count overflows.
 - Return explicit errors when the VGM stream sample position or completed
   traversal count overflows instead of saturating.
-- Reset MDX and S98 playback tick limits and the XGM playback frame limit at
-  song-loop boundaries. MDX waits until every active track has looped or ended;
-  finite nested repeats and no-time-progress limits are unchanged.
+- Reset source-time limits at song-loop boundaries. MDX waits until every active
+  track has looped or ended; finite repeats and no-time-progress limits are unchanged.
 
 ### Breaking API Changes
 
+- Replace MDX and S98 `max_ticks` and XGM `max_frames` with `max_duration`,
+  and their limit errors with `DurationLimitExceeded`. MDX additionally offers
+  a separate total processing budget, `max_steps`.
 - Change `S98LoopMarker::sample()` from `Option<u64>` to `Option<u32>`.
 - Change `ExecutionEvent::sample` from `u64` to `u32`; observed MDX generation
   returns `MdxConvertError::SamplePositionOverflow` beyond `u32::MAX` samples.
-- Change `S98Command::Wait`, `S98PlaybackOptions::max_ticks`,
-  and `S98PlaybackError::TickLimitExceeded::max_ticks` from `u64` to `u32`.
-  Reject encoded waits above `u32::MAX` ticks.
+- Change `S98Command::Wait` from `u64` to `u32`; reject encoded waits above
+  `u32::MAX` ticks.
 
 ## v0.21.0
 
