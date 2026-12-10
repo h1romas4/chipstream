@@ -426,6 +426,8 @@ pub type MdxExecutionEvent = crate::ExecutionEvent<MdxExecutionPosition>;
 /// may be reported before those VGM commands are consumed. `sample` is the
 /// generation timeline, not a device playback position. Checkpoint replay
 /// can invoke the observer again for already generated commands.
+/// Exceeding `u32::MAX` generated samples returns
+/// [`MdxConvertError::SamplePositionOverflow`].
 ///
 /// ```
 /// use std::{cell::RefCell, rc::Rc};
@@ -1482,7 +1484,7 @@ struct PlaybackObserver {
     /// Receives command execution positions as playback advances.
     callback: Box<dyn FnMut(MdxExecutionEvent)>,
     /// Current position on the generated 44.1 kHz VGM sample timeline.
-    sample: u64,
+    sample: u32,
 }
 
 struct PlaybackState<P: Borrow<MdxPackage>> {
@@ -2734,7 +2736,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
         if let Some(observer) = &mut self.observer {
             observer.sample = observer
                 .sample
-                .checked_add(u64::from(samples))
+                .checked_add(samples)
                 .ok_or(MdxConvertError::SamplePositionOverflow)?;
         }
 
@@ -3921,6 +3923,25 @@ mod tests {
         let (microseconds, _) = timing.advance_tick();
         assert_eq!(MdxToVgmOptions::default().max_ticks, Some(120_000));
         assert_eq!(microseconds * 120_000, 1_228_800_000);
+    }
+
+    #[test]
+    fn observer_sample_position_reports_overflow() {
+        let mut playback = playback_state(MdxPcmMode::LegacyAdpcm, AdpcmMode::Through);
+        let (_, samples) = PlaybackTimingState::new().advance_tick();
+        playback.observer = Some(PlaybackObserver {
+            callback: Box::new(|_| {}),
+            sample: u32::MAX - samples,
+        });
+        let mut builder = VgmBuilder::new();
+
+        playback.emit_wait(&mut builder).unwrap();
+        assert_eq!(playback.observer.as_ref().unwrap().sample, u32::MAX);
+        assert_eq!(
+            playback.emit_wait(&mut builder).unwrap_err(),
+            MdxConvertError::SamplePositionOverflow
+        );
+        assert_eq!(playback.observer.as_ref().unwrap().sample, u32::MAX);
     }
 
     #[test]

@@ -129,18 +129,16 @@ impl<T> ExecutionEventSender<T> {
         if let Some(error) = &buffer.error {
             return Err(error.clone());
         }
-        let error = if event.sample < buffer.minimum_sample {
+        let sample = u64::from(event.sample);
+        let error = if sample < buffer.minimum_sample {
             Some(ExecutionEventError::Late {
-                sample: event.sample,
+                sample,
                 current: buffer.minimum_sample,
             })
         } else if let Some(previous) = buffer.last_sample
-            && event.sample < previous
+            && sample < previous
         {
-            Some(ExecutionEventError::OutOfOrder {
-                previous,
-                sample: event.sample,
-            })
+            Some(ExecutionEventError::OutOfOrder { previous, sample })
         } else if buffer.pending.len() >= MAX_PENDING_EXECUTION_EVENTS {
             Some(ExecutionEventError::QueueFull {
                 limit: MAX_PENDING_EXECUTION_EVENTS,
@@ -152,7 +150,7 @@ impl<T> ExecutionEventSender<T> {
             buffer.error = Some(error.clone());
             return Err(error);
         }
-        buffer.last_sample = Some(event.sample);
+        buffer.last_sample = Some(sample);
         buffer.pending.push_back(Rc::new(event));
         Ok(())
     }
@@ -329,7 +327,7 @@ impl<T: 'static> PendingExecutionEvents for AttachedEvents<'_, T> {
     ) -> Result<(), VgmSequencerError> {
         let mut buffer = self.receiver.inner.borrow_mut();
         while let Some(event) = buffer.pending.front() {
-            if output_frame(event.sample, rate, step)? >= frame {
+            if output_frame(u64::from(event.sample), rate, step)? >= frame {
                 break;
             }
             buffer.pending.pop_front();
@@ -351,7 +349,7 @@ impl<T: 'static> PendingExecutionEvents for AttachedEvents<'_, T> {
                 let Some(event) = buffer.pending.front() else {
                     break;
                 };
-                let frame = output_frame(event.sample, rate, step)?;
+                let frame = output_frame(u64::from(event.sample), rate, step)?;
                 if frame < start {
                     return Err(VgmSequencerError::ExecutionEvent(
                         ExecutionEventError::LateOutput {

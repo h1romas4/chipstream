@@ -136,7 +136,7 @@ fn mdx_observer_positions_match_writes_with_pcm_wait_splitting() {
             .iter()
             .find(|event| event.data.track == track && event.data.command_index == command_index)
             .unwrap();
-        assert!(writes.contains(&(value, event.sample)));
+        assert!(writes.contains(&(value, u64::from(event.sample))));
     }
     assert_eq!(writes.len(), 3);
 }

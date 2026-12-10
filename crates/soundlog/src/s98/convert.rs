@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// Resource limits and repetition policy for S98 playback.
 #[derive(Debug, Clone, Copy)]
 pub struct S98PlaybackOptions {
-    /// Number of plays, including the first; `None` repeats indefinitely.
+    /// Number of plays, including the first; `None` repeats without a count limit.
     /// Zero is treated as one play. Only finite playback counts traversals;
     /// exceeding `u32::MAX` while continuing after the limit is an error.
     pub loop_count: Option<u32>,
@@ -53,7 +53,7 @@ pub enum S98PlaybackError {
     },
     /// The finite-playback traversal count cannot be represented.
     LoopCountOverflow,
-    /// Elapsed time exceeded the representable sample or tick range.
+    /// Elapsed time or a converted wait exceeded the representable sample or tick range.
     TimeOverflow,
 }
 
@@ -87,7 +87,7 @@ impl From<S98PlaybackError> for ParseError {
 #[derive(Debug, Clone, Default)]
 pub struct S98LoopMarker(
     /// Sample position at which the selected loop boundary was reached.
-    Rc<Cell<Option<u64>>>,
+    Rc<Cell<Option<u32>>>,
 );
 
 impl S98LoopMarker {
@@ -97,7 +97,7 @@ impl S98LoopMarker {
     }
 
     /// The boundary on the 44,100 Hz generation timeline.
-    pub fn sample(&self) -> Option<u64> {
+    pub fn sample(&self) -> Option<u32> {
         self.0.get()
     }
 }
@@ -119,6 +119,10 @@ impl fmt::Debug for Observer {
 /// must be used to configure the VGM consumer. Device panning, unequal clocks
 /// for two instances, and device types not faithfully representable here are
 /// rejected rather than silently discarded.
+/// The generated 44.1 kHz sample position accumulates across loops; exceeding
+/// `u32::MAX` samples returns [`S98PlaybackError::TimeOverflow`] (about 27 hours).
+/// A single wait converting to more than `u32::MAX` samples also returns this
+/// error before emitting the wait.
 #[derive(Debug)]
 pub struct S98VgmGenerator {
     /// Source document whose commands are being translated.
@@ -138,11 +142,11 @@ pub struct S98VgmGenerator {
     /// Source ticks elapsed since playback started or the last loop.
     ticks: u32,
     /// Current position on the generated 44.1 kHz VGM sample timeline.
-    sample: u64,
+    sample: u32,
     /// Fractional sample-conversion remainder carried between waits.
     remainder: u32,
     /// VGM samples still due from the most recent S98 wait.
-    pending_wait: u64,
+    pending_wait: u32,
     /// Commands executed since the last emitted wait.
     commands_without_wait: u32,
     /// Whether source playback has ended.
@@ -326,12 +330,13 @@ impl S98VgmGenerator {
 
     /// Emits at most one VGM wait command and advances the generation timeline.
     fn emit_wait(&mut self) -> Result<Option<VgmCommand>, ParseError> {
-        let count = self.pending_wait.min(u64::from(u16::MAX)) as u16;
-        self.pending_wait -= u64::from(count);
-        self.sample = self
+        let count = self.pending_wait.min(u32::from(u16::MAX)) as u16;
+        let sample = self
             .sample
-            .checked_add(u64::from(count))
+            .checked_add(u32::from(count))
             .ok_or(S98PlaybackError::TimeOverflow)?;
+        self.pending_wait -= u32::from(count);
+        self.sample = sample;
         self.commands_without_wait = 0;
         Ok(Some(VgmCommand::WaitSamples(WaitSamples(count))))
     }
@@ -415,7 +420,7 @@ impl VgmCommandGenerator for S98VgmGenerator {
                     };
                     let units = u128::from(ticks) * u128::from(numerator) * 44_100
                         + u128::from(self.remainder);
-                    self.pending_wait = u64::try_from(units / u128::from(denominator))
+                    self.pending_wait = u32::try_from(units / u128::from(denominator))
                         .map_err(|_| S98PlaybackError::TimeOverflow)?;
                     self.remainder = u32::try_from(units % u128::from(denominator))
                         .map_err(|_| S98PlaybackError::TimeOverflow)?;
@@ -491,6 +496,7 @@ mod tests {
     use super::*;
     use crate::s98::{S98Builder, S98Header, S98Version};
     use crate::vgm::VgmStream;
+    use std::cell::RefCell;
 
     fn looping_document() -> S98Document {
         let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
@@ -519,6 +525,77 @@ mod tests {
             }
             assert_eq!(generator.plays, initial);
             assert_eq!(generator.sample, 4 * 441);
+        }
+    }
+
+    #[test]
+    fn sample_position_overflow_preserves_loop_marker_and_pending_wait() {
+        let mut header = S98Header::new(S98Version::V3);
+        header.timer_numerator = 1;
+        header.timer_denominator = 44_100;
+        let mut builder = S98Builder::new(header);
+        builder.mark_loop().push(S98Command::Wait(1));
+        let (mut generator, marker) = S98VgmGenerator::new_with_loop_marker(
+            builder.finalize().unwrap(),
+            S98PlaybackOptions::default(),
+        )
+        .unwrap();
+        generator.sample = u32::MAX - 1;
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let captured = Rc::clone(&observed);
+        generator.set_observer(move |event| {
+            captured.borrow_mut().push(event.sample);
+            Ok(())
+        });
+
+        assert!(matches!(
+            generator.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(WaitSamples(1)))
+        ));
+        assert_eq!(generator.sample, u32::MAX);
+        for _ in 0..2 {
+            let ParseError::GeneratorError(error) = generator.next_command().unwrap_err() else {
+                panic!("expected an S98 playback error");
+            };
+            assert_eq!(
+                error.downcast_ref::<S98PlaybackError>(),
+                Some(&S98PlaybackError::TimeOverflow)
+            );
+            assert_eq!(generator.sample, u32::MAX);
+            assert_eq!(generator.pending_wait, 1);
+        }
+        assert_eq!(marker.sample(), Some(u32::MAX));
+        assert_eq!(*observed.borrow(), [u32::MAX - 1, u32::MAX]);
+    }
+
+    #[test]
+    fn converted_wait_is_checked_against_u32_sample_limit() {
+        let mut header = S98Header::new(S98Version::V3);
+        header.timer_denominator = 44_100;
+        for (numerator, ticks) in [(u32::MAX, 1), (65_536, 65_536)] {
+            header.timer_numerator = numerator;
+            let mut builder = S98Builder::new(header.clone());
+            builder.push(S98Command::Wait(ticks));
+            let mut generator =
+                S98VgmGenerator::new(builder.finalize().unwrap(), Default::default()).unwrap();
+            if ticks == 1 {
+                assert!(matches!(
+                    generator.next_command().unwrap(),
+                    Some(VgmCommand::WaitSamples(WaitSamples(u16::MAX)))
+                ));
+                assert_eq!(generator.pending_wait, u32::MAX - u32::from(u16::MAX));
+            } else {
+                let ParseError::GeneratorError(error) = generator.next_command().unwrap_err()
+                else {
+                    panic!("expected an S98 playback error");
+                };
+                assert_eq!(
+                    error.downcast_ref::<S98PlaybackError>(),
+                    Some(&S98PlaybackError::TimeOverflow)
+                );
+                assert_eq!(generator.sample, 0);
+                assert_eq!(generator.pending_wait, 0);
+            }
         }
     }
 

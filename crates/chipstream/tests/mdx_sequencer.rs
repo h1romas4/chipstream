@@ -57,7 +57,7 @@ fn mdx_execution_events_match_source_and_output_timeline() {
             .iter()
             .map(|event| {
                 (
-                    ((event.sample * u64::from(rate) + 22_050) / 44_100) as usize,
+                    ((u64::from(event.sample) * u64::from(rate) + 22_050) / 44_100) as usize,
                     *event,
                 )
             })

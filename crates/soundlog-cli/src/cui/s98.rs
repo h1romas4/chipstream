@@ -192,7 +192,8 @@ pub fn stream_s98(
 mod tests {
     use super::*;
     use soundlog::s98::{
-        S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98Port, S98Version,
+        S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98PlaybackError, S98Port,
+        S98Version,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -252,10 +253,9 @@ mod tests {
             S98PlaybackOptions::default(),
         )
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("generated VGM playback duration exceeds the VGM header limit")
-        );
+        assert!(error.chain().any(|cause| matches!(
+            cause.downcast_ref::<S98PlaybackError>(),
+            Some(S98PlaybackError::TimeOverflow)
+        )));
     }
 }

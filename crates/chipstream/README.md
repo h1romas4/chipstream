@@ -397,7 +397,10 @@ while player.render()?.is_some() {}
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Events use absolute 44,100 Hz source samples, in nondecreasing order. Send
+Events use absolute 44,100 Hz source samples as `u32`, in nondecreasing order.
+The maximum event timestamp is about 27 hours. MDX sequencers use an observer
+even without a registered callback and return `MdxConvertError::SamplePositionOverflow`
+if that generated position is exceeded. Send
 them synchronously before their source time is consumed; a late event or more
 than 4096 pending events fails playback. Events at the same sample keep their
 order. Their relative order with chip-write callbacks is unspecified. The
@@ -477,6 +480,9 @@ Both have `_with_factories` variants for custom chip factories.
 and the XGM frame limit reset at song-loop boundaries. For MDX, all active
 tracks must have looped or ended; finite nested repeats do not reset the limit.
 Other resource limits remain active. XGM track indices are zero-based.
+S98's generated sample position also accumulates across loops and returns
+`S98PlaybackError::TimeOverflow` beyond `u32::MAX` samples (about 27 hours at
+44.1 kHz), including when the loop count is unlimited.
 
 PDX lookup is the caller's responsibility. Omitting PDX disables the PCM path
 even when the MDX names a PDX.

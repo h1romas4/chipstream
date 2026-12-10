@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Limit the cumulative S98 generated sample position to `u32::MAX`; exceeding
+  it returns `S98PlaybackError::TimeOverflow`, including during unlimited looping.
 - Raise the default MDX playback tick limit to 120,000 per shared loop interval
   (about 20 minutes 29 seconds at tempo t120).
 - Reduce the default S98 tick limit to 120,000 and XGM frame limit to 72,000
@@ -19,6 +21,9 @@
 
 ### Breaking API Changes
 
+- Change `S98LoopMarker::sample()` from `Option<u64>` to `Option<u32>`.
+- Change `ExecutionEvent::sample` from `u64` to `u32`; observed MDX generation
+  returns `MdxConvertError::SamplePositionOverflow` beyond `u32::MAX` samples.
 - Change `S98Command::Wait`, `S98PlaybackOptions::max_ticks`,
   and `S98PlaybackError::TickLimitExceeded::max_ticks` from `u64` to `u32`.
   Reject encoded waits above `u32::MAX` ticks.

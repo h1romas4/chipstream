@@ -19,7 +19,7 @@ struct SourcePosition(&'static str);
 #[derive(Debug)]
 struct ObservedGenerator {
     sender: ExecutionEventSender<SourcePosition>,
-    events: Vec<(u64, &'static str)>,
+    events: Vec<(u32, &'static str)>,
     emitted: bool,
 }
 
@@ -45,7 +45,7 @@ impl VgmCommandGenerator for ObservedGenerator {
     }
 }
 
-fn source_events() -> Vec<(u64, &'static str)> {
+fn source_events() -> Vec<(u32, &'static str)> {
     vec![
         (0, "a"),
         (100, "b"),
@@ -92,7 +92,7 @@ fn custom_execution_events_follow_output_and_survive_checkpoint_seek() {
         for (frame, sample, _) in &expected {
             assert_eq!(
                 *frame,
-                ((*sample * u64::from(rate) + 22_050) / 44_100) as usize
+                ((u64::from(*sample) * u64::from(rate) + 22_050) / 44_100) as usize
             );
         }
         seen.borrow_mut().clear();

@@ -394,6 +394,8 @@ For source mapping, `mdx::convert::to_vgm_stream_generator_with_observer`
 reports an [`ExecutionEvent`] before each MDX command executes. Its
 `data.track` and `data.command_index` identify the original command, and
 `sample` includes repeats on the 44.1 kHz generated VGM timeline.
+With an observer, exceeding `u32::MAX` samples (about 27 hours) returns
+`MdxConvertError::SamplePositionOverflow`.
 
 Notifications can be delivered before the corresponding commands are consumed,
 and replay for a checkpoint can report them again. To also mark loop boundaries,
@@ -436,6 +438,9 @@ let mut stream = VgmStream::from_generator(Box::new(generator));
 Enable the optional `s98` feature to parse, construct, and serialize
 uncompressed S98 files. `S98Document::parse_with_limits` bounds input, command,
 and tag sizes. Loop targets are command indices; serialization recalculates offsets.
+During playback, the 44.1 kHz sample position accumulates across loops and
+returns `S98PlaybackError::TimeOverflow` beyond `u32::MAX` samples (about 27 hours).
+A single wait exceeding that sample count is rejected before emitting it.
 
 Tags remain raw bytes for serialization. `S98Document::tag_text` decodes v3
 BOM-prefixed tags as UTF-8 and assumes Shift_JIS otherwise; invalid text is an
@@ -642,7 +647,7 @@ cannot interrupt work inside a generator call.
 
 [`ExecutionEvent<T>`] provides a common timestamped wrapper for custom
 generator notifications; `T` is the generator's own position or payload type.
-The timestamp is a generated VGM sample, not a playback position. A generator
+The timestamp is a `u32` generated VGM sample, not a playback position. A generator
 and its consumer choose how to transport these events; `VgmStream` itself does
 not queue or align them with output.
 
