@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a Diagnostics settings page with copyable configuration and device information.
+- Document configuration and library cache locations for each platform.
 - Filter chip tags by instance count, such as `YM2203x2`.
 - Add Music folder properties with a saved -12 dB to +12 dB emulation volume
   adjustment, live updates during playback, and an indicator for configured folders.

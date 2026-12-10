@@ -139,7 +139,7 @@ emulation.
 
 ## Settings
 
-Settings are organized into General, Playback, Recording, and VGM pages.
+Settings are organized into General, Playback, Recording, VGM, and Diagnostics pages.
 
 ### General
 
@@ -201,6 +201,14 @@ AY8930, AY8914, raw/discrete output, and reserved AY flags are not supported by
 either software backend. YM2149 clock division, AY ZX stereo, and per-channel
 stereo masks are supported. Music and Playlist indicators reflect each track's
 configuration.
+
+### Diagnostics
+
+Diagnostics shows settings, music folder paths and volume adjustments, playback
+status, NanoDrive routes, and audio devices found when Settings was opened.
+Playlist contents are not included. **Copy diagnostics** copies
+the displayed information; review it before sharing because it may contain
+local paths and device identifiers. It is not sent automatically.
 
 ### Linux audio devices
 
@@ -320,6 +328,24 @@ or unavailable chip routes are reported and skipped.
 
 The bundled plugins include Fujix's BSD 3-Clause license, installed alongside
 each plugin.
+
+## Configuration files
+
+NDDRV stores the following files in its configuration directory:
+
+| File | Contents |
+| --- | --- |
+| `library.json` | Library folders, playlist, folder properties, application settings, and registered NanoDrive devices. Back up this file to preserve your settings. |
+| `library-cache.json.gz` | Rebuildable library scan cache; use **Rescan** to refresh it. |
+
+| Platform | Configuration directory |
+| --- | --- |
+| Windows | `%APPDATA%\nddrv\config` |
+| macOS | `~/Library/Application Support/nddrv` |
+| Linux | `$XDG_CONFIG_HOME/nddrv` when `XDG_CONFIG_HOME` is absolute; otherwise `~/.config/nddrv`. |
+
+The Diagnostics page displays the resolved configuration file path. Close
+NDDRV before backing up or restoring the configuration.
 
 ## License
 

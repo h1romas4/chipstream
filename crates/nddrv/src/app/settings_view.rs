@@ -5,8 +5,8 @@ use super::{
     AppView, Button, ButtonVariants, Cell, DEVICE_DEFAULT_SAMPLE_RATE, Disableable,
     MetadataLanguage, NumberFieldOptions, Rc, RefCell, SYSTEM_DEFAULT_AUDIO_DEVICE, SettingField,
     SettingGroup, SettingItem, SettingPage, Settings, Sizable, WindowExt, audio_device_options,
-    audio_sample_rate_options, error_notification, playback, recording, setting_path_display,
-    show_all_audio_devices_field,
+    audio_sample_rate_options, diagnostics, error_notification, playback, recording,
+    setting_path_display, show_all_audio_devices_field,
 };
 
 impl AppView {
@@ -64,13 +64,13 @@ impl AppView {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let output_devices = match playback::audio_output_devices() {
-            Ok(devices) => devices,
+        let output_diagnostics =
+            playback::audio_output_devices().map_err(|error| format!("{error:#}"));
+        let output_devices = match &output_diagnostics {
+            Ok(devices) => devices.clone(),
             Err(error) => {
-                self.pending_errors.push(error_notification(
-                    "Audio device error",
-                    format!("{error:#}"),
-                ));
+                self.pending_errors
+                    .push(error_notification("Audio device error", error.clone()));
                 cx.notify();
                 Vec::new()
             }
@@ -92,12 +92,13 @@ impl AppView {
             &sample_rates,
             selected_sample_rate,
         )));
-        let input_devices = match recording::input_devices() {
-            Ok(devices) => devices,
+        let input_diagnostics = recording::input_devices().map_err(|error| format!("{error:#}"));
+        let input_devices = match &input_diagnostics {
+            Ok(devices) => devices.clone(),
             Err(error) => {
                 self.pending_errors.push(error_notification(
                     "Audio input device error",
-                    format!("{error:#}"),
+                    error.clone(),
                 ));
                 cx.notify();
                 Vec::new()
@@ -113,6 +114,9 @@ impl AppView {
         let view = cx.weak_entity();
         let show_all_audio_devices = Rc::new(Cell::new(false));
         window.open_dialog(cx, move |dialog, _, cx| {
+            let diagnostics_view = view.clone();
+            let diagnostic_outputs = output_diagnostics.clone();
+            let diagnostic_inputs = input_diagnostics.clone();
             let selected_output = view
                 .upgrade()
                 .and_then(|view| view.read(cx).config.audio_output_device.clone());
@@ -570,6 +574,43 @@ impl AppView {
                                 .group(SettingGroup::new().item(SettingItem::new(
                                     "Assign YM2149 to AY8910",
                                     ay_field,
+                                ))),
+                        )
+                        .page(
+                            SettingPage::new("Diagnostics")
+                                .icon(assets::IconName::Info)
+                                .resettable(false)
+                                .description("Review the information before sharing. It may contain local paths and device identifiers. Nothing is sent automatically.")
+                                .group(SettingGroup::new().item(SettingItem::render(
+                                    move |_, _, cx| {
+                                        let Some(view) = diagnostics_view.upgrade() else {
+                                            return div().text_sm().child("Diagnostics unavailable");
+                                        };
+                                        let report = diagnostics::report(
+                                            view.read(cx),
+                                            cx,
+                                            &diagnostic_outputs,
+                                            &diagnostic_inputs,
+                                        );
+                                        let copy = report.clone();
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .children(report.lines().map(|line| {
+                                                div().text_sm().whitespace_normal().child(line.to_owned())
+                                            }))
+                                            .child(
+                                                div().flex().justify_end().child(
+                                                    Button::new("copy-diagnostics")
+                                                        .icon(assets::IconName::Copy)
+                                                        .label("Copy diagnostics")
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                                        }),
+                                                ),
+                                            )
+                                    },
                                 ))),
                         ),
                 ),

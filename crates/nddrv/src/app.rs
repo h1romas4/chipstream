@@ -1,6 +1,7 @@
 mod advanced_search;
 mod devices;
 mod devices_view;
+mod diagnostics;
 mod folder_properties;
 mod library_scan;
 mod library_view;
