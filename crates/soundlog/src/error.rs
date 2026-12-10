@@ -28,6 +28,7 @@ use std::fmt;
 ///         | ParseError::BufferSizeExceeded { .. }
 ///         | ParseError::CommandLimitExceeded { .. }
 ///         | ParseError::StreamStepLimitExceeded { .. }
+///         | ParseError::DacStreamStepOverflow { .. }
 ///         | ParseError::SamplePositionOverflow
 ///         | ParseError::LoopCountOverflow
 ///         | ParseError::DataBlockCountExceeded { .. }
@@ -166,6 +167,12 @@ pub enum ParseError {
         limit: u32,
     },
 
+    /// A DAC stream's cumulative step index cannot be incremented.
+    DacStreamStepOverflow {
+        /// Identifier of the stream that exceeded the step index limit.
+        stream_id: u8,
+    },
+
     /// The VGM stream's 44.1 kHz sample position cannot be represented.
     SamplePositionOverflow,
 
@@ -284,6 +291,9 @@ impl fmt::Display for ParseError {
                 f,
                 "DAC stream step limit exceeded: {limit} steps during one input wait"
             ),
+            ParseError::DacStreamStepOverflow { stream_id } => {
+                write!(f, "DAC stream {stream_id} step index overflow")
+            }
             ParseError::SamplePositionOverflow => write!(f, "VGM sample position overflow"),
             ParseError::LoopCountOverflow => write!(f, "VGM loop count overflow"),
             ParseError::DataBlockCountExceeded {
@@ -374,6 +384,10 @@ mod tests {
             (
                 ParseError::StreamStepLimitExceeded { limit: 1_000_000 },
                 "DAC stream step limit exceeded: 1000000 steps during one input wait",
+            ),
+            (
+                ParseError::DacStreamStepOverflow { stream_id: 7 },
+                "DAC stream 7 step index overflow",
             ),
             (
                 ParseError::SamplePositionOverflow,

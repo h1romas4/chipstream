@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Return `ParseError::DacStreamStepOverflow` when a DAC stream step index
+  exceeds `usize::MAX`.
 - Limit XGM's cumulative sample position and PCM event index to `u32`; exceeding
   their range returns `ParseError::DataInconsistency`, including during looping.
 - Limit the cumulative S98 generated sample position to `u32::MAX`; exceeding

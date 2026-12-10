@@ -187,8 +187,8 @@ enum VgmStreamSource {
 /// until an explicit `StopStream` command (0x94) is received.
 #[derive(Debug, Clone)]
 struct StreamState {
-    /// Stream ID (kept for debugging, prefixed with _ to avoid unused warning)
-    _stream_id: u8,
+    /// Stream ID.
+    stream_id: u8,
     /// Typed DAC stream chip id to write to
     chip_type: ChipId,
     /// Instance of the chip (Primary/Secondary)
@@ -270,20 +270,26 @@ impl StreamSnapshot {
     /// Build a snapshot view from `state` and pre-fetched `data_bank_end`.
     /// Returns `None` if the stream is inactive, has no valid frequency, or is
     /// in `Ignore` mode (which moves the data position but never emits writes).
-    fn from_state(state: &StreamState, data_bank_end: usize) -> Option<Self> {
+    fn from_state(state: &StreamState, data_bank_end: usize) -> Result<Option<Self>, ParseError> {
         if !state.active {
-            return None;
+            return Ok(None);
         }
         // LengthMode::Ignore means "just change current data position" — no
         // chip writes are generated, so there is nothing for the snapshot to do.
         if matches!(state.length_mode, LengthMode::Ignore { .. }) {
-            return None;
+            return Ok(None);
         }
         let freq = match state.frequency_hz {
             Some(f) if f > 0 => f,
-            _ => return None,
+            _ => return Ok(None),
         };
-        Some(Self {
+        // Every snapshot calculates the next step by adding one.
+        if state.last_emitted_step == Some(usize::MAX) {
+            return Err(ParseError::DacStreamStepOverflow {
+                stream_id: state.stream_id,
+            });
+        }
+        Ok(Some(Self {
             freq,
             data_bank_id: state.data_bank_id,
             chip_id: state.chip_type,
@@ -300,7 +306,7 @@ impl StreamSnapshot {
             timing_sample: state.timing_sample,
             timing_phase: state.timing_phase,
             last_emitted_step: state.last_emitted_step,
-        })
+        }))
     }
 
     /// Number of steps in one period of `CommandCount` or `Milliseconds` mode.
@@ -2445,7 +2451,7 @@ impl VgmStream {
             .stream_states
             .entry(setup.stream_id)
             .or_insert_with(|| StreamState {
-                _stream_id: setup.stream_id,
+                stream_id: setup.stream_id,
                 chip_type: ChipId::from_u8(0),
                 instance: Instance::Primary,
                 write_port: 0,
@@ -2481,7 +2487,7 @@ impl VgmStream {
             .stream_states
             .entry(data.stream_id)
             .or_insert_with(|| StreamState {
-                _stream_id: data.stream_id,
+                stream_id: data.stream_id,
                 chip_type: ChipId::from_u8(0),
                 instance: Instance::Primary,
                 write_port: 0,
@@ -2638,24 +2644,17 @@ impl VgmStream {
         for i in 0..self.stream_id_scratch.len() {
             let stream_id = self.stream_id_scratch[i];
 
-            // Pre-fetch data_bank_end before borrowing stream_states.
-            let data_bank_end = {
-                let data_bank_id = match self.stream_states.get(&stream_id) {
-                    Some(s) => s.data_bank_id,
-                    None => continue,
-                };
-                self.uncompressed_streams
-                    .get(&data_bank_id)
-                    .map(|s| s.data.len())
-                    .unwrap_or(0)
+            let Some(state) = self.stream_states.get(&stream_id) else {
+                continue;
             };
+            let data_bank_end = self
+                .uncompressed_streams
+                .get(&state.data_bank_id)
+                .map(|s| s.data.len())
+                .unwrap_or(0);
 
             // Build the snapshot view; skip inactive / no-frequency streams.
-            let snapshot = match self
-                .stream_states
-                .get(&stream_id)
-                .and_then(|s| StreamSnapshot::from_state(s, data_bank_end))
-            {
+            let snapshot = match StreamSnapshot::from_state(state, data_bank_end)? {
                 Some(c) => c,
                 None => continue,
             };
@@ -2853,7 +2852,7 @@ impl VgmStream {
             .checked_add(wait_samples)
             .ok_or(ParseError::SamplePositionOverflow)?;
 
-        let next_stream_write_sample = self.find_next_stream_write_sample(target_sample);
+        let next_stream_write_sample = self.find_next_stream_write_sample(target_sample)?;
 
         if let Some(next_write_sample) = next_stream_write_sample
             && next_write_sample <= target_sample
@@ -2898,7 +2897,10 @@ impl VgmStream {
     }
 
     /// Finds the next stream write sample position that is after current_sample and at or before target_sample.
-    fn find_next_stream_write_sample(&self, target_sample: usize) -> Option<usize> {
+    fn find_next_stream_write_sample(
+        &self,
+        target_sample: usize,
+    ) -> Result<Option<usize>, ParseError> {
         let mut earliest: Option<usize> = None;
 
         for state in self.stream_states.values() {
@@ -2910,7 +2912,7 @@ impl VgmStream {
                 .get(&state.data_bank_id)
                 .map(|s| s.data.len())
                 .unwrap_or(0);
-            let calc = match StreamSnapshot::from_state(state, data_bank_end) {
+            let calc = match StreamSnapshot::from_state(state, data_bank_end)? {
                 Some(c) => c,
                 None => continue,
             };
@@ -2926,7 +2928,7 @@ impl VgmStream {
             }
         }
 
-        earliest
+        Ok(earliest)
     }
 
     /// Reads a byte from the stream's data block at the specified position.
@@ -3279,7 +3281,65 @@ mod tests {
     use super::*;
     use crate::chip::{Chip, Okim6258Spec};
     use crate::vgm::VgmBuilder;
+    use crate::vgm::command::DacStreamChipType;
     use crate::vgm::detail::CompressionType;
+
+    #[test]
+    fn dac_step_overflow_is_propagated_after_the_maximum_step() {
+        let mut stream = VgmStream::new();
+        stream.uncompressed_streams.insert(
+            0,
+            UncompressedStream {
+                chip_type: StreamChipType::Ym2612Pcm,
+                data: vec![0x80],
+            },
+        );
+        stream.handle_setup_stream_control(&SetupStreamControl {
+            stream_id: 7,
+            chip_type: DacStreamChipType::new(ChipId::Ym2612, Instance::Primary),
+            write_port: 0,
+            write_command: 0x2a,
+        });
+        stream.handle_set_stream_data(&SetStreamData {
+            stream_id: 7,
+            data_bank_id: 0,
+            step_size: 1,
+            step_base: 0,
+        });
+        stream.handle_set_stream_frequency(&SetStreamFrequency {
+            stream_id: 7,
+            frequency: 88_200,
+        });
+        let start = StartStream {
+            stream_id: 7,
+            data_start_offset: 0,
+            length_mode: LengthMode::CommandCount {
+                reverse: false,
+                looped: true,
+            },
+            data_length: 1,
+        };
+        stream.handle_start_stream(&start).unwrap();
+        stream.stream_states.get_mut(&7).unwrap().last_emitted_step = Some(usize::MAX - 1);
+        stream.current_sample = usize::MAX / 2;
+        stream.push_chunk(&[0x61, 1, 0]).unwrap();
+
+        assert!(matches!(
+            stream.next().unwrap(),
+            Ok(StreamResult::Command(VgmCommand::Ym2612Write(_, spec))) if spec.value == 0x80
+        ));
+        assert_eq!(stream.stream_states[&7].last_emitted_step, Some(usize::MAX));
+        assert!(matches!(
+            stream.next().unwrap(),
+            Err(ParseError::DacStreamStepOverflow { stream_id: 7 })
+        ));
+        assert_eq!(stream.stream_states[&7].last_emitted_step, Some(usize::MAX));
+
+        stream.handle_start_stream(&start).unwrap();
+        assert_eq!(stream.stream_states[&7].last_emitted_step, None);
+        stream.generate_stream_writes().unwrap();
+        assert!(!stream.pending_stream_writes.is_empty());
+    }
 
     #[test]
     fn sample_position_overflow_is_reported_at_the_stream_boundary() {
