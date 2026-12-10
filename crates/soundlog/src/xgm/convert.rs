@@ -19,8 +19,9 @@ const VGM_RATE: u64 = 44_100;
 pub struct XgmPlaybackOptions {
     /// Zero-based track index.
     pub track: usize,
-    /// Number of plays, including the first; `None` does not limit loop count.
-    /// Zero is treated as one play. The frame and command limits still apply.
+    /// Number of plays, including the first; `None` imposes no configured limit.
+    /// Zero is treated as one play. The frame and command limits still apply,
+    /// and the loop counter cannot exceed `u32::MAX`.
     pub loop_count: Option<u32>,
     /// Maximum elapsed XGM frames per traversal; resets on a loop. Default: 100,000.
     /// `None` disables the limit, including for infinite playback.
@@ -42,7 +43,7 @@ impl Default for XgmPlaybackOptions {
     }
 }
 
-/// An XGM playback resource limit was exceeded.
+/// An XGM playback resource limit or counter was exceeded.
 ///
 /// Additional error variants may be added; external matches must include a
 /// fallback arm.
@@ -54,6 +55,7 @@ impl Default for XgmPlaybackOptions {
 ///     match error {
 ///         XgmPlaybackError::FrameLimitExceeded { .. } => {}
 ///         XgmPlaybackError::CommandLimitExceeded { .. } => {}
+///         XgmPlaybackError::LoopCountOverflow => {}
 ///     }
 /// }
 /// ```
@@ -70,6 +72,8 @@ pub enum XgmPlaybackError {
         /// Configured command limit.
         max_commands_per_frame: u32,
     },
+    /// The number of completed loop traversals cannot be represented.
+    LoopCountOverflow,
 }
 
 impl fmt::Display for XgmPlaybackError {
@@ -87,6 +91,7 @@ impl fmt::Display for XgmPlaybackError {
                 f,
                 "XGM playback command limit exceeded (maximum {max_commands_per_frame} commands without a frame wait)"
             ),
+            Self::LoopCountOverflow => write!(f, "XGM playback loop count overflow"),
         }
     }
 }
@@ -166,8 +171,8 @@ pub struct XgmVgmGenerator {
 impl XgmVgmGenerator {
     /// Validate a document and create a generator for the selected track.
     ///
-    /// During playback, exceeding a limit returns [`ParseError::GeneratorError`]
-    /// containing an [`XgmPlaybackError`].
+    /// During playback, exceeding a limit or the loop counter's range returns
+    /// [`ParseError::GeneratorError`] containing an [`XgmPlaybackError`].
     pub fn new(document: XgmDocument, mut options: XgmPlaybackOptions) -> Result<Self, ParseError> {
         document.validate()?;
         if options.track >= document.tracks.len() {
@@ -352,6 +357,12 @@ impl VgmCommandGenerator for XgmVgmGenerator {
             {
                 return Err(XgmPlaybackError::FrameLimitExceeded { max_frames: limit }.into());
             }
+            if matches!(command, XgmCommand::Loop(_)) {
+                self.loops = self
+                    .loops
+                    .checked_add(1)
+                    .ok_or(XgmPlaybackError::LoopCountOverflow)?;
+            }
             self.commands_since_frame = self.commands_since_frame.saturating_add(1);
             self.command_index += 1;
             match command {
@@ -393,7 +404,6 @@ impl VgmCommandGenerator for XgmVgmGenerator {
                     }
                 }
                 XgmCommand::Loop(target) => {
-                    self.loops = self.loops.saturating_add(1);
                     if self
                         .options
                         .loop_count
@@ -428,5 +438,90 @@ impl TryFrom<(XgmDocument, XgmPlaybackOptions)> for VgmStream {
         Ok(Self::from_generator(Box::new(XgmVgmGenerator::new(
             document, options,
         )?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xgm::{XgmBuilder, XgmTiming, XgmTrack};
+
+    #[test]
+    fn loop_count_overflow_is_reported_for_unlimited_playback_and_fade() {
+        let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+        builder.add_track(XgmTrack {
+            commands: vec![XgmCommand::Frame, XgmCommand::Loop(0)],
+            gd3: None,
+        });
+        let document = builder.finalize().unwrap();
+
+        for loop_count in [None, Some(u32::MAX)] {
+            let options = XgmPlaybackOptions {
+                loop_count,
+                ..Default::default()
+            };
+            let (mut generator, marker) = if loop_count.is_some() {
+                let (generator, marker) =
+                    XgmVgmGenerator::new_with_loop_marker(document.clone(), options).unwrap();
+                (generator, Some(marker))
+            } else {
+                (
+                    XgmVgmGenerator::new(document.clone(), options).unwrap(),
+                    None,
+                )
+            };
+            generator.loops = u32::MAX - 1;
+            assert!(matches!(
+                generator.next_command().unwrap(),
+                Some(VgmCommand::WaitSamples(_))
+            ));
+            assert!(matches!(
+                generator.next_command().unwrap(),
+                Some(VgmCommand::WaitSamples(_))
+            ));
+            assert_eq!(generator.loops, u32::MAX);
+            assert!(marker.as_ref().is_none_or(XgmLoopMarker::reached));
+
+            for _ in 0..2 {
+                let ParseError::GeneratorError(error) = generator.next_command().unwrap_err()
+                else {
+                    panic!("expected an XGM playback error");
+                };
+                assert_eq!(
+                    error.downcast_ref::<XgmPlaybackError>(),
+                    Some(&XgmPlaybackError::LoopCountOverflow)
+                );
+                assert_eq!(generator.loops, u32::MAX);
+            }
+
+            let mut stream = VgmStream::from_generator(Box::new(generator));
+            let ParseError::GeneratorError(error) = stream.next().unwrap().unwrap_err() else {
+                panic!("expected an XGM playback error from the stream");
+            };
+            assert_eq!(
+                error.downcast_ref::<XgmPlaybackError>(),
+                Some(&XgmPlaybackError::LoopCountOverflow)
+            );
+        }
+
+        let mut finite = XgmVgmGenerator::new(
+            document,
+            XgmPlaybackOptions {
+                loop_count: Some(u32::MAX),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        finite.loops = u32::MAX - 1;
+        assert!(matches!(
+            finite.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(_))
+        ));
+        assert!(matches!(
+            finite.next_command().unwrap(),
+            Some(VgmCommand::EndOfData(_))
+        ));
+        assert!(finite.finished_at_loop());
+        assert_eq!(finite.loops, u32::MAX);
     }
 }
