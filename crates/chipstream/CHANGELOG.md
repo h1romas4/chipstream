@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `Pokey::set_channel_mute_mask` and expose `Pokey::for_vgm` for custom
+  VGM backends. Output masking preserves timers and filters; snapshots preserve
+  the mask and reset clears it.
 - Add `Huc6280::set_channel_mute_mask` to mute wavetable, DDA, and noise output
   without interrupting channel or LFO state. Snapshots preserve the mask; reset
   clears it.

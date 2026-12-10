@@ -126,6 +126,78 @@ fn noise_filters_and_two_tone_change_the_output() {
 }
 
 #[test]
+fn channel_mute_preserves_tone_noise_volume_only_and_snapshots() {
+    for channel in 0..4 {
+        for control in [0xaf, 0xcf, 0x1f] {
+            let mut reference = Pokey::new(1_789_790).unwrap();
+            for (register, value) in [
+                (channel * 2, 4),
+                (channel * 2 + 1, control),
+                (8, 0x60),
+                (9, 0),
+                (15, 3),
+            ] {
+                write(&mut reference, register, value);
+            }
+            let mut muted = reference.clone();
+            muted.set_channel_mute_mask(1 << channel);
+            assert!(samples(&mut muted, 2048).iter().all(|&value| value == 0));
+            assert!(
+                samples(&mut reference, 2048)
+                    .iter()
+                    .any(|&value| value != 0)
+            );
+            let snapshot = muted.save_state().unwrap();
+            muted.set_channel_mute_mask(0xf0);
+            assert_eq!(samples(&mut muted, 2048), samples(&mut reference, 2048));
+            muted.restore_state(snapshot.as_ref()).unwrap();
+            reference.restore_state(snapshot.as_ref()).unwrap();
+            reference.set_channel_mute_mask(0);
+            assert!(samples(&mut muted, 2048).iter().all(|&value| value == 0));
+            samples(&mut reference, 2048);
+            muted.reset();
+            assert_eq!(samples(&mut muted, 8192), samples(&mut reference, 8192));
+        }
+    }
+}
+
+#[test]
+fn muting_filter_and_joined_timer_sources_preserves_other_channels() {
+    for audctl in [0x44, 0x50, 0x28] {
+        let mut muted = Pokey::new(1_789_790).unwrap();
+        for (register, value) in [
+            (0, 4),
+            (1, 0xa6),
+            (2, 1),
+            (3, 0xa6),
+            (4, 8),
+            (5, 0xa6),
+            (6, 1),
+            (7, 0xa6),
+            (8, audctl),
+            (9, 0),
+            (15, 3),
+        ] {
+            write(&mut muted, register, value);
+        }
+        let mut reference = muted.clone();
+        let channel = if audctl == 0x50 { 0 } else { 2 };
+        write(&mut reference, channel * 2 + 1, 0xa0);
+        muted.set_channel_mute_mask(1 << channel);
+        let actual = samples(&mut muted, 40_000);
+        assert!(actual.iter().any(|&value| value != 0));
+        assert_eq!(
+            actual,
+            samples(&mut reference, 40_000),
+            "AUDCTL={audctl:02x}"
+        );
+        muted.set_channel_mute_mask(0);
+        write(&mut reference, channel * 2 + 1, 0xa6);
+        assert_eq!(samples(&mut muted, 40_000), samples(&mut reference, 40_000));
+    }
+}
+
+#[test]
 fn vgm_initializes_both_pokeys_without_recorded_skctl_writes() {
     let mut builder = VgmBuilder::new();
     for instance in [Instance::Primary, Instance::Secondary] {

@@ -65,6 +65,7 @@ impl Channel {
 #[derive(Clone)]
 pub struct Pokey {
     clock: u32,
+    channel_mute_mask: u8,
     channels: [Channel; 4],
     audio_control: u8,
     serial_control: u8,
@@ -90,6 +91,7 @@ impl Pokey {
         }
         let mut chip = Self {
             clock,
+            channel_mute_mask: 0,
             channels: [Channel::default(); 4],
             audio_control: 0,
             serial_control: 0,
@@ -110,11 +112,21 @@ impl Pokey {
         Ok(chip)
     }
 
-    pub(crate) fn for_vgm(clock: u32) -> Result<Self, ChipError> {
+    /// Create a POKEY with SKCTL enabled for VGM recordings that omit it.
+    pub fn for_vgm(clock: u32) -> Result<Self, ChipError> {
         let mut chip = Self::new(clock)?;
         // VGM recordings can omit SKCTL writes made before logging began.
         chip.write_register(15, 3);
         Ok(chip)
+    }
+
+    /// Mute individual channels in the output mix without stopping their timers.
+    ///
+    /// Bits 0–3 select channels 1–4, including noise and volume-only output.
+    /// Joined timers and filters continue running. Changes affect the next
+    /// generated samples. Reset clears the mask and snapshots include it.
+    pub fn set_channel_mute_mask(&mut self, mask: u8) {
+        self.channel_mute_mask = mask & 0x0f;
     }
 
     fn poly_short(value: u32, bits: u32) -> u32 {
@@ -329,8 +341,11 @@ impl Pokey {
         let volume: i32 = self
             .channels
             .iter()
-            .map(|channel| {
-                if channel.output != channel.filter || channel.control & 0x10 != 0 {
+            .enumerate()
+            .map(|(index, channel)| {
+                if self.channel_mute_mask & (1 << index) == 0
+                    && (channel.output != channel.filter || channel.control & 0x10 != 0)
+                {
                     i32::from(channel.control & 15)
                 } else {
                     0
@@ -371,7 +386,9 @@ impl SoundChip for Pokey {
         Ok(())
     }
 
-    fn reset(&mut self) {}
+    fn reset(&mut self) {
+        self.channel_mute_mask = 0;
+    }
 
     fn save_state(&mut self) -> Result<Box<dyn super::SoundChipState>, ChipError> {
         Ok(super::save_cloned_state(self))

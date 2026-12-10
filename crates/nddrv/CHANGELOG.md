@@ -2,6 +2,7 @@
 
 ## v1.0.0 (unreleased)
 
+- Support POKEY channel mute and solo, including noise and volume-only output.
 - Support HuC6280 channel mute and solo, including DDA and noise.
 - Fix S98 playback and duration estimation for files with short timer intervals.
 - Add a Diagnostics settings page with copyable configuration and device information.

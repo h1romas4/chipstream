@@ -3035,6 +3035,7 @@ fn run_inner(
         );
         crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&control.channel_mute));
         let sequencer = Sequencer::for_playback_with_settings(
             path,
             config.sample_rate,
@@ -3058,6 +3059,7 @@ fn run_inner(
         );
         crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&control.channel_mute));
         (
             Sequencer::for_playback_with_settings(
                 path,
@@ -4813,6 +4815,68 @@ mod tests {
         assert_ne!(dda, noise);
         assert_eq!(dda, render(None, Some((Instance::Primary, 0))));
         assert_eq!(noise, render(None, Some((Instance::Secondary, 4))));
+    }
+
+    #[test]
+    fn pokey_mute_and_solo_preserve_vgm_initialization_for_both_instances() {
+        use soundlog::chip::PokeySpec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        for instance in [Instance::Primary, Instance::Secondary] {
+            builder.register_chip(Chip::Pokey, instance, 1_789_790);
+            let writes: &[(u8, u8)] = if instance == Instance::Primary {
+                &[(0, 4), (1, 0xa5), (8, 0x40), (9, 0)]
+            } else {
+                &[(4, 8), (5, 0xc5), (8, 0x20), (9, 0)]
+            };
+            for &(register, value) in writes {
+                builder.add_chip_write(instance, PokeySpec { register, value });
+            }
+        }
+        builder.add_vgm_command(WaitSamples(2_205));
+        let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        let render =
+            |with_adapter: bool, muted: Option<(Instance, u8)>, soloed: Option<(Instance, u8)>| {
+                let mute = Arc::new(ChannelMute::default());
+                if let Some((instance, channel)) = muted {
+                    assert!(mute.set_muted(&Chip::Pokey, instance, channel, true));
+                }
+                if let Some((instance, channel)) = soloed {
+                    assert!(mute.set_soloed(&Chip::Pokey, instance, channel, true));
+                }
+                let mut factories = ChipFactoryRegistry::new();
+                if with_adapter {
+                    crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&mute));
+                }
+                let mut player = Sequencer::Vgm(
+                    VgmSequencer::from_vgm_with_factories(
+                        data.as_slice(),
+                        44_100,
+                        1024,
+                        Default::default(),
+                        factories,
+                    )
+                    .unwrap(),
+                );
+                player.filter_channel_mutes(mute);
+                let mut frames = Vec::new();
+                while let Some(block) = player.render().unwrap() {
+                    frames.extend_from_slice(block.frames());
+                }
+                frames
+            };
+        let both = render(true, None, None);
+        assert_eq!(both, render(false, None, None));
+        let tone = render(true, Some((Instance::Secondary, 2)), None);
+        let noise = render(true, Some((Instance::Primary, 0)), None);
+        assert!(tone.iter().flatten().any(|sample| sample.abs() > 0.001));
+        assert!(noise.iter().flatten().any(|sample| sample.abs() > 0.001));
+        assert_ne!(both, tone);
+        assert_ne!(both, noise);
+        assert_ne!(tone, noise);
+        assert_eq!(tone, render(true, None, Some((Instance::Primary, 0))));
+        assert_eq!(noise, render(true, None, Some((Instance::Secondary, 2))));
     }
 
     #[test]

@@ -222,7 +222,7 @@ impl AppView {
                                     .h(px(25.))
                                     .flex_shrink_0()
                                     .p_0()
-                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280) {
+                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey) {
                                         "Toggle channel mute (effective on newly generated audio)"
                                     } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"
@@ -264,7 +264,7 @@ impl AppView {
                                     .h(px(25.))
                                     .flex_shrink_0()
                                     .p_0()
-                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280) {
+                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey) {
                                         "Toggle channel solo (effective on newly generated audio)"
                                     } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"
