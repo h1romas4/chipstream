@@ -136,6 +136,69 @@ fn multi_channel_output_matches_tetorica_reference() {
     }
 }
 
+fn start_channel(chip: &mut GbDmg, channel: u8) {
+    write(chip, 0x16, 0x80);
+    write(chip, 0x14, 0x77);
+    write(chip, 0x15, 0x11 << channel);
+    let writes: &[(u8, u8)] = match channel {
+        0 => &[(0x01, 0x80), (0x02, 0xf0), (0x03, 0x80), (0x04, 0x87)],
+        1 => &[(0x06, 0x40), (0x07, 0xf0), (0x08, 0x40), (0x09, 0x87)],
+        2 => &[(0x0a, 0x80), (0x0c, 0x20), (0x0d, 0x80), (0x0e, 0x87)],
+        3 => &[(0x10, 0), (0x11, 0xf0), (0x12, 0x34), (0x13, 0x80)],
+        _ => unreachable!(),
+    };
+    for &(register, value) in writes {
+        write(chip, register, value);
+    }
+}
+
+#[test]
+fn channel_mute_preserves_pulse_wave_noise_and_snapshots() {
+    for channel in 0..4 {
+        let mut reference = GbDmg::new(4_194_304).unwrap();
+        start_channel(&mut reference, channel);
+        let mut muted = reference.clone();
+        let mut actual = [0; 1024];
+        let mut expected = [0; 1024];
+        muted.generate(&mut actual).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(actual, expected);
+        assert!(actual.iter().any(|&value| value != 0));
+        muted.set_channel_mute_mask(1 << channel);
+        let snapshot = muted.save_state().unwrap();
+        muted.generate(&mut actual).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert!(actual.iter().all(|&value| value == 0));
+        muted.set_channel_mute_mask(0xf0);
+        muted.generate(&mut actual).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(actual, expected);
+        muted.restore_state(snapshot.as_ref()).unwrap();
+        muted.generate(&mut actual).unwrap();
+        assert!(actual.iter().all(|&value| value == 0));
+        muted.reset();
+        start_channel(&mut muted, channel);
+        muted.generate(&mut actual).unwrap();
+        assert!(actual.iter().any(|&value| value != 0));
+    }
+}
+
+#[test]
+fn mute_changes_cached_partial_tick_immediately() {
+    let mut chip = GbDmg::new(1).unwrap();
+    start_channel(&mut chip, 0);
+    let mut first = [0; 2];
+    chip.generate(&mut first).unwrap();
+    assert!(first.iter().any(|&value| value != 0));
+    chip.set_channel_mute_mask(1);
+    let mut frame = [0; 2];
+    chip.generate(&mut frame).unwrap();
+    assert_eq!(frame, [0; 2]);
+    chip.set_channel_mute_mask(0);
+    chip.generate(&mut frame).unwrap();
+    assert_eq!(frame, first);
+}
+
 fn document() -> soundlog::vgm::VgmDocument {
     let mut builder = VgmBuilder::new();
     builder.register_chip(Chip::GbDmg, Instance::Primary, 4_194_304);

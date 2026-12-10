@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `GbDmg::set_channel_mute_mask` to mute pulse, wave, and noise output
+  without interrupting channel state. Snapshots preserve the mask; reset clears it.
 - Add `Pokey::set_channel_mute_mask` and expose `Pokey::for_vgm` for custom
   VGM backends. Output masking preserves timers and filters; snapshots preserve
   the mask and reset clears it.

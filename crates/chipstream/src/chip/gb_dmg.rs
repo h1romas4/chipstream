@@ -176,6 +176,7 @@ impl Channel {
 #[derive(Clone)]
 pub struct GbDmg {
     clock: u32,
+    channel_mute_mask: u8,
     channels: [Channel; 4],
     wave_ram: [u8; 16],
     power_on: bool,
@@ -186,6 +187,7 @@ pub struct GbDmg {
     frame_step: u8,
     tick_remaining: u32,
     last: [i32; 2],
+    last_channels: [[i32; 2]; 4],
 }
 
 impl GbDmg {
@@ -196,6 +198,7 @@ impl GbDmg {
         }
         let mut chip = Self {
             clock,
+            channel_mute_mask: 0,
             channels: [Channel::default(); 4],
             wave_ram: INITIAL_WAVE,
             power_on: false,
@@ -206,9 +209,29 @@ impl GbDmg {
             frame_step: 0,
             tick_remaining: 0,
             last: [0; 2],
+            last_channels: [[0; 2]; 4],
         };
         chip.reset();
         Ok(chip)
+    }
+
+    /// Mute individual channels in the output mix without stopping their state.
+    ///
+    /// Bits 0–3 select the two pulse channels, wave channel, and noise channel.
+    /// Changes affect the next generated samples. Reset clears the mask and
+    /// snapshots include it.
+    pub fn set_channel_mute_mask(&mut self, mask: u8) {
+        let mask = mask & 0x0f;
+        if self.channel_mute_mask != mask {
+            self.channel_mute_mask = mask;
+            self.last = [0; 2];
+            for (index, channel) in self.last_channels.iter().enumerate() {
+                if mask & (1 << index) == 0 {
+                    self.last[0] += channel[0];
+                    self.last[1] += channel[1];
+                }
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -236,6 +259,7 @@ impl GbDmg {
             self.channels[3].tick_noise();
         }
         self.last = [0; 2];
+        self.last_channels = [[0; 2]; 4];
         for (index, channel) in self.channels.iter().enumerate() {
             if channel.on {
                 let raw = i32::from(channel.signal)
@@ -246,10 +270,16 @@ impl GbDmg {
                     };
                 let sample = 15 - raw * 2;
                 if self.route & (1 << (index + 4)) != 0 {
-                    self.last[0] += sample;
+                    self.last_channels[index][0] = sample;
+                    if self.channel_mute_mask & (1 << index) == 0 {
+                        self.last[0] += sample;
+                    }
                 }
                 if self.route & (1 << index) != 0 {
-                    self.last[1] += sample;
+                    self.last_channels[index][1] = sample;
+                    if self.channel_mute_mask & (1 << index) == 0 {
+                        self.last[1] += sample;
+                    }
                 }
             }
         }
@@ -494,6 +524,7 @@ impl SoundChip for GbDmg {
         Ok(())
     }
     fn reset(&mut self) {
+        self.channel_mute_mask = 0;
         self.channels = [Channel::default(); 4];
         self.wave_ram = INITIAL_WAVE;
         self.power_on = false;
@@ -504,6 +535,7 @@ impl SoundChip for GbDmg {
         self.frame_step = 0;
         self.tick_remaining = 0;
         self.last = [0; 2];
+        self.last_channels = [[0; 2]; 4];
         self.power_off();
     }
     fn save_state(&mut self) -> Result<Box<dyn super::SoundChipState>, ChipError> {

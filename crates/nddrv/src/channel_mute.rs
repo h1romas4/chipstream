@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use chipstream::sequencer::Chip;
 use soundlog::vgm::command::Instance;
 
-pub const CHIP_COUNT: usize = 20;
+pub const CHIP_COUNT: usize = 21;
 
 pub fn chip_index(chip: &Chip) -> Option<usize> {
     Some(match chip {
@@ -27,6 +27,7 @@ pub fn chip_index(chip: &Chip) -> Option<usize> {
         Chip::Ymf271 => 17,
         Chip::Huc6280 => 18,
         Chip::Pokey => 19,
+        Chip::GbDmg => 20,
         _ => return None,
     })
 }
@@ -56,7 +57,7 @@ pub fn mask_channels(chip: &Chip) -> Option<u8> {
         Chip::Ay8910 => Some(3),
         Chip::K051649 => Some(5),
         Chip::Saa1099 | Chip::Vsu | Chip::Huc6280 => Some(6),
-        Chip::WonderSwan | Chip::Pokey => Some(4),
+        Chip::WonderSwan | Chip::Pokey | Chip::GbDmg => Some(4),
         _ => tracked_channels(chip),
     }
 }

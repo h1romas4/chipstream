@@ -3036,6 +3036,7 @@ fn run_inner(
         crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_gb_dmg_mute(&mut factories, Arc::clone(&control.channel_mute));
         let sequencer = Sequencer::for_playback_with_settings(
             path,
             config.sample_rate,
@@ -3060,6 +3061,7 @@ fn run_inner(
         crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_gb_dmg_mute(&mut factories, Arc::clone(&control.channel_mute));
         (
             Sequencer::for_playback_with_settings(
                 path,
@@ -4877,6 +4879,84 @@ mod tests {
         assert_ne!(tone, noise);
         assert_eq!(tone, render(true, None, Some((Instance::Primary, 0))));
         assert_eq!(noise, render(true, None, Some((Instance::Secondary, 2))));
+    }
+
+    #[test]
+    fn gb_dmg_mute_and_solo_isolate_pulse_and_secondary_noise() {
+        use soundlog::chip::GbDmgSpec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        for instance in [Instance::Primary, Instance::Secondary] {
+            builder.register_chip(Chip::GbDmg, instance, 4_194_304);
+            let writes: &[(u8, u8)] = if instance == Instance::Primary {
+                &[
+                    (0x16, 0x80),
+                    (0x14, 0x77),
+                    (0x15, 0x11),
+                    (0x01, 0x80),
+                    (0x02, 0xf0),
+                    (0x03, 0x80),
+                    (0x04, 0x87),
+                ]
+            } else {
+                &[
+                    (0x16, 0x80),
+                    (0x14, 0x77),
+                    (0x15, 0x88),
+                    (0x10, 0),
+                    (0x11, 0xf0),
+                    (0x12, 0x34),
+                    (0x13, 0x80),
+                ]
+            };
+            for &(register, value) in writes {
+                builder.add_chip_write(instance, GbDmgSpec { register, value });
+            }
+        }
+        builder.add_vgm_command(WaitSamples(2_205));
+        let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        let render =
+            |with_adapter: bool, muted: Option<(Instance, u8)>, soloed: Option<(Instance, u8)>| {
+                let mute = Arc::new(ChannelMute::default());
+                if let Some((instance, channel)) = muted {
+                    assert!(mute.set_muted(&Chip::GbDmg, instance, channel, true));
+                }
+                if let Some((instance, channel)) = soloed {
+                    assert!(mute.set_soloed(&Chip::GbDmg, instance, channel, true));
+                }
+                let mut factories = ChipFactoryRegistry::new();
+                if with_adapter {
+                    crate::adapter::register_gb_dmg_mute(&mut factories, Arc::clone(&mute));
+                }
+                let mut player = Sequencer::Vgm(
+                    VgmSequencer::from_vgm_with_factories(
+                        data.as_slice(),
+                        44_100,
+                        1024,
+                        Default::default(),
+                        factories,
+                    )
+                    .unwrap(),
+                );
+                player.filter_channel_mutes(mute);
+                let mut frames = Vec::new();
+                while let Some(block) = player.render().unwrap() {
+                    frames.extend_from_slice(block.frames());
+                }
+                frames
+            };
+        let both = render(true, None, None);
+        assert_eq!(both, render(false, None, None));
+        let pulse = render(true, Some((Instance::Secondary, 3)), None);
+        let noise = render(true, Some((Instance::Primary, 0)), None);
+        assert!(pulse.iter().flatten().any(|sample| sample.abs() > 0.001));
+        assert!(noise.iter().flatten().any(|sample| sample.abs() > 0.001));
+        assert_ne!(both, pulse);
+        assert_ne!(both, noise);
+        assert_ne!(pulse, noise);
+        assert_eq!(pulse, render(true, None, Some((Instance::Primary, 0))));
+        assert_eq!(noise, render(true, None, Some((Instance::Secondary, 3))));
     }
 
     #[test]

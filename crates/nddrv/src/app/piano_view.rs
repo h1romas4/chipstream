@@ -109,7 +109,9 @@ impl AppView {
                             .iter()
                             .take(if group.is_some() { 1 } else { colors.len() })
                     {
-                        if source.chip == Chip::Vsu && color_channel == 5 {
+                        if (source.chip == Chip::Vsu && color_channel == 5)
+                            || (source.chip == Chip::GbDmg && color_channel == 3)
+                        {
                             continue;
                         }
                         let hidden = self
@@ -146,6 +148,7 @@ impl AppView {
                     }
                     let label = if (source.chip == Chip::Sn76489 && channel == 3)
                         || (source.chip == Chip::Vsu && channel == 5)
+                        || (source.chip == Chip::GbDmg && channel == 3)
                     {
                         "Noise".to_string()
                     } else if source.chip == Chip::Ymf271 {
@@ -222,7 +225,7 @@ impl AppView {
                                     .h(px(25.))
                                     .flex_shrink_0()
                                     .p_0()
-                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey) {
+                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey | Chip::GbDmg) {
                                         "Toggle channel mute (effective on newly generated audio)"
                                     } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"
@@ -264,7 +267,7 @@ impl AppView {
                                     .h(px(25.))
                                     .flex_shrink_0()
                                     .p_0()
-                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey) {
+                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey | Chip::GbDmg) {
                                         "Toggle channel solo (effective on newly generated audio)"
                                     } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"

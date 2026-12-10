@@ -594,7 +594,7 @@ pub fn tracked_chip(chip: &chipstream::sequencer::Chip) -> Option<(u8, u8)> {
     } else if matches!(chip, chipstream::sequencer::Chip::Pokey) {
         Some((POKEY_INDEX, 4))
     } else if matches!(chip, chipstream::sequencer::Chip::GbDmg) {
-        Some((GB_DMG_INDEX, 3))
+        Some((GB_DMG_INDEX, 4))
     } else if matches!(chip, chipstream::sequencer::Chip::NesApu) {
         Some((NES_APU_INDEX, 6))
     } else if matches!(chip, chipstream::sequencer::Chip::Ymf271) {
@@ -1149,9 +1149,9 @@ pub fn view(
 #[cfg(test)]
 mod tests {
     use super::{
-        AY8910_INDEX, MAX_NOTES, Note, PianoRoll, RollMode, RollProjection, SN76489_INDEX,
-        SPECTRUM_BINS, SPECTRUM_FFT_SIZE, SPECTRUM_MAX_HZ, SpectrumMonitor, WONDERSWAN_INDEX,
-        YMF271_INDEX, active_key_colors, channel_color, frequency_to_pitch,
+        AY8910_INDEX, GB_DMG_INDEX, MAX_NOTES, Note, PianoRoll, RollMode, RollProjection,
+        SN76489_INDEX, SPECTRUM_BINS, SPECTRUM_FFT_SIZE, SPECTRUM_MAX_HZ, SpectrumMonitor,
+        WONDERSWAN_INDEX, YMF271_INDEX, active_key_colors, channel_color, frequency_to_pitch,
         interpolate_spectrum_gaps, is_pcm_spectrum_output, key_position, note_color, note_depths,
         ordered_notes, source_color_index, spectrum_bin, tracked_chip,
     };
@@ -1327,6 +1327,10 @@ mod tests {
         assert_eq!(
             tracked_chip(&chipstream::sequencer::Chip::WonderSwan),
             Some((WONDERSWAN_INDEX, 4))
+        );
+        assert_eq!(
+            tracked_chip(&chipstream::sequencer::Chip::GbDmg),
+            Some((GB_DMG_INDEX, 4))
         );
         assert_eq!(
             source_color_index(WONDERSWAN_INDEX, 0),

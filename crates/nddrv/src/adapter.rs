@@ -4,8 +4,8 @@ use crate::routing::{Adapter, ChipInstance, RoutingPlan, SoftwareTarget, Source,
 use std::sync::Arc;
 
 use chipstream::chip::{
-    Ay8910, ChipError, ChipRegisterWrite, Huc6280, Pokey, SampleRate, SoundChip, SoundChipState,
-    Vsu, YmfmChip,
+    Ay8910, ChipError, ChipRegisterWrite, GbDmg, Huc6280, Pokey, SampleRate, SoundChip,
+    SoundChipState, Vsu, YmfmChip,
 };
 use chipstream::sequencer::{
     Ay8910Settings, Chip, ChipFactoryConfig, ChipFactoryRegistry, Instance,
@@ -114,6 +114,14 @@ impl ChannelMuteOutput for Pokey {
     }
 }
 
+impl ChannelMuteOutput for GbDmg {
+    const CHANNEL_COUNT: u8 = 4;
+
+    fn set_channel_mute_mask(&mut self, mask: u8) {
+        GbDmg::set_channel_mute_mask(self, mask);
+    }
+}
+
 struct MutedChip<C> {
     chip: C,
     instance: Instance,
@@ -208,10 +216,80 @@ pub fn register_pokey_mute(factories: &mut ChipFactoryRegistry, mute: Arc<Channe
     });
 }
 
+pub fn register_gb_dmg_mute(factories: &mut ChipFactoryRegistry, mute: Arc<ChannelMute>) {
+    factories.register_fallback(Chip::GbDmg, move |config| {
+        Ok(Box::new(MutedChip {
+            chip: GbDmg::new(config.clock())?,
+            instance: config.instance(),
+            mute: Arc::clone(&mute),
+        }))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soundlog::chip::{Huc6280Spec, PokeySpec, VsuSpec};
+    use soundlog::chip::{GbDmgSpec, Huc6280Spec, PokeySpec, VsuSpec};
+
+    #[test]
+    fn gb_dmg_mute_changes_output_without_writes_and_preserves_playback_state() {
+        let mute = Arc::new(ChannelMute::default());
+        let mut chip = MutedChip {
+            chip: GbDmg::new(4_194_304).unwrap(),
+            instance: Instance::Secondary,
+            mute: Arc::clone(&mute),
+        };
+        for (register, value) in [
+            (0x16, 0x80),
+            (0x14, 0x77),
+            (0x15, 0x99),
+            (0x01, 0x80),
+            (0x02, 0xf0),
+            (0x03, 0x80),
+            (0x04, 0x87),
+            (0x10, 0),
+            (0x11, 0xf0),
+            (0x12, 0x34),
+            (0x13, 0x80),
+        ] {
+            chip.chip.write(GbDmgSpec { register, value }).unwrap();
+        }
+        let mut reference = chip.chip.clone();
+        let mut output = [0; 1024];
+        let mut expected = [0; 1024];
+        assert!(mute.set_muted(&Chip::GbDmg, Instance::Primary, 0, true));
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+        assert!(output.iter().any(|&value| value != 0));
+        assert!(!mute.set_muted(&Chip::GbDmg, Instance::Secondary, 4, true));
+
+        assert!(mute.set_soloed(&Chip::GbDmg, Instance::Secondary, 3, true));
+        let mut solo = chip.chip.clone();
+        solo.set_channel_mute_mask(0b0111);
+        chip.generate(&mut output).unwrap();
+        solo.generate(&mut expected).unwrap();
+        reference.generate(&mut [0; 1024]).unwrap();
+        assert_eq!(output, expected);
+        assert!(output.iter().any(|&value| value != 0));
+        assert!(mute.set_soloed(&Chip::GbDmg, Instance::Secondary, 3, false));
+
+        assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, 0, true));
+        let snapshot = chip.save_state().unwrap();
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert!(output.iter().all(|&value| value == 0));
+        assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, 0, false));
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+
+        chip.restore_state(snapshot.as_ref()).unwrap();
+        assert!(mute.set_muted(&Chip::GbDmg, Instance::Secondary, 0, true));
+        assert!(mute.set_muted(&Chip::GbDmg, Instance::Secondary, 3, true));
+        chip.generate(&mut output).unwrap();
+        assert!(output.iter().all(|&value| value == 0));
+    }
 
     #[test]
     fn pokey_mute_changes_output_without_writes_and_preserves_playback_state() {
