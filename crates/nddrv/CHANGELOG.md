@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.0.0 (unreleased)
 
 - Add a Diagnostics settings page with copyable configuration and device information.
 - Document configuration and library cache locations for each platform.
