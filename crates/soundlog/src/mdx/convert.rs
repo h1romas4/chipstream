@@ -190,7 +190,8 @@ pub struct MdxToVgmOptions {
     /// Maximum elapsed playback ticks between shared song-loop boundaries,
     /// including synchronization waits. A boundary is reached after every
     /// active track has looped or ended. Finite nested repeats do not reset it.
-    /// Applies to eager conversion and lazy streaming; `None` disables it.
+    /// Applies to eager conversion and lazy streaming; `None` disables the
+    /// limit but still resets the counter at shared song-loop boundaries.
     /// Default: 100,000 ticks, about 17 minutes 4 seconds at tempo `t120`.
     pub max_ticks: Option<u32>,
     /// Maximum MDX commands executed across all tracks without advancing
@@ -1352,7 +1353,7 @@ struct PlaybackTimingState {
     /// Fractional VGM samples owed after converting elapsed tick time at the
     /// configured output sample rate.
     sample_remainder: u32,
-    /// Number of elapsed MDX ticks in this playback.
+    /// MDX ticks elapsed since playback started or the last shared song loop.
     elapsed_ticks: u32,
     /// Commands executed since the most recent elapsed tick.
     commands_since_tick: u32,
@@ -3762,6 +3763,37 @@ mod tests {
         timing.elapsed_ticks = u32::MAX;
         timing.advance_tick();
         assert_eq!(timing.elapsed_ticks, u32::MAX);
+    }
+
+    #[test]
+    fn unlimited_tick_counter_resets_only_after_all_active_tracks_loop() {
+        let mut builder = MdxBuilder::new();
+        for (track, ticks) in [(0, 1), (1, 3)] {
+            builder
+                .add_mdx_command(track, MdxRest { ticks })
+                .add_mdx_command(
+                    track,
+                    MdxCommand::EndOfTrackLoop(crate::mdx::command::MdxRelativeOffset {
+                        opcode: 0xf1,
+                        offset: -4,
+                    }),
+                );
+        }
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let options = MdxToVgmOptions {
+            loop_count: None,
+            max_ticks: None,
+            ..Default::default()
+        };
+        let mut generator = MdxVgmGenerator::new(package, options, false);
+        generator.playback.timing.elapsed_ticks = u32::MAX - 1;
+        for expected in [u32::MAX, u32::MAX, u32::MAX, 1, 2, 3, 1] {
+            assert!(generator.run_step().unwrap());
+            assert_eq!(generator.playback.timing.elapsed_ticks, expected);
+        }
     }
 
     fn playback_state(pcm_mode: MdxPcmMode, adpcm_mode: AdpcmMode) -> PlaybackState<MdxPackage> {
