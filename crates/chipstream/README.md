@@ -282,26 +282,21 @@ let config = GeneratorConfig {
 # let _ = config;
 ```
 
-Defaults match soundlog: 100,000 commands without time progress, 1,000,000
-DAC steps per positive wait, 32 MiB of accumulated raw and decoded data-block
-bytes, and 256 data blocks. `None` disables the optional limits; zero rejects
-commands, DAC steps, data-block bytes, or data blocks respectively.
-Exceeding a limit returns a parsing error and stops
-playback. These settings also apply to custom-generator duration scans and
-checkpoint reconstruction. They do not limit allocations or execution time
-inside the generator itself. The soundlog input-buffer limit only applies to
-chunk-fed input and does not apply to generators.
+Defaults: 100,000 commands without time progress, 1,000,000 DAC steps per
+positive wait, 32 MiB of raw and decoded data-block bytes, and 256 blocks.
+`None` disables an optional limit; zero sets a zero allowance. Exceeding a
+limit stops playback with a parsing error. These limits also apply to duration
+scans and checkpoint reconstruction, but not to work inside the generator.
+The soundlog input-buffer limit applies only to chunk-fed input.
 
 #### Custom generator loop boundaries and fade
 
-For a fade at a custom generator's selected loop boundary, share a fresh
+For loop-boundary fades, share a fresh
 [`GeneratorLoopMarker`](sequencer::GeneratorLoopMarker) between the generator
-and `GeneratorConfig`. The generator controls its own loop count, reports the
-selected boundary in absolute 44,100 Hz samples, and continues producing
-commands for the fade. It may report the boundary ahead of time, but must do so
-before the stream has passed it. A natural ending may end the fade early.
-Marker observation can precede returned PCM; it is not a device playback
-position.
+and `GeneratorConfig`. The generator controls looping, reports the boundary
+in absolute 44,100 Hz samples before the stream passes it, and continues
+generating commands for the fade. A natural ending may stop the fade early.
+Marker observation may precede PCM output and is not a device playback position.
 
 ```rust
 use std::time::Duration;
@@ -397,24 +392,21 @@ while player.render()?.is_some() {}
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Events use absolute 44,100 Hz source samples as `u32`, in nondecreasing order.
-The maximum event timestamp is about 27 hours. MDX sequencers use an observer
-even without a registered callback and return `MdxConvertError::SamplePositionOverflow`
-if that generated position is exceeded. Send
-them synchronously before their source time is consumed; a late event or more
-than 4096 pending events fails playback. Events at the same sample keep their
-order. Their relative order with chip-write callbacks is unspecified. The
-callback receives the corresponding sequencer output frame before `render`
-returns, not the device playback position. At the final frame an event is
-delivered even if there is no final PCM block; events beyond the end are
-discarded.
+Events use nondecreasing absolute 44,100 Hz `u32` source samples (about 27 hours
+maximum). Send them synchronously before their source time is consumed: late
+events or more than 4096 pending events fail playback. Same-sample events keep
+their order; ordering relative to chip-write callbacks is unspecified.
 
-Seeking discards events before the target frame, retaining events at the target.
-Checkpoints preserve pending events and suppress notifications during generator
-reconstruction, but do not save callback state external to the sequencer. Other
-generator side effects still occur during reconstruction.
-With the `mdx` feature, `MdxSequencer::on_execution` uses the same delivery
-rules and reports MDX track and command indices.
+Callbacks receive output frames before `render` returns, not device playback
+positions. Final-frame events are delivered even without a final PCM block;
+later events are discarded. Seeking discards events before the target, but
+retains those at it. Checkpoints preserve pending events and suppress replayed
+notifications, but not other generator side effects or external callback state.
+
+With the `mdx` feature, `MdxSequencer::on_execution` follows these rules and
+reports track and command indices. MDX tracks the generated position even
+without a callback, returning `MdxConvertError::SamplePositionOverflow` on
+overflow.
 
 ### Playback options
 
@@ -476,42 +468,36 @@ For VGM, [`new`](sequencer::VgmSequencer::new) accepts a parsed document,
 while [`from_vgm`](sequencer::VgmSequencer::from_vgm) accepts file bytes.
 Both have `_with_factories` variants for custom chip factories.
 
-`None` as the loop count allows unlimited looping. MDX and S98 tick limits
-and the XGM frame limit reset at song-loop boundaries. For MDX, all active
-tracks must have looped or ended; finite nested repeats do not reset the limit.
-Other resource limits remain active. XGM track indices are zero-based.
-S98's generated sample position also accumulates across loops and returns
-`S98PlaybackError::TimeOverflow` beyond `u32::MAX` samples (about 27 hours at
-44.1 kHz), including when the loop count is unlimited.
-XGM has the same cumulative sample limit and returns
-`ParseError::DataInconsistency` if it is exceeded.
+`None` allows unlimited looping, subject to resource limits. MDX and S98 tick
+limits and the XGM frame limit reset at song-loop boundaries. MDX waits for all
+active tracks to loop or end; finite nested repeats do not reset the limit.
+XGM track indices are zero-based.
 
-PDX lookup is the caller's responsibility. Omitting PDX disables the PCM path
-even when the MDX names a PDX.
+S98 and XGM sample positions accumulate across loops, including unlimited
+loops. Beyond `u32::MAX` samples (about 27 hours at 44.1 kHz), they return
+`S98PlaybackError::TimeOverflow` and `ParseError::DataInconsistency` respectively.
 
-The [`measure_vgm_duration_frames`](sequencer::measure_vgm_duration_frames),
-[`measure_mdx_duration_frames`], and [`measure_xgm_duration_frames`]
-functions take the same options as their respective sequencers and return
-[`PlaybackDuration::Finite`](sequencer::PlaybackDuration::Finite), `Unbounded`,
-or `Unknown`. Scans are bounded: an MDX loop that exceeds the scan limit, or a
-duration exceeding `u32::MAX` output frames, is `Unknown`. Playback itself is
-not limited by this measurement.
+The caller resolves PDX files; omitting PDX disables MDX PCM playback.
+
+[`measure_vgm_duration_frames`](sequencer::measure_vgm_duration_frames),
+[`measure_mdx_duration_frames`], and [`measure_xgm_duration_frames`] use their
+sequencers' options and return [`PlaybackDuration::Finite`](sequencer::PlaybackDuration::Finite),
+`Unbounded`, or `Unknown`. An MDX loop exceeding the scan limit or a duration
+exceeding `u32::MAX` output frames is `Unknown`; these limits do not affect playback.
 
 ### Seeking
 
-Use [`checkpoint()`](sequencer::VgmSequencer::checkpoint) to save a position,
-then [`seek_to_frame()`](sequencer::VgmSequencer::seek_to_frame) with that
-checkpoint and a target at or after it. The target is an absolute PCM frame
-at the configured output rate, counting from playback start across loops.
-The next `render()` starts at that exact frame, even when it falls inside
-a block. Soundlog's [`seek_to_sample()`](soundlog::VgmStream::seek_to_sample)
-instead seeks on the command timeline and can overshoot by consuming a whole wait.
+Use [`checkpoint()`](sequencer::VgmSequencer::checkpoint) and
+[`seek_to_frame()`](sequencer::VgmSequencer::seek_to_frame) to seek to an
+absolute output PCM frame at or after the checkpoint, counting across loops.
+The next `render()` starts exactly there. Soundlog's
+[`seek_to_sample()`](soundlog::VgmStream::seek_to_sample) instead follows the
+command timeline and may overshoot a wait.
 
-Checkpoints belong to the sequencer that created them; support depends on
-the source and chip backends. A failed checkpoint restore makes the sequencer
-unusable. A cancelled seek leaves it at the position reached so far.
-Write notifications for skipped frames are not delivered. The host should
-discard audio queued for the old position when resuming after a seek.
+Checkpoints belong to their sequencer and require source and backend support.
+A failed restore invalidates the sequencer; cancellation leaves it at the
+reached position. Skipped write notifications are discarded, and the host
+should discard audio queued for the old position.
 
 ### Gain control
 
