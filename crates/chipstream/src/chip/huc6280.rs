@@ -31,6 +31,7 @@ struct Channel {
 #[derive(Clone)]
 pub struct Huc6280 {
     clock: u32,
+    channel_mute_mask: u8,
     selected: u8,
     enabled: u8,
     balance: u8,
@@ -55,6 +56,7 @@ impl Huc6280 {
         }
         let mut chip = Self {
             clock,
+            channel_mute_mask: 0,
             selected: 0,
             enabled: 0,
             balance: 0,
@@ -65,6 +67,15 @@ impl Huc6280 {
         };
         chip.reset();
         Ok(chip)
+    }
+
+    /// Mute individual channels in the output mix without stopping their state.
+    ///
+    /// Bits 0–5 select channels 1–6, including DDA and noise output. Changes
+    /// affect the next generated samples. Reset clears the mask and snapshots
+    /// include it.
+    pub fn set_channel_mute_mask(&mut self, mask: u8) {
+        self.channel_mute_mask = mask & 0x3f;
     }
 
     fn write_register(&mut self, register: u8, value: u8) {
@@ -178,8 +189,10 @@ impl Huc6280 {
                 };
                 Self::step_wave(channel, period)
             };
-            for side in 0..2 {
-                output[side] += self.volume[usize::from(levels[side].min(31))] * (data - 16);
+            if self.channel_mute_mask & (1 << index) == 0 {
+                for side in 0..2 {
+                    output[side] += self.volume[usize::from(levels[side].min(31))] * (data - 16);
+                }
             }
         }
         output
@@ -223,6 +236,7 @@ impl SoundChip for Huc6280 {
     }
 
     fn reset(&mut self) {
+        self.channel_mute_mask = 0;
         for (index, channel) in self.channels[..6].iter_mut().enumerate() {
             channel.index = 0;
             if index >= 4 {

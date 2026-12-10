@@ -3034,6 +3034,7 @@ fn run_inner(
             crate::adapter::AdapterMode::Playback,
         );
         crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
         let sequencer = Sequencer::for_playback_with_settings(
             path,
             config.sample_rate,
@@ -3056,6 +3057,7 @@ fn run_inner(
             crate::adapter::AdapterMode::Playback,
         );
         crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
         (
             Sequencer::for_playback_with_settings(
                 path,
@@ -4568,16 +4570,25 @@ mod tests {
 
     #[test]
     fn channel_mute_and_solo_isolate_wavetable_voices() {
-        use soundlog::chip::{Saa1099Spec, Scc1Spec, VsuSpec, WonderSwanRegSpec, WonderSwanSpec};
+        use soundlog::chip::{
+            Huc6280Spec, Saa1099Spec, Scc1Spec, VsuSpec, WonderSwanRegSpec, WonderSwanSpec,
+        };
         use soundlog::vgm::command::WaitSamples;
 
-        for chip in [Chip::K051649, Chip::Saa1099, Chip::WonderSwan, Chip::Vsu] {
+        for chip in [
+            Chip::K051649,
+            Chip::Saa1099,
+            Chip::WonderSwan,
+            Chip::Vsu,
+            Chip::Huc6280,
+        ] {
             let mut builder = soundlog::vgm::VgmBuilder::new();
             let clock = match chip {
                 Chip::K051649 => 3_579_545,
                 Chip::Saa1099 => 8_000_000,
                 Chip::WonderSwan => 3_072_000,
                 Chip::Vsu => 5_000_000,
+                Chip::Huc6280 => 3_579_545,
                 _ => unreachable!(),
             };
             builder.register_chip(chip.clone(), Instance::Primary, clock);
@@ -4674,6 +4685,37 @@ mod tests {
                         }
                     }
                 }
+                Chip::Huc6280 => {
+                    builder.add_chip_write(
+                        Instance::Primary,
+                        Huc6280Spec {
+                            register: 1,
+                            value: 0xff,
+                        },
+                    );
+                    for channel in 0..2 {
+                        builder.add_chip_write(
+                            Instance::Primary,
+                            Huc6280Spec {
+                                register: 0,
+                                value: channel,
+                            },
+                        );
+                        for index in 0..32 {
+                            builder.add_chip_write(
+                                Instance::Primary,
+                                Huc6280Spec {
+                                    register: 6,
+                                    value: if index < 16 { 31 } else { 0 },
+                                },
+                            );
+                        }
+                        for (register, value) in [(2, 20 + channel * 30), (5, 0xff), (4, 0x9f)] {
+                            builder
+                                .add_chip_write(Instance::Primary, Huc6280Spec { register, value });
+                        }
+                    }
+                }
                 _ => unreachable!(),
             }
             builder.add_vgm_command(WaitSamples(4_410));
@@ -4688,6 +4730,7 @@ mod tests {
                 }
                 let mut factories = ChipFactoryRegistry::new();
                 crate::adapter::register_vsu_mute(&mut factories, Arc::clone(&mute));
+                crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&mute));
                 let mut player = Sequencer::Vgm(
                     VgmSequencer::from_vgm_with_factories(
                         data.as_slice(),
@@ -4714,6 +4757,62 @@ mod tests {
             assert_eq!(first, render(None, Some(0)), "{chip:?}");
             assert_eq!(second, render(None, Some(1)), "{chip:?}");
         }
+    }
+
+    #[test]
+    fn huc6280_mute_and_solo_isolate_dda_and_secondary_noise() {
+        use soundlog::chip::Huc6280Spec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        for instance in [Instance::Primary, Instance::Secondary] {
+            builder.register_chip(Chip::Huc6280, instance, 3_579_545);
+            let writes: &[(u8, u8)] = if instance == Instance::Primary {
+                &[(1, 0xff), (0, 0), (5, 0xff), (4, 0xdf), (6, 31)]
+            } else {
+                &[(1, 0xff), (0, 4), (5, 0xff), (7, 0x9f), (4, 0x9f)]
+            };
+            for &(register, value) in writes {
+                builder.add_chip_write(instance, Huc6280Spec { register, value });
+            }
+        }
+        builder.add_vgm_command(WaitSamples(2_205));
+        let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        let render = |muted: Option<(Instance, u8)>, soloed: Option<(Instance, u8)>| {
+            let mute = Arc::new(ChannelMute::default());
+            if let Some((instance, channel)) = muted {
+                assert!(mute.set_muted(&Chip::Huc6280, instance, channel, true));
+            }
+            if let Some((instance, channel)) = soloed {
+                assert!(mute.set_soloed(&Chip::Huc6280, instance, channel, true));
+            }
+            let mut factories = ChipFactoryRegistry::new();
+            crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&mute));
+            let mut player = Sequencer::Vgm(
+                VgmSequencer::from_vgm_with_factories(
+                    data.as_slice(),
+                    44_100,
+                    1024,
+                    Default::default(),
+                    factories,
+                )
+                .unwrap(),
+            );
+            player.filter_channel_mutes(mute);
+            let mut frames = Vec::new();
+            while let Some(block) = player.render().unwrap() {
+                frames.extend_from_slice(block.frames());
+            }
+            frames
+        };
+        let both = render(None, None);
+        let dda = render(Some((Instance::Secondary, 4)), None);
+        let noise = render(Some((Instance::Primary, 0)), None);
+        assert_ne!(both, dda);
+        assert_ne!(both, noise);
+        assert_ne!(dda, noise);
+        assert_eq!(dda, render(None, Some((Instance::Primary, 0))));
+        assert_eq!(noise, render(None, Some((Instance::Secondary, 4))));
     }
 
     #[test]

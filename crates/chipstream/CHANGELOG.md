@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `Huc6280::set_channel_mute_mask` to mute wavetable, DDA, and noise output
+  without interrupting channel or LFO state. Snapshots preserve the mask; reset
+  clears it.
 - Add `Vsu::set_channel_mute_mask` to mute wavetable and noise channels in the
   output mix without interrupting their internal state. Snapshots preserve the
   mask; reset clears it.

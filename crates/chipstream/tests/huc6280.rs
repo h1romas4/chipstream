@@ -82,6 +82,71 @@ fn noise_lfo_and_snapshot_match_mame_counters() {
 }
 
 #[test]
+fn channel_mute_preserves_waveform_dda_noise_and_snapshots() {
+    for channel in 0..6 {
+        for mode in 0..if channel >= 4 { 3 } else { 2 } {
+            let mut reference = Huc6280::new(3_579_545).unwrap();
+            waveform(&mut reference, channel, |i| if i < 16 { 31 } else { 0 });
+            for (register, value) in [(1, 0xff), (2, 4), (5, 0xff)] {
+                write(&mut reference, register, value);
+            }
+            if mode == 2 {
+                write(&mut reference, 7, 0x9f);
+            }
+            write(&mut reference, 4, if mode == 1 { 0xdf } else { 0x9f });
+            if mode == 1 {
+                write(&mut reference, 6, 31);
+            }
+            let mut muted = reference.clone();
+            muted.set_channel_mute_mask(1 << channel);
+            let mut actual = [0; 512];
+            let mut expected = [0; 512];
+            muted.generate(&mut actual).unwrap();
+            reference.generate(&mut expected).unwrap();
+            assert!(actual.iter().all(|&sample| sample == 0));
+            assert!(expected.iter().any(|&sample| sample != 0));
+
+            let snapshot = muted.save_state().unwrap();
+            muted.set_channel_mute_mask(0xc0);
+            muted.generate(&mut actual).unwrap();
+            reference.generate(&mut expected).unwrap();
+            assert_eq!(actual, expected);
+
+            muted.restore_state(snapshot.as_ref()).unwrap();
+            muted.generate(&mut actual).unwrap();
+            assert!(actual.iter().all(|&sample| sample == 0));
+            muted.reset();
+            muted.generate(&mut actual).unwrap();
+            assert!(actual.iter().any(|&sample| sample != 0));
+        }
+    }
+}
+
+#[test]
+fn muting_lfo_source_preserves_modulation() {
+    let mut muted = Huc6280::new(3_579_545).unwrap();
+    for channel in 0..2 {
+        waveform(&mut muted, channel, |i| if i < 16 { 31 } else { 0 });
+        for (register, value) in [(2, 2), (5, 0xff), (4, 0x9f)] {
+            write(&mut muted, register, value);
+        }
+    }
+    for (register, value) in [(1, 0xff), (8, 1), (9, 1)] {
+        write(&mut muted, register, value);
+    }
+    let mut reference = muted.clone();
+    write(&mut reference, 0, 1);
+    write(&mut reference, 5, 0);
+    muted.set_channel_mute_mask(2);
+    let mut actual = [0; 1024];
+    let mut expected = [0; 1024];
+    muted.generate(&mut actual).unwrap();
+    reference.generate(&mut expected).unwrap();
+    assert!(actual.iter().any(|&sample| sample != 0));
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn errors_and_nonexistent_channels_are_isolated() {
     assert!(Huc6280::new(0).is_err());
     let mut chip = Huc6280::new(3_579_545).unwrap();

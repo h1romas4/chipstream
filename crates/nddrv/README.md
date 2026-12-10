@@ -257,15 +257,15 @@ not simulated, and envelope-enabled tones are treated as active.
 | SAA1099 | 6 tone | 6 channels |
 | WonderSwan | 4 wavetable | 4 channels |
 | VSU | 5 wavetable | 5 wavetable + noise |
-| HuC6280 | 6 wavetable | Not supported |
+| HuC6280 | 6 wavetable | 6 channels, including DDA and noise |
 | POKEY | 4 tone | Not supported |
 | Game Boy DMG | 2 pulse + 1 wave | Not supported |
 | NES APU / FDS | 2 pulse + triangle + FDS | Not supported |
 | YMF271 | FM voices, up to 48 physical slots | FM and PCM voices; slots are grouped by synchronization mode |
 | Other chips | Not supported | Not supported |
 
-For VSU, mute and solo affect newly generated audio without waiting for a
-register write; already buffered audio may still be heard. For the other
+For VSU and HuC6280, mute and solo affect newly generated audio without waiting
+for a register write; already buffered audio may still be heard. For the other
 supported chips, they apply to subsequent key-on or volume writes, not
 immediately to already sounding notes. Solo affects supported channels only.
 The PCM and ADPCM parts of other FM chips are not controlled. NanoDrive

@@ -4,7 +4,8 @@ use crate::routing::{Adapter, ChipInstance, RoutingPlan, SoftwareTarget, Source,
 use std::sync::Arc;
 
 use chipstream::chip::{
-    Ay8910, ChipError, ChipRegisterWrite, SampleRate, SoundChip, SoundChipState, Vsu, YmfmChip,
+    Ay8910, ChipError, ChipRegisterWrite, Huc6280, SampleRate, SoundChip, SoundChipState, Vsu,
+    YmfmChip,
 };
 use chipstream::sequencer::{
     Ay8910Settings, Chip, ChipFactoryConfig, ChipFactoryRegistry, Instance,
@@ -84,13 +85,29 @@ fn ym2149_backend(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, Chip
     Ok(Box::new(YmfmChip::new_ym2149(config.clock(), divide)?))
 }
 
-struct MutedVsu {
-    chip: Vsu,
+trait ChannelMuteOutput: SoundChip {
+    fn set_channel_mute_mask(&mut self, mask: u8);
+}
+
+impl ChannelMuteOutput for Vsu {
+    fn set_channel_mute_mask(&mut self, mask: u8) {
+        Vsu::set_channel_mute_mask(self, mask);
+    }
+}
+
+impl ChannelMuteOutput for Huc6280 {
+    fn set_channel_mute_mask(&mut self, mask: u8) {
+        Huc6280::set_channel_mute_mask(self, mask);
+    }
+}
+
+struct MutedChip<C> {
+    chip: C,
     instance: Instance,
     mute: Arc<ChannelMute>,
 }
 
-impl SoundChip for MutedVsu {
+impl<C: ChannelMuteOutput> SoundChip for MutedChip<C> {
     fn chip_type(&self) -> &Chip {
         self.chip.chip_type()
     }
@@ -126,7 +143,7 @@ impl SoundChip for MutedVsu {
         for channel in 0..6 {
             if self
                 .mute
-                .is_effectively_muted(&Chip::Vsu, self.instance, channel)
+                .is_effectively_muted(self.chip.chip_type(), self.instance, channel)
             {
                 mask |= 1 << channel;
             }
@@ -150,8 +167,18 @@ impl SoundChip for MutedVsu {
 
 pub fn register_vsu_mute(factories: &mut ChipFactoryRegistry, mute: Arc<ChannelMute>) {
     factories.register_fallback(Chip::Vsu, move |config| {
-        Ok(Box::new(MutedVsu {
+        Ok(Box::new(MutedChip {
             chip: Vsu::new(config.clock())?,
+            instance: config.instance(),
+            mute: Arc::clone(&mute),
+        }))
+    });
+}
+
+pub fn register_huc6280_mute(factories: &mut ChipFactoryRegistry, mute: Arc<ChannelMute>) {
+    factories.register_fallback(Chip::Huc6280, move |config| {
+        Ok(Box::new(MutedChip {
+            chip: Huc6280::new(config.clock())?,
             instance: config.instance(),
             mute: Arc::clone(&mute),
         }))
@@ -161,12 +188,82 @@ pub fn register_vsu_mute(factories: &mut ChipFactoryRegistry, mute: Arc<ChannelM
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soundlog::chip::VsuSpec;
+    use soundlog::chip::{Huc6280Spec, VsuSpec};
+
+    #[test]
+    fn huc6280_mute_changes_output_without_writes_and_preserves_playback_state() {
+        let mute = Arc::new(ChannelMute::default());
+        let mut chip = MutedChip {
+            chip: Huc6280::new(3_579_545).unwrap(),
+            instance: Instance::Secondary,
+            mute: Arc::clone(&mute),
+        };
+        chip.chip
+            .write(Huc6280Spec {
+                register: 1,
+                value: 0xff,
+            })
+            .unwrap();
+        for channel in 0..6 {
+            chip.chip
+                .write(Huc6280Spec {
+                    register: 0,
+                    value: channel,
+                })
+                .unwrap();
+            for index in 0..32 {
+                chip.chip
+                    .write(Huc6280Spec {
+                        register: 6,
+                        value: if index < 16 { 31 } else { 0 },
+                    })
+                    .unwrap();
+            }
+            for (register, value) in [(2, 4 + channel), (5, 0xff), (4, 0x9f)] {
+                chip.chip.write(Huc6280Spec { register, value }).unwrap();
+            }
+        }
+        let mut reference = chip.chip.clone();
+        let mut output = [0; 1024];
+        let mut expected = [0; 1024];
+        assert!(mute.set_muted(&Chip::Huc6280, Instance::Primary, 0, true));
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+        assert!(output.iter().any(|&value| value != 0));
+
+        assert!(mute.set_soloed(&Chip::Huc6280, Instance::Secondary, 5, true));
+        let mut solo = chip.chip.clone();
+        solo.set_channel_mute_mask(0x1f);
+        chip.generate(&mut output).unwrap();
+        solo.generate(&mut expected).unwrap();
+        reference.generate(&mut [0; 1024]).unwrap();
+        assert_eq!(output, expected);
+        assert!(output.iter().any(|&value| value != 0));
+        assert!(mute.set_soloed(&Chip::Huc6280, Instance::Secondary, 5, false));
+
+        assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, 0, true));
+        let snapshot = chip.save_state().unwrap();
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert!(output.iter().all(|&value| value == 0));
+        assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, 0, false));
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+
+        chip.restore_state(snapshot.as_ref()).unwrap();
+        for channel in 0..6 {
+            assert!(mute.set_muted(&Chip::Huc6280, Instance::Secondary, channel, true));
+        }
+        chip.generate(&mut output).unwrap();
+        assert!(output.iter().all(|&value| value == 0));
+    }
 
     #[test]
     fn vsu_mute_changes_output_without_writes_and_preserves_playback_state() {
         let mute = Arc::new(ChannelMute::default());
-        let mut chip = MutedVsu {
+        let mut chip = MutedChip {
             chip: Vsu::new(5_000_000).unwrap(),
             instance: Instance::Secondary,
             mute: Arc::clone(&mute),
