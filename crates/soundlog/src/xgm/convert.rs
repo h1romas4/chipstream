@@ -22,7 +22,7 @@ pub struct XgmPlaybackOptions {
     /// Number of plays, including the first; `None` does not limit loop count.
     /// Zero is treated as one play. The frame and command limits still apply.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed XGM frames, including repeated frames. Default: 100,000.
+    /// Maximum elapsed XGM frames per traversal; resets on a loop. Default: 100,000.
     /// `None` disables the limit, including for infinite playback.
     pub max_frames: Option<u32>,
     /// Maximum XGM commands between frame waits. Default: 100,000.
@@ -408,6 +408,7 @@ impl VgmCommandGenerator for XgmVgmGenerator {
                         }
                     }
                     self.command_index = *target;
+                    self.frames = 0;
                 }
                 XgmCommand::End => {
                     self.finished = true;

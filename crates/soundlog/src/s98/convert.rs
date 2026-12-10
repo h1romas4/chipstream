@@ -16,7 +16,7 @@ pub struct S98PlaybackOptions {
     /// Number of plays, including the first; `None` repeats indefinitely.
     /// Zero is treated as one play.
     pub loop_count: Option<u32>,
-    /// Maximum total elapsed S98 ticks, including repeats. Default: 100,000,000.
+    /// Maximum elapsed S98 ticks per traversal; resets on a loop. Default: 100,000,000.
     pub max_ticks: Option<u32>,
     /// Maximum source steps without producing a sample wait, including loop
     /// boundaries.
@@ -130,7 +130,7 @@ pub struct S98VgmGenerator {
     index: usize,
     /// Number of song traversals started, including the first traversal.
     plays: u32,
-    /// Source ticks elapsed, used for S98 tick-to-sample conversion.
+    /// Source ticks elapsed since playback started or the last loop.
     ticks: u32,
     /// Current position on the generated 44.1 kHz VGM sample timeline.
     sample: u64,
@@ -367,6 +367,7 @@ impl VgmCommandGenerator for S98VgmGenerator {
                     }
                     self.plays = self.plays.saturating_add(1);
                     self.index = target;
+                    self.ticks = 0;
                     continue;
                 }
                 unreachable!("natural termination is handled before the budget check");

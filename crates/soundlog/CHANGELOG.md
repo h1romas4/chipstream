@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Reset MDX and S98 playback tick limits and the XGM playback frame limit at
+  song-loop boundaries. MDX waits until every active track has looped or ended;
+  finite nested repeats and no-time-progress limits are unchanged.
+
 ### Breaking API Changes
 
 - Change `S98Command::Wait`, `S98PlaybackOptions::max_ticks`,

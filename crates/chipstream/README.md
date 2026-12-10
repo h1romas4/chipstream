@@ -473,8 +473,9 @@ For VGM, [`new`](sequencer::VgmSequencer::new) accepts a parsed document,
 while [`from_vgm`](sequencer::VgmSequencer::from_vgm) accepts file bytes.
 Both have `_with_factories` variants for custom chip factories.
 
-`None` as the loop count allows unlimited looping. For indefinite playback,
-also set `max_ticks` to `None` for MDX or `max_frames` to `None` for XGM.
+`None` as the loop count allows unlimited looping. MDX and S98 tick limits
+and the XGM frame limit reset at song-loop boundaries. For MDX, all active
+tracks must have looped or ended; finite nested repeats do not reset the limit.
 Other resource limits remain active. XGM track indices are zero-based.
 
 PDX lookup is the caller's responsibility. Omitting PDX disables the PCM path

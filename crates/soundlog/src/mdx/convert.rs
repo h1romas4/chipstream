@@ -180,17 +180,18 @@ pub struct MdxToVgmOptions {
     /// `LoopStart`/`LoopEnd` counts are unaffected.
     ///
     /// `None` (default) uses a native VGM loop point for eager conversion when
-    /// possible; lazy streaming repeats internally, subject to `max_ticks`. Eager F1 loops synchronize
+    /// possible; lazy streaming repeats internally. Eager F1 loops synchronize
     /// at a shared boundary, and embedded fadeouts run to completion.
     ///
     /// `Some(n)` emits finite playback without a native loop point. For F1
     /// loops, playback includes the intro and first loop traversal, then makes
     /// `n - 1` further traversals. `Some(0)` is treated as `Some(1)`.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed playback ticks across all song traversals, including
-    /// synchronization waits. Applies to eager conversion and lazy streaming.
-    /// `None` disables the limit. The default is 100,000 ticks, approximately
-    /// 17 minutes 4 seconds at MML tempo `t120` (MDX tempo byte 216).
+    /// Maximum elapsed playback ticks between shared song-loop boundaries,
+    /// including synchronization waits. A boundary is reached after every
+    /// active track has looped or ended. Finite nested repeats do not reset it.
+    /// Applies to eager conversion and lazy streaming; `None` disables it.
+    /// Default: 100,000 ticks, about 17 minutes 4 seconds at tempo `t120`.
     pub max_ticks: Option<u32>,
     /// Maximum MDX commands executed across all tracks without advancing
     /// playback time. The count resets only when a tick of time elapses,
@@ -1390,6 +1391,8 @@ struct SongLoopState {
     jump_repeat_counts: HashMap<(usize, usize), u32>,
     /// Number of F1 boundaries reached by each track in unsynchronized cases.
     track_loop_counts: HashMap<usize, u32>,
+    /// Tracks that have reached a song-loop boundary since the last tick reset.
+    tick_limit_loop_arrivals: HashSet<usize>,
     /// Tracks participating in a synchronized F1 loop.
     synchronized_f1_tracks: HashSet<usize>,
     /// Per-track command indices targeted by each track's F1 loop.
@@ -1707,7 +1710,16 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             self.tracks[track_index].fm.portamento_active = false;
             self.process_commands(track_index, builder)?;
         }
-        Ok(self.complete_synchronized_f1_barrier(builder))
+        let loop_restarted = self.complete_synchronized_f1_barrier(builder);
+        if !self.song_loop.tick_limit_loop_arrivals.is_empty()
+            && self.tracks.iter().enumerate().all(|(track, state)| {
+                !state.active || self.song_loop.tick_limit_loop_arrivals.contains(&track)
+            })
+        {
+            self.timing.elapsed_ticks = 0;
+            self.song_loop.tick_limit_loop_arrivals.clear();
+        }
+        Ok(loop_restarted)
     }
 
     /// Processes a key-off event for the specified track, handling both FM
@@ -2150,9 +2162,19 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                         // F1 is a per-track terminator in MDX. A short PCM
                         // track can loop long before the rest of the song, so
                         // it must not become the global VGM loop point.
+                        if command.offset < 0
+                            && self.resolve_jump_target(track, command.offset)?.is_some()
+                        {
+                            self.song_loop.tick_limit_loop_arrivals.insert(track);
+                        }
                         self.tracks[track].active = false;
                     } else if self.song_loop.mark_native_loop {
-                        self.jump_relative(track, command.offset)?;
+                        if let Some(target) = self.resolve_jump_target(track, command.offset)? {
+                            self.tracks[track].command_index = target;
+                            if command.offset < 0 {
+                                self.song_loop.tick_limit_loop_arrivals.insert(track);
+                            }
+                        }
                     } else {
                         self.take_repeating_jump(track, command.offset, builder)?;
                     }
@@ -2526,10 +2548,12 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                 }
             }
             self.tracks[track].command_index = target_index;
+            self.song_loop.tick_limit_loop_arrivals.insert(track);
             return;
         }
         if self.fadeout.seen || !self.song_loop.mark_native_loop {
             self.tracks[track].command_index = target_index;
+            self.song_loop.tick_limit_loop_arrivals.insert(track);
             return;
         }
         let key = (track, target_index);
@@ -2542,6 +2566,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             .loop_starts
             .insert(key, builder.command_count());
         self.tracks[track].command_index = target_index;
+        self.song_loop.tick_limit_loop_arrivals.insert(track);
     }
 
     /// Resolves `offset` relative to the just-executed command (`Jump`) and
@@ -2598,6 +2623,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             if let Some(marker) = &self.song_loop.continue_at_limit {
                 marker.0.set(true);
                 self.tracks[track].command_index = target_index;
+                self.song_loop.tick_limit_loop_arrivals.insert(track);
             } else {
                 self.song_loop.loop_complete = true;
             }
@@ -2605,6 +2631,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             self.tracks[track].active = false;
         } else {
             self.tracks[track].command_index = target_index;
+            self.song_loop.tick_limit_loop_arrivals.insert(track);
         }
         Ok(())
     }
@@ -2627,6 +2654,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             .entry(track)
             .or_insert(target_index);
         self.song_loop.synchronized_f1_arrivals.insert(track);
+        self.song_loop.tick_limit_loop_arrivals.insert(track);
         self.tracks[track].command_index = target_index;
         self.tracks[track].active = target_index != command_index;
         Ok(())
@@ -2890,7 +2918,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
 /// Execution budgets for a bounded lazy playback check.
 #[derive(Debug, Clone, Copy)]
 pub struct MdxPlaybackCheckLimits {
-    /// Maximum playback ticks, including ticks spent waiting for synchronization.
+    /// Maximum total check ticks, including synchronization waits and repeats.
     pub max_ticks: u32,
     /// Maximum MDX commands executed across all tracks and repeats.
     pub max_commands: u32,

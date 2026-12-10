@@ -62,7 +62,7 @@ pub struct MdxSequencerOptions {
     pub okim6258_clock: u32,
     /// ADPCM processing mode.
     pub adpcm_mode: AdpcmMode,
-    /// Maximum elapsed driver ticks; `None` disables the limit.
+    /// Maximum driver ticks between shared song-loop boundaries; `None` disables it.
     pub max_ticks: Option<u32>,
     /// Maximum commands per tick; `None` disables the limit.
     pub max_commands_per_tick: Option<u32>,
@@ -226,7 +226,8 @@ impl<'a> MdxSequencer<'a> {
     ///
     /// The MDX driver applies `playback.loop_count`: `Some(n)` selects `n`
     /// traversals, with zero treated as one. Finite nested repeats are
-    /// unaffected. Set `max_ticks` to `None` for an indefinite loop.
+    /// unaffected. The tick limit resets when all active tracks have looped
+    /// or ended; `None` disables that limit.
     ///
     /// Fade starts at the selected loop boundary, shared by synchronized F1
     /// tracks, and playback continues during the fade. Embedded fades or

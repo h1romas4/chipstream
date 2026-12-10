@@ -21,7 +21,8 @@ pub struct XgmSequencerOptions {
     pub playback: PlaybackOptions,
     /// Zero-based track index.
     pub track: usize,
-    /// Maximum total XGM frames, including loops and fade; `None` disables the limit.
+    /// Maximum XGM frames per traversal, including during fade; resets on a loop.
+    /// `None` disables the limit.
     pub max_frames: Option<u32>,
     /// Maximum XGM commands between frame waits; `None` disables the limit.
     pub max_commands_per_frame: Option<u32>,
@@ -67,7 +68,7 @@ pub(super) fn xgm_generator(
 ///
 /// Playback and PCM mixing follow soundlog's XGM generator. A finite loop
 /// count with a nonzero fade continues from the loop boundary while fading.
-/// Set `max_frames` to `None` for playback without a total frame limit.
+/// `max_frames` limits each traversal and resets at a loop boundary.
 /// Rendering and checkpoint restoration may allocate and are not real-time safe.
 pub struct XgmSequencer<'a> {
     player: VgmSequencer<'a>,

@@ -237,7 +237,7 @@ fn fractional_waits_and_loop_events_preserve_timeline() {
     header.timer_numerator = 1;
     let mut builder = S98Builder::new(header);
     builder.mark_loop();
-    for _ in 0..10 {
+    for _ in 0..3 {
         builder.push(S98Command::Wait(1));
     }
     let document = builder.finalize().unwrap();
@@ -246,7 +246,8 @@ fn fractional_waits_and_loop_events_preserve_timeline() {
     let mut generator = S98VgmGenerator::new(
         document,
         S98PlaybackOptions {
-            loop_count: Some(3),
+            loop_count: Some(10),
+            max_ticks: Some(3),
             ..Default::default()
         },
     )
@@ -262,8 +263,8 @@ fn fractional_waits_and_loop_events_preserve_timeline() {
         }
     }
     assert_eq!(waits.iter().map(|&x| u64::from(x)).sum::<u64>(), 1323);
-    assert_eq!(events.borrow()[10], (441, 0));
-    assert_eq!(events.borrow()[20], (882, 0));
+    assert_eq!(events.borrow()[3], (132, 0));
+    assert_eq!(events.borrow()[6], (264, 0));
     assert!(generator.finished_at_loop());
 }
 
@@ -272,8 +273,14 @@ fn loop_marker_large_waits_and_playback_limits() {
     let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
     builder.mark_loop().push(S98Command::Wait(200));
     let document = builder.finalize().unwrap();
-    let (mut generator, marker) =
-        S98VgmGenerator::new_with_loop_marker(document.clone(), Default::default()).unwrap();
+    let (mut generator, marker) = S98VgmGenerator::new_with_loop_marker(
+        document.clone(),
+        S98PlaybackOptions {
+            max_ticks: Some(200),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(
         matches!(generator.next_command().unwrap(), Some(VgmCommand::WaitSamples(w)) if w.0 == 65535)
     );

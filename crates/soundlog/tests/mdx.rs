@@ -618,7 +618,7 @@ fn conversion_tick_limit_reaches_lazy_error_source() {
 }
 
 #[test]
-fn conversion_tick_limit_counts_all_loop_passes() {
+fn conversion_tick_limit_resets_for_song_loops() {
     let mut builder = MdxBuilder::new();
     builder.add_mdx_command(0, MdxRest { ticks: 1 });
     builder.add_mdx_command(
@@ -632,22 +632,20 @@ fn conversion_tick_limit_counts_all_loop_passes() {
         mdx: builder.finalize().unwrap(),
         pdx: None,
     };
-    for (loop_count, ticks) in [(None, 2), (Some(3), 3)] {
+    for loop_count in [None, Some(3)] {
         let options = MdxToVgmOptions {
             loop_count,
-            max_ticks: Some(ticks),
+            max_ticks: Some(1),
             ..Default::default()
         };
         assert!(to_vgm_document(&package, &options).is_ok());
         let options = MdxToVgmOptions {
-            max_ticks: Some(ticks - 1),
+            max_ticks: Some(0),
             ..options
         };
         assert_eq!(
             to_vgm_document(&package, &options).unwrap_err(),
-            MdxConvertError::TickLimitExceeded {
-                max_ticks: ticks - 1
-            },
+            MdxConvertError::TickLimitExceeded { max_ticks: 0 },
         );
         let mut generator: Box<dyn VgmCommandGenerator> = (package.clone(), options).into();
         let error = (0..128)
@@ -655,11 +653,177 @@ fn conversion_tick_limit_counts_all_loop_passes() {
             .expect("looping lazy playback also stops at its tick limit");
         assert_eq!(
             error.source().unwrap().downcast_ref::<MdxConvertError>(),
-            Some(&MdxConvertError::TickLimitExceeded {
-                max_ticks: ticks - 1
-            }),
+            Some(&MdxConvertError::TickLimitExceeded { max_ticks: 0 }),
         );
     }
+}
+
+#[test]
+fn conversion_tick_limit_waits_for_all_active_tracks() {
+    let mut builder = MdxBuilder::new();
+    for (track, ticks) in [(0, 1), (1, 4)] {
+        builder
+            .add_mdx_command(track, MdxRest { ticks })
+            .add_mdx_command(
+                track,
+                MdxCommand::EndOfTrackLoop(MdxRelativeOffset {
+                    opcode: 0xf1,
+                    offset: -4,
+                }),
+            );
+    }
+    builder.add_mdx_command(2, MdxRest { ticks: 6 });
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    for loop_count in [None, Some(5)] {
+        let options = MdxToVgmOptions {
+            loop_count,
+            max_ticks: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            to_vgm_document(&package, &options).unwrap_err(),
+            MdxConvertError::TickLimitExceeded { max_ticks: 5 }
+        );
+        let options = MdxToVgmOptions {
+            max_ticks: Some(6),
+            ..options
+        };
+        let limited = to_vgm_document(&package, &options).unwrap();
+        let unlimited = to_vgm_document(
+            &package,
+            &MdxToVgmOptions {
+                max_ticks: None,
+                ..options
+            },
+        )
+        .unwrap();
+        assert_eq!(limited.commands, unlimited.commands);
+        let mut generator = to_vgm_stream_generator(package.clone(), options).unwrap();
+        let mut waits = 0;
+        for _ in 0..200 {
+            match generator.next_command().unwrap() {
+                Some(VgmCommand::WaitSamples(_)) => waits += 1,
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert!(
+            waits > 6,
+            "multiple traversals should exceed the per-loop limit"
+        );
+    }
+}
+
+#[test]
+fn conversion_tick_limit_resets_before_eager_f1_restart() {
+    let mut builder = MdxBuilder::new();
+    builder
+        .add_mdx_command(0, MdxRest { ticks: 1 })
+        .add_mdx_command(
+            0,
+            MdxCommand::EndOfTrackLoop(MdxRelativeOffset {
+                opcode: 0xf1,
+                offset: -4,
+            }),
+        )
+        .add_mdx_command(1, MdxRest { ticks: 6 })
+        .add_mdx_command(2, MdxEndOfTrack)
+        .add_mdx_command(
+            2,
+            MdxCommand::Jump(MdxRelativeOffset {
+                opcode: 0xf1,
+                offset: -4,
+            }),
+        );
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    assert!(
+        to_vgm_document(
+            &package,
+            &MdxToVgmOptions {
+                max_ticks: Some(6),
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn playback_check_tick_budget_remains_cumulative_across_song_loops() {
+    let mut builder = MdxBuilder::new();
+    builder
+        .add_mdx_command(0, MdxRest { ticks: 1 })
+        .add_mdx_command(
+            0,
+            MdxCommand::EndOfTrackLoop(MdxRelativeOffset {
+                opcode: 0xf1,
+                offset: -4,
+            }),
+        );
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    assert!(matches!(
+        check_playback(
+            &package,
+            MdxToVgmOptions {
+                loop_count: Some(10),
+                max_ticks: Some(1),
+                ..Default::default()
+            },
+            MdxPlaybackCheckLimits {
+                max_ticks: 3,
+                max_commands: 100,
+            }
+        ),
+        Err(MdxPlaybackCheckError::LimitExceeded {
+            resource: "tick",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn conversion_tick_limit_does_not_reset_for_finite_repeats() {
+    let mut builder = MdxBuilder::new();
+    builder
+        .add_mdx_command(
+            0,
+            MdxLoopStart {
+                count: 3,
+                reserved: 0,
+            },
+        )
+        .add_mdx_command(0, MdxRest { ticks: 1 })
+        .add_mdx_command(
+            0,
+            MdxCommand::LoopEnd(MdxRelativeOffset {
+                opcode: 0xf5,
+                offset: -2,
+            }),
+        );
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    assert_eq!(
+        to_vgm_document(
+            &package,
+            &MdxToVgmOptions {
+                max_ticks: Some(2),
+                ..Default::default()
+            }
+        )
+        .unwrap_err(),
+        MdxConvertError::TickLimitExceeded { max_ticks: 2 }
+    );
 }
 
 #[test]
@@ -3455,7 +3619,7 @@ fn mdx_loop_marker_ignores_forward_jumps_and_continues_backward_repeats() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(1),
-        max_ticks: None,
+        max_ticks: Some(2),
         ..Default::default()
     };
     let mut builder = MdxBuilder::new();
@@ -3511,6 +3675,19 @@ fn mdx_loop_marker_ignores_forward_jumps_and_continues_backward_repeats() {
         }
     }
     assert!(repeated_after_marker);
+    let mut waits = 0;
+    for _ in 0..1000 {
+        if matches!(
+            generator.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(_))
+        ) {
+            waits += 1;
+            if waits == 8 {
+                break;
+            }
+        }
+    }
+    assert_eq!(waits, 8);
 }
 
 #[test]
@@ -3534,7 +3711,7 @@ fn mdx_loop_marker_uses_synchronized_f1_boundary_and_continues() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(2),
-        max_ticks: None,
+        max_ticks: Some(3),
         ..Default::default()
     };
     let finite = to_vgm_stream_generator(package.clone(), options).unwrap();
@@ -3559,10 +3736,17 @@ fn mdx_loop_marker_uses_synchronized_f1_boundary_and_continues() {
     }
     assert!(marker.reached());
     assert_eq!(samples_before_marker, finite_samples);
-    assert!((0..10_000).any(|_| matches!(
-        generator.next_command().unwrap(),
-        Some(VgmCommand::WaitSamples(wait)) if wait.0 > 0
-    )));
+    let mut waits = 0;
+    for _ in 0..1000 {
+        if matches!(generator.next_command().unwrap(), Some(VgmCommand::WaitSamples(wait)) if wait.0 > 0)
+        {
+            waits += 1;
+            if waits == 8 {
+                break;
+            }
+        }
+    }
+    assert_eq!(waits, 8);
 }
 
 #[test]
@@ -3591,7 +3775,7 @@ fn mdx_loop_marker_handles_count_zero_repeat() {
     };
     let options = MdxToVgmOptions {
         loop_count: Some(2),
-        max_ticks: None,
+        max_ticks: Some(2),
         ..Default::default()
     };
     let (mut generator, marker) =
@@ -3603,10 +3787,17 @@ fn mdx_loop_marker_handles_count_zero_repeat() {
         }
     }
     assert!(marker.reached());
-    assert!((0..10_000).any(|_| matches!(
-        generator.next_command().unwrap(),
-        Some(VgmCommand::WaitSamples(wait)) if wait.0 > 0
-    )));
+    let mut waits = 0;
+    for _ in 0..1000 {
+        if matches!(generator.next_command().unwrap(), Some(VgmCommand::WaitSamples(wait)) if wait.0 > 0)
+        {
+            waits += 1;
+            if waits == 8 {
+                break;
+            }
+        }
+    }
+    assert_eq!(waits, 8);
 }
 
 #[test]

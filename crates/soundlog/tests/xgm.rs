@@ -230,8 +230,14 @@ fn loop_marker_continues_playback_but_respects_limits_and_natural_end() {
     let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
     builder.add_track(track(vec![XgmCommand::Frame, XgmCommand::Loop(0)]));
     let document = builder.finalize().unwrap();
-    let (mut generator, marker) =
-        XgmVgmGenerator::new_with_loop_marker(document.clone(), Default::default()).unwrap();
+    let (mut generator, marker) = XgmVgmGenerator::new_with_loop_marker(
+        document.clone(),
+        XgmPlaybackOptions {
+            max_frames: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(matches!(
         generator.next_command().unwrap(),
         Some(VgmCommand::WaitSamples(_))
@@ -242,6 +248,12 @@ fn loop_marker_continues_playback_but_respects_limits_and_natural_end() {
         Some(VgmCommand::WaitSamples(_))
     ));
     assert!(marker.reached());
+    for _ in 0..3 {
+        assert!(matches!(
+            generator.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(_))
+        ));
+    }
     assert!(
         XgmVgmGenerator::new_with_loop_marker(
             document,
@@ -273,6 +285,42 @@ fn loop_marker_continues_playback_but_respects_limits_and_natural_end() {
     .unwrap();
     assert!(generator.next_command().is_err());
     assert!(marker.reached());
+}
+
+#[test]
+fn frame_limit_reset_preserves_pcm_timeline() {
+    let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+    builder.set_sample(1, &[127; 1024]).unwrap();
+    builder.add_track(track(vec![
+        XgmCommand::Pcm {
+            channel: 0,
+            priority: 0,
+            sample_id: 1,
+        },
+        XgmCommand::Frame,
+        XgmCommand::Loop(1),
+    ]));
+    let document = builder.finalize().unwrap();
+    let options = XgmPlaybackOptions {
+        loop_count: None,
+        max_frames: Some(1),
+        ..Default::default()
+    };
+    let mut limited = XgmVgmGenerator::new(document.clone(), options).unwrap();
+    let mut unlimited = XgmVgmGenerator::new(
+        document,
+        XgmPlaybackOptions {
+            max_frames: None,
+            ..options
+        },
+    )
+    .unwrap();
+    for _ in 0..2500 {
+        assert_eq!(
+            limited.next_command().unwrap(),
+            unlimited.next_command().unwrap()
+        );
+    }
 }
 
 #[test]
@@ -602,15 +650,29 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
         ..Default::default()
     };
     let mut generator = XgmVgmGenerator::new(doc.clone(), options).unwrap();
-    for _ in 0..2 {
+    for _ in 0..4 {
         assert!(matches!(
             generator.next_command().unwrap(),
             Some(VgmCommand::WaitSamples(_))
         ));
     }
 
+    let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+    builder.add_track(track(vec![
+        XgmCommand::Frame,
+        XgmCommand::Frame,
+        XgmCommand::Frame,
+        XgmCommand::Loop(0),
+    ]));
+    let mut limited = XgmVgmGenerator::new(builder.finalize().unwrap(), options).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            limited.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(_))
+        ));
+    }
     assert_eq!(
-        playback_error(generator.next_command().unwrap_err()),
+        playback_error(limited.next_command().unwrap_err()),
         XgmPlaybackError::FrameLimitExceeded { max_frames: 2 }
     );
     let unlimited = XgmPlaybackOptions {
@@ -687,7 +749,9 @@ fn default_limits_reject_excess_commands_and_frames() {
     assert!(error.to_string().contains("command count"), "{error}");
 
     let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
-    builder.add_track(track(vec![XgmCommand::Frame, XgmCommand::Loop(0)]));
+    let mut commands = vec![XgmCommand::Frame; 100_001];
+    commands.push(XgmCommand::End);
+    builder.add_track(track(commands));
     let mut generator = XgmVgmGenerator::new(
         builder.finalize().unwrap(),
         XgmPlaybackOptions {
