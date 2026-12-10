@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use periodically rebased 32-bit Mikey timer timestamps to avoid long-running saturation.
 - Limit XGM's cumulative generated sample position and PCM event index to `u32`;
   exceeding their range returns `ParseError::DataInconsistency`.
 - `S98LoopMarker::sample()` now returns `Option<u32>`.

@@ -6,12 +6,13 @@
 use super::{ChipError, ChipRegisterWrite, SampleRate, SoundChip};
 use soundlog::chip::Chip;
 
-const NEVER: u64 = u64::MAX;
-const SLOTS: [u64; 8] = [1, 3, 5, 7, 8, 9, 10, 11];
+const NEVER: u32 = u32::MAX;
+const SLOTS: [u32; 8] = [1, 3, 5, 7, 8, 9, 10, 11];
+const TIME_REBASE_INTERVAL: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 struct Timer {
-    clear_at: u64,
+    clear_at: u32,
     pending: u32,
     backup: u8,
     value: u8,
@@ -44,21 +45,21 @@ impl Timer {
     fn reload(self) -> bool {
         self.control & 16 != 0
     }
-    fn next(self, tick: u64) -> u64 {
+    fn next(self, tick: u32) -> u32 {
         if self.enabled() && !self.linked() {
-            let period = 1u64 << (u32::from(self.control & 7) + 4);
+            let period = 1u32 << (u32::from(self.control & 7) + 4);
             (tick & !(period - 1)).saturating_add(period)
         } else {
             NEVER
         }
     }
-    fn clear(&mut self, tick: u64) {
+    fn clear(&mut self, tick: u32) {
         if tick >= self.clear_at {
             self.status &= !3;
             self.clear_at = NEVER;
         }
     }
-    fn schedule_clear(&mut self, tick: u64) {
+    fn schedule_clear(&mut self, tick: u32) {
         self.clear_at = if self.status & 3 != 0 { tick } else { NEVER };
     }
     fn borrow(&mut self) -> bool {
@@ -103,7 +104,7 @@ impl Timer {
             self.status &= !8;
         }
     }
-    fn set_status(&mut self, tick: u64, value: u8) -> bool {
+    fn set_status(&mut self, tick: u32, value: u8) -> bool {
         self.clear(tick);
         let borrow = self.status & 2 == 0 && value & 2 != 0 && self.borrow();
         self.status = value & 8;
@@ -150,12 +151,12 @@ pub struct Mikey {
     clock: u32,
     timers: [Timer; 8],
     channels: [Channel; 4],
-    actions: [u64; 8],
+    actions: [u32; 8],
     attenuation: [u8; 4],
     pan: u8,
     stereo: u8,
-    tick: u64,
-    next_tick: u64,
+    tick: u32,
+    next_tick: u32,
     remainder: u32,
 }
 
@@ -175,12 +176,12 @@ impl Mikey {
             pan: 0,
             stereo: 0,
             tick: 0,
-            next_tick: u64::from(16_000_000 / rate),
+            next_tick: 16_000_000 / rate,
             remainder: 16_000_000 % rate,
         })
     }
 
-    fn service_tick(stage: usize, tick: u64) -> u64 {
+    fn service_tick(stage: usize, tick: u32) -> u32 {
         let candidate = (tick & !15).saturating_add(SLOTS[stage]);
         if candidate <= tick {
             candidate.saturating_add(16)
@@ -189,7 +190,27 @@ impl Mikey {
         }
     }
 
-    fn schedule_link(&mut self, stage: usize, tick: u64) {
+    fn rebase_time(&mut self) {
+        // The interval is divisible by all timer periods and the 16-tick service cycle.
+        let offset = self.tick & !(TIME_REBASE_INTERVAL - 1);
+        if offset == 0 {
+            return;
+        }
+        self.tick -= offset;
+        self.next_tick -= offset;
+        for at in &mut self.actions {
+            if *at != NEVER {
+                *at -= offset;
+            }
+        }
+        for timer in &mut self.timers {
+            if timer.clear_at != NEVER {
+                timer.clear_at = timer.clear_at.saturating_sub(offset);
+            }
+        }
+    }
+
+    fn schedule_link(&mut self, stage: usize, tick: u32) {
         let next = (stage + 1) & 7;
         let timer = &mut self.timers[next];
         if timer.linked() {
@@ -202,7 +223,7 @@ impl Mikey {
         }
     }
 
-    fn fire(&mut self, stage: usize, tick: u64) {
+    fn fire(&mut self, stage: usize, tick: u32) {
         let timer = &mut self.timers[stage];
         if timer.linked() {
             timer.status &= !3;
@@ -381,6 +402,7 @@ impl SoundChip for Mikey {
             }),
         }
     }
+
     fn generate(&mut self, buffer: &mut [i32]) -> Result<(), ChipError> {
         if !buffer.len().is_multiple_of(2) {
             return Err(ChipError::InvalidBufferLength {
@@ -397,12 +419,13 @@ impl SoundChip for Mikey {
                 }
                 self.fire(stage, at);
             }
+            self.rebase_time();
             *frame = self.output();
             self.tick = self.next_tick & !15;
-            self.next_tick = self.next_tick.saturating_add(u64::from(16_000_000 / rate));
-            let rem = u64::from(self.remainder) + u64::from(16_000_000 % rate);
-            self.remainder = (rem % u64::from(rate)) as u32;
-            self.next_tick = self.next_tick.saturating_add(rem / u64::from(rate));
+            self.next_tick = self.next_tick.saturating_add(16_000_000 / rate);
+            let rem = self.remainder + 16_000_000 % rate;
+            self.remainder = rem % rate;
+            self.next_tick = self.next_tick.saturating_add(rem / rate);
         }
         Ok(())
     }
@@ -414,5 +437,99 @@ impl SoundChip for Mikey {
     }
     fn restore_state(&mut self, state: &dyn super::SoundChipState) -> Result<(), ChipError> {
         super::restore_cloned_state(self, state, Chip::Mikey)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebasing_preserves_linked_timers_and_checkpoint_playback() {
+        for clock in [16_000_000, 16_000_123, u32::MAX] {
+            let mut reference = Mikey::new(clock).unwrap();
+            for (register, value) in [
+                (0x20, 0x40),
+                (0x21, 0x40),
+                (0x24, 2),
+                (0x26, 2),
+                (0x25, 0x18),
+                (0x28, 0x20),
+                (0x29, 0x40),
+                (0x2c, 1),
+                (0x2e, 1),
+                (0x2d, 0x1f),
+            ] {
+                reference.write_register(register, value).unwrap();
+            }
+            reference.generate(&mut [0; 600]).unwrap();
+            reference.timers[0].clear_at = 0;
+            reference.timers[0].status |= 3;
+            let mut rebased = reference.clone();
+            let offset = TIME_REBASE_INTERVAL;
+            rebased.tick += offset;
+            rebased.next_tick += offset;
+            for at in &mut rebased.actions {
+                if *at != NEVER {
+                    *at += offset;
+                }
+            }
+            for timer in &mut rebased.timers[1..] {
+                if timer.clear_at != NEVER {
+                    timer.clear_at += offset;
+                }
+            }
+
+            let mut expected = [0; 2048];
+            let mut actual = [0; 2048];
+            reference.generate(&mut expected).unwrap();
+            rebased.generate(&mut actual).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(rebased.tick, reference.tick);
+            assert_eq!(rebased.next_tick, reference.next_tick);
+            assert_eq!(rebased.remainder, reference.remainder);
+            assert_eq!(rebased.actions, reference.actions);
+            for (actual, expected) in rebased.timers.iter().zip(&reference.timers) {
+                assert_eq!(
+                    (
+                        actual.clear_at,
+                        actual.pending,
+                        actual.value,
+                        actual.status,
+                        actual.done
+                    ),
+                    (
+                        expected.clear_at,
+                        expected.pending,
+                        expected.value,
+                        expected.status,
+                        expected.done,
+                    )
+                );
+            }
+
+            reference.write_register(0x07, 0).unwrap();
+            rebased.write_register(0x07, 0).unwrap();
+            let checkpoint = rebased.save_state().unwrap();
+            reference.generate(&mut expected).unwrap();
+            rebased.generate(&mut actual).unwrap();
+            assert_eq!(actual, expected);
+            rebased.restore_state(checkpoint.as_ref()).unwrap();
+            rebased.generate(&mut actual).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn rebasing_handles_maximum_tick_step() {
+        let mut mikey = Mikey::new(16).unwrap();
+        mikey.tick = TIME_REBASE_INTERVAL - 16;
+        mikey.next_tick = mikey.tick + 16_000_000;
+
+        mikey.generate(&mut [0; 4]).unwrap();
+
+        assert_eq!(mikey.tick, 31_999_984);
+        assert_eq!(mikey.next_tick, 47_999_984);
+        assert!(mikey.actions.iter().all(|&at| at == NEVER));
     }
 }
