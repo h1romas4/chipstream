@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add `Vsu::set_channel_mute_mask` to mute wavetable and noise channels in the
+  output mix without interrupting their internal state. Snapshots preserve the
+  mask; reset clears it.
+
 ## v0.6.0
 
 - Update the `soundlog` dependency to v0.22.0.
