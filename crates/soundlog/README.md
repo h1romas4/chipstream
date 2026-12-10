@@ -405,6 +405,8 @@ use `to_vgm_stream_generator_with_observer_and_loop_marker`.
 
 Enable the optional `xgm` feature to parse or build XGM v1 documents and
 play a track through `VgmStream`.
+The 44.1 kHz generated sample position accumulates across loops; exceeding
+`u32::MAX` samples (about 27 hours) returns `ParseError::DataInconsistency`.
 
 ```rust
 # #[cfg(feature = "xgm")]

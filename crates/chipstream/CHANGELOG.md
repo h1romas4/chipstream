@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Limit XGM's cumulative generated sample position and PCM event index to `u32`;
+  exceeding their range returns `ParseError::DataInconsistency`.
 - `S98LoopMarker::sample()` now returns `Option<u32>`.
 - `ExecutionEvent::sample` is now `u32`. MDX sequencers return
   `MdxConvertError::SamplePositionOverflow` beyond `u32::MAX` generated samples.

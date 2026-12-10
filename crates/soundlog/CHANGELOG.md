@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Limit XGM's cumulative sample position and PCM event index to `u32`; exceeding
+  their range returns `ParseError::DataInconsistency`, including during looping.
 - Limit the cumulative S98 generated sample position to `u32::MAX`; exceeding
   it returns `S98PlaybackError::TimeOverflow`, including during unlimited looping.
 - Raise the default MDX playback tick limit to 120,000 per shared loop interval

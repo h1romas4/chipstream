@@ -483,6 +483,8 @@ Other resource limits remain active. XGM track indices are zero-based.
 S98's generated sample position also accumulates across loops and returns
 `S98PlaybackError::TimeOverflow` beyond `u32::MAX` samples (about 27 hours at
 44.1 kHz), including when the loop count is unlimited.
+XGM has the same cumulative sample limit and returns
+`ParseError::DataInconsistency` if it is exceeded.
 
 PDX lookup is the caller's responsibility. Omitting PDX disables the PCM path
 even when the MDX names a PDX.

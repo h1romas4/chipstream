@@ -131,6 +131,8 @@ struct PcmChannel {
 /// PCM samples are mixed as signed 8-bit values at the nominal 14 kHz XGM
 /// rate and emitted as YM2612 DAC writes on the 44.1 kHz VGM timeline.
 /// Looping is handled by the generator, not by [`VgmStream`].
+/// The generated sample position accumulates across loops; exceeding
+/// `u32::MAX` samples returns [`ParseError::DataInconsistency`] (about 27 hours).
 #[derive(Debug)]
 pub struct XgmVgmGenerator {
     /// Parsed source data and sample payloads.
@@ -150,9 +152,9 @@ pub struct XgmVgmGenerator {
     /// Generated VGM commands waiting to be returned.
     pending: VecDeque<VgmCommand>,
     /// Current position on the 44.1 kHz VGM sample timeline.
-    time: u64,
+    time: u32,
     /// Index of the next PCM sample event on the nominal XGM PCM timeline.
-    next_pcm_index: u64,
+    next_pcm_index: u32,
     /// VGM samples remaining in the current XGM wait.
     wait: u16,
     /// Whether the YM2612 DAC is currently enabled for generated PCM.
@@ -277,41 +279,44 @@ impl XgmVgmGenerator {
     }
 
     /// Converts an XGM PCM sample index to the 44.1 kHz VGM timeline.
-    fn tick_time(index: u64) -> Result<u64, ParseError> {
-        u64::try_from(u128::from(index) * u128::from(VGM_RATE) / u128::from(PCM_RATE))
-            .map_err(|_| ParseError::DataInconsistency("XGM playback time overflow".into()))
+    fn tick_time(index: u32) -> u64 {
+        u64::from(index) * VGM_RATE / PCM_RATE
     }
 
     /// Advances to the next wait or PCM event without changing event order.
     fn wait_command(&mut self) -> Result<Option<VgmCommand>, ParseError> {
         if !self.channels.iter().any(|channel| channel.sample.is_some()) && !self.dac_dirty {
             let wait = self.wait;
-            self.wait = 0;
-            self.time = self.time.checked_add(u64::from(wait)).ok_or_else(|| {
+            let time = self.time.checked_add(u32::from(wait)).ok_or_else(|| {
                 ParseError::DataInconsistency("XGM playback time overflow".into())
             })?;
+            self.wait = 0;
+            self.time = time;
             return Ok(Some(VgmCommand::WaitSamples(WaitSamples(wait))));
         }
-        let earliest =
-            (u128::from(self.time) * u128::from(PCM_RATE)).div_ceil(u128::from(VGM_RATE));
+        let earliest = (u64::from(self.time) * PCM_RATE).div_ceil(VGM_RATE);
         self.next_pcm_index = self.next_pcm_index.max(
-            u64::try_from(earliest)
+            u32::try_from(earliest)
                 .map_err(|_| ParseError::DataInconsistency("XGM PCM time overflow".into()))?,
         );
-        let tick = Self::tick_time(self.next_pcm_index)?;
-        let distance = tick - self.time;
+        let tick = Self::tick_time(self.next_pcm_index);
+        let distance = tick - u64::from(self.time);
         if distance >= u64::from(self.wait) {
             let wait = self.wait;
-            self.wait = 0;
-            self.time = self.time.checked_add(u64::from(wait)).ok_or_else(|| {
+            let time = self.time.checked_add(u32::from(wait)).ok_or_else(|| {
                 ParseError::DataInconsistency("XGM playback time overflow".into())
             })?;
+            self.wait = 0;
+            self.time = time;
             return Ok(Some(VgmCommand::WaitSamples(WaitSamples(wait))));
         }
         if distance > 0 {
             let wait = distance as u16;
+            let time = self.time.checked_add(u32::from(wait)).ok_or_else(|| {
+                ParseError::DataInconsistency("XGM playback time overflow".into())
+            })?;
             self.wait -= wait;
-            self.time += distance;
+            self.time = time;
             return Ok(Some(VgmCommand::WaitSamples(WaitSamples(wait))));
         }
         self.next_pcm_index = self
@@ -446,6 +451,89 @@ impl TryFrom<(XgmDocument, XgmPlaybackOptions)> for VgmStream {
 mod tests {
     use super::*;
     use crate::xgm::{XgmBuilder, XgmTiming, XgmTrack};
+
+    #[test]
+    fn sample_position_overflow_preserves_pending_wait_across_loops() {
+        let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+        builder.add_track(XgmTrack {
+            commands: vec![XgmCommand::Frame, XgmCommand::Loop(0)],
+            gd3: None,
+        });
+        let mut generator = XgmVgmGenerator::new(
+            builder.finalize().unwrap(),
+            XgmPlaybackOptions {
+                loop_count: None,
+                max_frames: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        generator.time = u32::MAX - 735;
+        assert!(matches!(
+            generator.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(WaitSamples(735)))
+        ));
+        assert_eq!(generator.time, u32::MAX);
+        for _ in 0..2 {
+            assert!(matches!(
+                generator.next_command(),
+                Err(ParseError::DataInconsistency(message))
+                    if message == "XGM playback time overflow"
+            ));
+            assert_eq!(generator.time, u32::MAX);
+            assert_eq!(generator.wait, 735);
+        }
+        let mut stream = VgmStream::from_generator(Box::new(generator));
+        assert!(matches!(
+            stream.next().unwrap(),
+            Err(ParseError::DataInconsistency(message))
+                if message == "XGM playback time overflow"
+        ));
+    }
+
+    #[test]
+    fn pcm_timing_preserves_boundary_and_reports_time_overflow() {
+        let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+        builder.set_sample(1, &[0x20; 256]).unwrap();
+        builder.add_track(XgmTrack {
+            commands: vec![XgmCommand::Frame, XgmCommand::End],
+            gd3: None,
+        });
+        let document = builder.finalize().unwrap();
+        let mut after_ten_seconds =
+            XgmVgmGenerator::new(document.clone(), Default::default()).unwrap();
+        after_ten_seconds.channels[0].sample = Some(1);
+        after_ten_seconds.time = 10 * 44_100;
+        after_ten_seconds.wait = 1;
+        assert!(matches!(
+            after_ten_seconds.wait_command().unwrap(),
+            Some(VgmCommand::Ym2612Write(_, _))
+        ));
+        assert_eq!(after_ten_seconds.next_pcm_index, 10 * 14_000 + 1);
+
+        let mut generator = XgmVgmGenerator::new(document, Default::default()).unwrap();
+        generator.channels[0].sample = Some(1);
+        generator.time = u32::MAX - 2;
+        generator.wait = 2;
+        assert!(matches!(
+            generator.wait_command().unwrap(),
+            Some(VgmCommand::WaitSamples(WaitSamples(2)))
+        ));
+        assert_eq!(generator.time, u32::MAX);
+        generator.wait = 1;
+        assert!(matches!(
+            generator.wait_command().unwrap(),
+            Some(VgmCommand::Ym2612Write(_, _))
+        ));
+        assert_eq!(generator.channels[0].position, 1);
+        assert!(matches!(
+            generator.wait_command(),
+            Err(ParseError::DataInconsistency(message))
+                if message == "XGM playback time overflow"
+        ));
+        assert_eq!(generator.time, u32::MAX);
+        assert_eq!(generator.wait, 1);
+    }
 
     #[test]
     fn loop_count_overflow_is_reported_for_finite_playback_and_fade() {
