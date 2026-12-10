@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Raise the default MDX playback tick limit to 120,000 per shared loop interval
+  (about 20 minutes 29 seconds at tempo t120).
+- Reduce the default S98 tick limit to 120,000 and XGM frame limit to 72,000
+  per traversal, approximately 20 minutes with a 10 ms S98 timer or 60 Hz XGM.
 - Propagate finite S98 and XGM loop-count overflow errors; unlimited playback
   does not accumulate those counts.
 - Propagate MDX loop-count overflow errors.

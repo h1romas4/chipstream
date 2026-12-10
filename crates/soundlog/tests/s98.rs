@@ -269,6 +269,31 @@ fn fractional_waits_and_loop_events_preserve_timeline() {
 }
 
 #[test]
+fn default_tick_limit_allows_twenty_minutes_then_rejects_more() {
+    let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+    builder
+        .push(S98Command::Wait(120_000))
+        .push(S98Command::Wait(1));
+    let mut generator =
+        S98VgmGenerator::new(builder.finalize().unwrap(), Default::default()).unwrap();
+
+    let mut samples = 0u64;
+    while samples < 20 * 60 * 44_100 {
+        match generator.next_command().unwrap() {
+            Some(VgmCommand::WaitSamples(wait)) => samples += u64::from(wait.0),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+    assert_eq!(samples, 20 * 60 * 44_100);
+    assert!(matches!(
+        generator.next_command(),
+        Err(ParseError::GeneratorError(source))
+            if matches!(source.downcast_ref::<S98PlaybackError>(),
+                Some(S98PlaybackError::TickLimitExceeded { max_ticks: 120_000 }))
+    ));
+}
+
+#[test]
 fn loop_marker_large_waits_and_playback_limits() {
     let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
     builder.mark_loop().push(S98Command::Wait(200));

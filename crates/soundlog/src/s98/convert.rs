@@ -17,7 +17,8 @@ pub struct S98PlaybackOptions {
     /// Zero is treated as one play. Only finite playback counts traversals;
     /// exceeding `u32::MAX` while continuing after the limit is an error.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed S98 ticks per traversal; resets on a loop. Default: 100,000,000.
+    /// Maximum elapsed S98 ticks per traversal; resets on a loop.
+    /// Default: 120,000 ticks (20 minutes with a 10 ms timer).
     pub max_ticks: Option<u32>,
     /// Maximum source steps without producing a sample wait, including loop
     /// boundaries.
@@ -30,7 +31,7 @@ impl Default for S98PlaybackOptions {
     fn default() -> Self {
         Self {
             loop_count: Some(1),
-            max_ticks: Some(100_000_000),
+            max_ticks: Some(120_000),
             max_commands_without_wait: Some(100_000),
         }
     }

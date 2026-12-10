@@ -22,6 +22,7 @@ pub struct XgmSequencerOptions {
     /// Zero-based track index.
     pub track: usize,
     /// Maximum XGM frames per traversal, including during fade; resets on a loop.
+    /// Default: 72,000 frames (20 minutes at 60 Hz, 24 minutes at 50 Hz).
     /// `None` disables the limit.
     pub max_frames: Option<u32>,
     /// Maximum XGM commands between frame waits; `None` disables the limit.

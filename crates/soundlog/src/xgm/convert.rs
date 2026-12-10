@@ -23,7 +23,8 @@ pub struct XgmPlaybackOptions {
     /// Zero is treated as one play. The frame and command limits still apply.
     /// A finite-playback loop count cannot exceed `u32::MAX`.
     pub loop_count: Option<u32>,
-    /// Maximum elapsed XGM frames per traversal; resets on a loop. Default: 100,000.
+    /// Maximum elapsed XGM frames per traversal; resets on a loop.
+    /// Default: 72,000 frames (20 minutes at 60 Hz, 24 minutes at 50 Hz).
     /// `None` disables the limit, including for infinite playback.
     pub max_frames: Option<u32>,
     /// Maximum XGM commands between frame waits. Default: 100,000.
@@ -37,7 +38,7 @@ impl Default for XgmPlaybackOptions {
         Self {
             track: 0,
             loop_count: Some(1),
-            max_frames: Some(100_000),
+            max_frames: Some(72_000),
             max_commands_per_frame: Some(100_000),
         }
     }

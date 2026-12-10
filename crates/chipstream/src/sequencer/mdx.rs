@@ -63,6 +63,7 @@ pub struct MdxSequencerOptions {
     /// ADPCM processing mode.
     pub adpcm_mode: AdpcmMode,
     /// Maximum driver ticks between shared song-loop boundaries; `None` disables it.
+    /// Default: 120,000 ticks (about 20 minutes 29 seconds at tempo t120).
     pub max_ticks: Option<u32>,
     /// Maximum commands per tick; `None` disables the limit.
     pub max_commands_per_tick: Option<u32>,
@@ -233,7 +234,7 @@ impl<'a> MdxSequencer<'a> {
     /// tracks, and playback continues during the fade. Embedded fades or
     /// natural endings can finish playback earlier.
     ///
-    /// The default tick limit is 100,000 (about 17 minutes at tempo t120).
+    /// The default tick limit is 120,000 (about 20 minutes 29 seconds at tempo t120).
     /// Command-per-tick and decoded-PCM limits are independently configurable.
     pub fn new(
         package: MdxPackage,

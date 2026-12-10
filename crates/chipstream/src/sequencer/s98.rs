@@ -16,6 +16,7 @@ pub struct S98SequencerOptions {
     /// Loop count and fade duration.
     pub playback: PlaybackOptions,
     /// Maximum S98 ticks per traversal, including during fade; resets on a loop.
+    /// Default: 120,000 ticks (20 minutes with a 10 ms timer).
     pub max_ticks: Option<u32>,
     /// Maximum source steps without generating a sample wait.
     pub max_commands_without_wait: Option<u32>,

@@ -749,7 +749,7 @@ fn default_limits_reject_excess_commands_and_frames() {
     assert!(error.to_string().contains("command count"), "{error}");
 
     let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
-    let mut commands = vec![XgmCommand::Frame; 100_001];
+    let mut commands = vec![XgmCommand::Frame; 72_001];
     commands.push(XgmCommand::End);
     builder.add_track(track(commands));
     let mut generator = XgmVgmGenerator::new(
@@ -760,7 +760,7 @@ fn default_limits_reject_excess_commands_and_frames() {
         },
     )
     .unwrap();
-    for _ in 0..100_000 {
+    for _ in 0..72_000 {
         assert!(matches!(
             generator.next_command().unwrap(),
             Some(VgmCommand::WaitSamples(_))
@@ -768,8 +768,6 @@ fn default_limits_reject_excess_commands_and_frames() {
     }
     assert_eq!(
         playback_error(generator.next_command().unwrap_err()),
-        XgmPlaybackError::FrameLimitExceeded {
-            max_frames: 100_000
-        }
+        XgmPlaybackError::FrameLimitExceeded { max_frames: 72_000 }
     );
 }

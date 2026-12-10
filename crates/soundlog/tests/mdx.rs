@@ -595,6 +595,34 @@ fn conversion_tick_limit_allows_exact_duration() {
 }
 
 #[test]
+fn default_tick_limit_allows_120000_ticks() {
+    for (final_ticks, exceeds_limit) in [(64, false), (65, true)] {
+        let mut builder = MdxBuilder::new();
+        for _ in 0..937 {
+            builder.add_mdx_command(0, MdxRest { ticks: 128 });
+        }
+        builder.add_mdx_command(0, MdxRest { ticks: final_ticks });
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let options = MdxToVgmOptions {
+            loop_count: Some(1),
+            ..Default::default()
+        };
+        let result = to_vgm_document(&package, &options);
+        if exceeds_limit {
+            assert_eq!(
+                result.unwrap_err(),
+                MdxConvertError::TickLimitExceeded { max_ticks: 120_000 }
+            );
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+}
+
+#[test]
 fn conversion_tick_limit_reaches_lazy_error_source() {
     let mut builder = MdxBuilder::new();
     builder.add_mdx_command(0, MdxRest { ticks: 3 });

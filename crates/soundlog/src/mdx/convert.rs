@@ -194,7 +194,7 @@ pub struct MdxToVgmOptions {
     /// active track has looped or ended. Finite nested repeats do not reset it.
     /// Applies to eager conversion and lazy streaming; `None` disables the
     /// limit but still resets the counter at shared song-loop boundaries.
-    /// Default: 100,000 ticks, about 17 minutes 4 seconds at tempo `t120`.
+    /// Default: 120,000 ticks, about 20 minutes 29 seconds at tempo `t120`.
     pub max_ticks: Option<u32>,
     /// Maximum MDX commands executed across all tracks without advancing
     /// playback time. The count resets only when a tick of time elapses,
@@ -223,7 +223,7 @@ impl Default for MdxToVgmOptions {
             okim6258_clock: pcm_mixer::PCM8_RECOMMENDED_OKIM6258_CLOCK_HZ,
             adpcm_mode: AdpcmMode::default(),
             loop_count: None,
-            max_ticks: Some(100_000),
+            max_ticks: Some(120_000),
             max_commands_per_tick: Some(100_000),
             max_output_commands: Some(14_000_000),
             max_decoded_pcm_samples: Some(32_000_000),
@@ -3919,8 +3919,8 @@ mod tests {
         let mut timing = PlaybackTimingState::new();
         timing.tempo = 216;
         let (microseconds, _) = timing.advance_tick();
-        assert_eq!(MdxToVgmOptions::default().max_ticks, Some(100_000));
-        assert_eq!(microseconds * 100_000, 1_024_000_000);
+        assert_eq!(MdxToVgmOptions::default().max_ticks, Some(120_000));
+        assert_eq!(microseconds * 120_000, 1_228_800_000);
     }
 
     #[test]

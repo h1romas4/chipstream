@@ -370,7 +370,7 @@ enum MdxCommands {
         /// ADPCM mode: through, resample, or lpf (default: through)
         #[arg(long, value_enum, default_value_t = AdpcmModeArg::Through)]
         adpcm_mode: AdpcmModeArg,
-        /// Maximum elapsed playback ticks across all loops (0 disables the limit)
+        /// Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit)
         #[arg(long, value_name = "TICKS", default_value_t = MdxToVgmOptions::default().max_ticks.unwrap_or(0))]
         max_ticks: u32,
     },
@@ -409,7 +409,7 @@ enum MdxCommands {
         /// ADPCM mode: through, resample, or lpf
         #[arg(long, value_enum, default_value_t = AdpcmModeArg::Through)]
         adpcm_mode: AdpcmModeArg,
-        /// Maximum elapsed playback ticks across all loops (0 disables the limit)
+        /// Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit)
         #[arg(long, value_name = "TICKS", default_value_t = MdxToVgmOptions::default().max_ticks.unwrap_or(0))]
         max_ticks: u32,
     },
@@ -444,7 +444,7 @@ enum MdxCommands {
         /// ADPCM mode: through, resample, or lpf (default: through)
         #[arg(long, value_enum, default_value_t = AdpcmModeArg::Through)]
         adpcm_mode: AdpcmModeArg,
-        /// Maximum elapsed playback ticks across all loops (0 disables the limit)
+        /// Maximum elapsed ticks between shared song-loop boundaries (0 disables the limit)
         #[arg(long, value_name = "TICKS", default_value_t = MdxToVgmOptions::default().max_ticks.unwrap_or(0))]
         max_ticks: u32,
     },
@@ -1355,7 +1355,7 @@ mod tests {
                 };
                 assert_eq!(
                     max_ticks,
-                    value.map_or(100_000, |value| value.parse().unwrap())
+                    value.map_or(120_000, |value| value.parse().unwrap())
                 );
             }
             let mut arguments = vec!["soundlog", "mdx", command, "song.mdx"];
