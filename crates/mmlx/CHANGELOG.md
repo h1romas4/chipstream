@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
+
+### Breaking API Changes
+
+- Update the `soundlog` dependency to 0.22.0; public MDX document types now
+  come from that version.
 
 ### Dependencies
 
