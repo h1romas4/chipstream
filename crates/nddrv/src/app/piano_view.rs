@@ -70,20 +70,45 @@ impl AppView {
                     if source.chip == Chip::NesApu && (channel == 3 || channel == 4) {
                         continue;
                     }
-                    let paired = self.piano_channel_mute().paired_channel(
-                        &source.chip,
-                        source.instance,
-                        channel,
-                    );
+                    let group = if source.chip == Chip::Ymf271 {
+                        self.piano_channel_mute().channel_group(
+                            &source.chip,
+                            source.instance,
+                            channel,
+                        )
+                    } else {
+                        None
+                    };
+                    if group.is_some_and(|mask| mask.trailing_zeros() != u32::from(channel)) {
+                        continue;
+                    }
+                    let paired = if group.is_none() {
+                        self.piano_channel_mute().paired_channel(
+                            &source.chip,
+                            source.instance,
+                            channel,
+                        )
+                    } else {
+                        None
+                    };
                     if paired.is_some_and(|other| other < channel) {
                         continue;
                     }
-                    let mut colors = vec![channel];
-                    if let Some(other) = paired {
-                        colors.push(other);
-                    }
+                    let colors = if let Some(mask) = group {
+                        (0..total)
+                            .filter(|&channel| mask & (1_u64 << channel) != 0)
+                            .collect::<Vec<_>>()
+                    } else if let Some(other) = paired {
+                        vec![channel, other]
+                    } else {
+                        vec![channel]
+                    };
                     let mut swatches = Vec::new();
-                    for color_channel in colors {
+                    for &color_channel in
+                        colors
+                            .iter()
+                            .take(if group.is_some() { 1 } else { colors.len() })
+                    {
                         if source.chip == Chip::Vsu && color_channel == 5 {
                             continue;
                         }
@@ -95,6 +120,7 @@ impl AppView {
                             Button::new(format!("piano-visible-{chip_id}-{color_channel}"))
                                 .w(px(25.))
                                 .h(px(25.))
+                                .flex_shrink_0()
                                 .p_0()
                                 .tooltip(if hidden { "Show notes" } else { "Hide notes" })
                                 .accessibility_label(format!(
@@ -122,6 +148,13 @@ impl AppView {
                         || (source.chip == Chip::Vsu && channel == 5)
                     {
                         "Noise".to_string()
+                    } else if source.chip == Chip::Ymf271 {
+                        let slots = colors
+                            .iter()
+                            .map(|channel| (channel + 1).to_string())
+                            .collect::<Vec<_>>()
+                            .join("+");
+                        format!("Slot {slots}")
                     } else if matches!(source.chip, Chip::Sn76489 | Chip::Ay8910) {
                         format!("Tone {}", channel + 1)
                     } else if source.chip == Chip::NesApu && channel == 5 {
@@ -145,9 +178,20 @@ impl AppView {
                         .children(swatches)
                         .child(
                             div()
+                                .id(SharedString::from(format!(
+                                    "piano-channel-label-{chip_id}-{channel}"
+                                )))
                                 .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .text_color(rgb(0x82a8bb))
+                                .tooltip({
+                                    let label = label.clone();
+                                    move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+                                })
                                 .child(label.clone()),
                         );
                     if channel < mask_count {
@@ -161,7 +205,7 @@ impl AppView {
                             .piano_channel_mute()
                             .rhythm_channel(&chip, instance, channel);
                         let solo_chip = chip.clone();
-                        let channel_name = if channel < fm_count {
+                        let channel_name = if channel < fm_count && source.chip != Chip::Ymf271 {
                             if let Some(other) = paired {
                                 format!("FM {} and {}", channel + 1, other + 1)
                             } else {
@@ -176,6 +220,7 @@ impl AppView {
                                     .icon(assets::IconName::VolumeX)
                                     .w(px(25.))
                                     .h(px(25.))
+                                    .flex_shrink_0()
                                     .p_0()
                                     .tooltip(if source.chip == Chip::Vsu {
                                         "Toggle channel mute (effective on newly generated audio)"
@@ -217,6 +262,7 @@ impl AppView {
                                     .icon(assets::IconName::Headphones)
                                     .w(px(25.))
                                     .h(px(25.))
+                                    .flex_shrink_0()
                                     .p_0()
                                     .tooltip(if source.chip == Chip::Vsu {
                                         "Toggle channel solo (effective on newly generated audio)"

@@ -261,19 +261,19 @@ not simulated, and envelope-enabled tones are treated as active.
 | POKEY | 4 tone | Not supported |
 | Game Boy DMG | 2 pulse + 1 wave | Not supported |
 | NES APU / FDS | 2 pulse + triangle + FDS | Not supported |
-| YMF271 | FM voices, up to 48 physical slots | Not supported |
+| YMF271 | FM voices, up to 48 physical slots | FM and PCM voices; slots are grouped by synchronization mode |
 | Other chips | Not supported | Not supported |
 
 For VSU, mute and solo affect newly generated audio without waiting for a
 register write; already buffered audio may still be heard. For the other
 supported chips, they apply to subsequent key-on or volume writes, not
 immediately to already sounding notes. Solo affects supported channels only.
-The PCM and ADPCM parts of FM chips are not controlled. NanoDrive routing
-supports mute and solo for its supported FM and PSG channels.
+The PCM and ADPCM parts of other FM chips are not controlled. NanoDrive
+routing supports mute and solo for its supported FM and PSG channels.
 
 | Chip | Piano Roll behavior |
 | --- | --- |
-| YMF271 | FM notes show their fundamental before operator multiplier and detune. |
+| YMF271 | FM notes show their fundamental before operator multiplier and detune. Each grouped voice has one color and visibility control, corresponding to its first slot. |
 | NES APU | FDS is listed for every track. |
 | AY8910 / YM2149 | Tones remain visible when routed to NanoDrive, or are visual-only without an AY hardware route or YM2149 emulation. |
 

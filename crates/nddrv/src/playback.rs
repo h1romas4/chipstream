@@ -1516,7 +1516,18 @@ fn run_preview(
     register!(crate::visualizer::POKEY_INDEX, PokeySpec);
     register!(crate::visualizer::GB_DMG_INDEX, GbDmgSpec);
     register!(crate::visualizer::NES_APU_INDEX, NesApuSpec);
-    register!(crate::visualizer::YMF271_INDEX, Ymf271Spec);
+    {
+        let state = Arc::clone(&control.channel_mute);
+        register!(
+            crate::visualizer::YMF271_INDEX,
+            Ymf271Spec,
+            move |instance, write: &Ymf271Spec, frame| {
+                if initial_modes && frame == 0 && write.port == 6 && write.register < 0x10 {
+                    state.ymf271_write(instance, write.port, write.register, write.value);
+                }
+            }
+        );
+    }
 
     let mut samples = 0_u64;
     let mut scanned = 0_u64;
@@ -1867,7 +1878,7 @@ impl Sequencer {
                 use soundlog::chip::{
                     Ay8910Spec, PsgSpec, Saa1099Spec, Scc1Spec, WonderSwanRegSpec, Y8950Spec,
                     Ym2151Spec, Ym2203Spec, Ym2413Spec, Ym2608Spec, Ym2610Spec, Ym2612Spec,
-                    Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf278bSpec,
+                    Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf271Spec, Ymf278bSpec,
                 };
                 let state = Arc::clone(&mute);
                 $player.filter_write(move |instance, mut write: Ym2151Spec, _| {
@@ -1913,6 +1924,12 @@ impl Sequencer {
                 let state = Arc::clone(&mute);
                 $player.filter_write(move |instance, mut write: Ym2413Spec, _| {
                     write.value = state.opll_write(instance, write.register, write.value);
+                    write
+                });
+                let state = Arc::clone(&mute);
+                $player.filter_write(move |instance, mut write: Ymf271Spec, _| {
+                    write.value =
+                        state.ymf271_write(instance, write.port, write.register, write.value);
                     write
                 });
                 macro_rules! opn {
@@ -7598,6 +7615,53 @@ mod tests {
     }
 
     #[test]
+    fn idle_preview_uses_initial_ymf271_sync_not_future_mode() {
+        use soundlog::chip::Ymf271Spec;
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ymf271.vgm");
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf271, Instance::Primary, 16_934_400);
+        builder.add_chip_write(
+            Instance::Primary,
+            Ymf271Spec {
+                port: 6,
+                register: 0,
+                value: 1,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(44_100));
+        builder.add_chip_write(
+            Instance::Primary,
+            Ymf271Spec {
+                port: 6,
+                register: 0,
+                value: 3,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(44_100));
+        std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+
+        let preview = IdlePreview::start(path, false, None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let snapshot = preview.visual_snapshot(RollMode::Incoming).unwrap();
+            if preview.gain_sources().unwrap().is_some() && !snapshot.scanning {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            preview
+                .channel_mute()
+                .channel_group(&Chip::Ymf271, Instance::Primary, 0),
+            Some((1_u64 << 0) | (1_u64 << 24))
+        );
+    }
+
+    #[test]
     fn idle_preview_reports_file_errors() {
         let dir = tempfile::tempdir().unwrap();
         let preview = IdlePreview::start(dir.path().join("missing.vgm"), false, None).unwrap();
@@ -8616,6 +8680,173 @@ mod tests {
                 assert_eq!(notes[0].2, *channel);
                 assert_eq!(notes[0].5, Some(4410), "{chip:?}, FDS={fds}");
             }
+        }
+    }
+
+    #[test]
+    fn channel_mute_ymf271_solo_isolates_two_operator_voices() {
+        use soundlog::chip::Ymf271Spec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        builder.register_chip(Chip::Ymf271, Instance::Primary, 16_934_400);
+        let mut write = |port, register, value| {
+            builder.add_chip_write(
+                Instance::Primary,
+                Ymf271Spec {
+                    port,
+                    register,
+                    value,
+                },
+            );
+        };
+        write(6, 0, 1);
+        for port in 0..4 {
+            for (register, value) in [(0x30, 1), (0x50, 31), (0x80, 15)] {
+                write(port, register, value);
+            }
+        }
+        for port in 0..2 {
+            for (register, value) in [
+                (0xc0, 3),
+                (0xa0, 8),
+                (0x90, 0x10 + port * 32),
+                (0xd0, 0x0f),
+                (0, 1),
+            ] {
+                write(port, register, value);
+            }
+        }
+        builder.add_vgm_command(WaitSamples(4_410));
+        let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+        let render = |muted: Option<u8>, soloed: Option<u8>| {
+            let mut player = Sequencer::Vgm(
+                VgmSequencer::from_vgm(data.as_slice(), 44_100, 1024, Default::default()).unwrap(),
+            );
+            let mute = Arc::new(ChannelMute::default());
+            mute.ymf271_write(Instance::Primary, 6, 0, 1);
+            if let Some(channel) = muted {
+                assert!(mute.set_muted(&Chip::Ymf271, Instance::Primary, channel, true));
+            }
+            if let Some(channel) = soloed {
+                assert!(mute.set_soloed(&Chip::Ymf271, Instance::Primary, channel, true));
+            }
+            player.filter_channel_mutes(mute);
+            let mut frames = Vec::new();
+            while let Some(block) = player.render().unwrap() {
+                frames.extend_from_slice(block.frames());
+            }
+            frames
+        };
+        let both = render(None, None);
+        let first = render(Some(12), None);
+        let second = render(Some(0), None);
+        assert_ne!(both, first);
+        assert_ne!(both, second);
+        assert_ne!(first, second);
+        assert_eq!(first, render(None, Some(0)));
+        assert_eq!(second, render(None, Some(12)));
+    }
+
+    #[test]
+    fn channel_mute_silences_ymf271_fm_and_pcm_voices() {
+        use soundlog::chip::Ymf271Spec;
+        use soundlog::vgm::command::{DataBlock, WaitSamples};
+
+        for (instance, (mode, pcm, muted_channel)) in [Instance::Primary, Instance::Secondary]
+            .into_iter()
+            .flat_map(|instance| {
+                [
+                    (0, false, 36),
+                    (1, false, 24),
+                    (2, false, 12),
+                    (3, false, 0),
+                    (3, true, 0),
+                ]
+                .into_iter()
+                .map(move |configuration| (instance, configuration))
+            })
+        {
+            let mut builder = soundlog::vgm::VgmBuilder::new();
+            builder.register_chip(Chip::Ymf271, Instance::Primary, 16_934_400);
+            if instance == Instance::Secondary {
+                builder.register_chip(Chip::Ymf271, Instance::Secondary, 16_934_400);
+            }
+            if pcm {
+                let mut data = Vec::new();
+                data.extend_from_slice(&5_u32.to_le_bytes());
+                data.extend_from_slice(&0_u32.to_le_bytes());
+                data.extend_from_slice(&[0x20, 0x40, 0x60, 0x7f, 0]);
+                builder.add_vgm_command(DataBlock {
+                    marker: 0x66,
+                    chip_instance: u8::from(instance == Instance::Secondary),
+                    data_type: 0x85,
+                    size: data.len() as u32,
+                    data,
+                });
+            }
+            let mut write = |port, register, value| {
+                builder.add_chip_write(
+                    instance,
+                    Ymf271Spec {
+                        port,
+                        register,
+                        value,
+                    },
+                );
+            };
+            write(6, 0, mode);
+            if pcm {
+                write(4, 0x30, 4);
+                write(4, 0x60, 1);
+            }
+            for port in 0..4 {
+                for (register, value) in [(0x30, 1), (0x50, 31), (0x80, 15)] {
+                    write(port, register, value);
+                }
+            }
+            if pcm {
+                write(0, 0xb0, 7);
+            }
+            for (register, value) in [(0xc0, 15), (0xa0, 8), (0x90, 0), (0xd0, 0x0f), (0, 1)] {
+                write(0, register, value);
+            }
+            builder.add_vgm_command(WaitSamples(4_410));
+            let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+            let render = |muted: Option<bool>| {
+                let mut player = Sequencer::Vgm(
+                    VgmSequencer::from_vgm(data.as_slice(), 44_100, 1024, Default::default())
+                        .unwrap(),
+                );
+                if let Some(muted) = muted {
+                    let mute = Arc::new(ChannelMute::default());
+                    mute.ymf271_write(instance, 6, 0, mode);
+                    assert!(mute.set_muted(&Chip::Ymf271, instance, muted_channel, muted));
+                    player.filter_channel_mutes(mute);
+                }
+                let mut frames = Vec::new();
+                while let Some(block) = player.render().unwrap() {
+                    frames.extend_from_slice(block.frames());
+                }
+                frames
+            };
+            let original = render(None);
+            assert_eq!(
+                original,
+                render(Some(false)),
+                "{instance:?}, mode {mode}, pcm={pcm}"
+            );
+            assert!(
+                original.iter().flatten().any(|sample| sample.abs() > 0.001),
+                "{instance:?}, mode {mode}, pcm={pcm}"
+            );
+            assert!(
+                render(Some(true))
+                    .iter()
+                    .flatten()
+                    .all(|sample| sample.abs() < 0.00001),
+                "{instance:?}, mode {mode}, pcm={pcm}"
+            );
         }
     }
 

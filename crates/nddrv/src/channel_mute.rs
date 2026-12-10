@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use chipstream::sequencer::Chip;
 use soundlog::vgm::command::Instance;
 
-pub const CHIP_COUNT: usize = 17;
+pub const CHIP_COUNT: usize = 18;
 
 pub fn chip_index(chip: &Chip) -> Option<usize> {
     Some(match chip {
@@ -24,6 +24,7 @@ pub fn chip_index(chip: &Chip) -> Option<usize> {
         Chip::Saa1099 => 14,
         Chip::WonderSwan => 15,
         Chip::Vsu => 16,
+        Chip::Ymf271 => 17,
         _ => return None,
     })
 }
@@ -35,6 +36,7 @@ pub fn fm_channels(chip: &Chip) -> Option<u8> {
         Chip::Ym2413 | Chip::Ym3526 | Chip::Y8950 | Chip::Ym3812 => 9,
         Chip::Ym2608 | Chip::Ym2610b | Chip::Ym2612 => 6,
         Chip::Ymf262 | Chip::Ymf278b => 18,
+        Chip::Ymf271 => 48,
         _ => return None,
     })
 }
@@ -74,11 +76,12 @@ fn instance_index(instance: Instance) -> usize {
 
 #[derive(Default)]
 struct Source {
-    muted: AtomicU32,
-    soloed: AtomicU32,
+    muted: AtomicU64,
+    soloed: AtomicU64,
     opl_pairs: AtomicU8,
     rhythm: AtomicBool,
     sn_latch: AtomicU8,
+    ymf271_sync: AtomicU32,
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +89,7 @@ struct SourceTracking {
     opl_pairs: u8,
     rhythm: bool,
     sn_latch: u8,
+    ymf271_sync: u32,
 }
 
 pub(crate) struct TrackingSnapshot([[SourceTracking; 2]; CHIP_COUNT]);
@@ -104,6 +108,7 @@ impl ChannelMute {
                     opl_pairs: source.opl_pairs.load(Ordering::Acquire),
                     rhythm: source.rhythm.load(Ordering::Acquire),
                     sn_latch: source.sn_latch.load(Ordering::Acquire),
+                    ymf271_sync: source.ymf271_sync.load(Ordering::Acquire),
                 }
             })
         }))
@@ -119,6 +124,9 @@ impl ChannelMute {
             source.opl_pairs.store(saved.opl_pairs, Ordering::Release);
             source.rhythm.store(saved.rhythm, Ordering::Release);
             source.sn_latch.store(saved.sn_latch, Ordering::Release);
+            source
+                .ymf271_sync
+                .store(saved.ymf271_sync, Ordering::Release);
         }
     }
 
@@ -127,6 +135,7 @@ impl ChannelMute {
             source.opl_pairs.store(0, Ordering::Release);
             source.rhythm.store(false, Ordering::Release);
             source.sn_latch.store(0, Ordering::Release);
+            source.ymf271_sync.store(0, Ordering::Release);
         }
     }
 
@@ -150,19 +159,44 @@ impl ChannelMute {
         Some(&self.sources[chip_index(chip)?][instance_index(instance)])
     }
 
-    fn channel_mask(source: &Source, chip: &Chip, channel: u8) -> u32 {
-        let mut mask = 1_u32 << channel;
+    fn channel_mask(source: &Source, chip: &Chip, channel: u8) -> u64 {
+        let mut mask = 1_u64 << channel;
         if matches!(chip, Chip::Ymf262 | Chip::Ymf278b) {
             let bank = channel / 9;
             let local = channel % 9;
             if local < 6 {
                 let pair = local % 3 + bank * 3;
                 if source.opl_pairs.load(Ordering::Acquire) & (1 << pair) != 0 {
-                    mask |= 1_u32 << (bank * 9 + (local + 3) % 6);
+                    mask |= 1_u64 << (bank * 9 + (local + 3) % 6);
                 }
+            }
+        } else if *chip == Chip::Ymf271 {
+            let group = channel % 12;
+            let bank = channel / 12;
+            let mode = (source.ymf271_sync.load(Ordering::Acquire) >> (group * 2)) & 3;
+            let banks: &[u8] = match (mode, bank) {
+                (0, _) => &[0, 1, 2, 3],
+                (1, 0 | 2) => &[0, 2],
+                (1, _) => &[1, 3],
+                (2, 0..=2) => &[0, 1, 2],
+                _ => &[],
+            };
+            for &bank in banks {
+                mask |= 1_u64 << (group + bank * 12);
             }
         }
         mask
+    }
+
+    pub fn channel_group(&self, chip: &Chip, instance: Instance, channel: u8) -> Option<u64> {
+        if mask_channels(chip).is_none_or(|count| channel >= count) {
+            return None;
+        }
+        Some(Self::channel_mask(
+            self.source(chip, instance)?,
+            chip,
+            channel,
+        ))
     }
 
     pub fn is_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
@@ -241,8 +275,31 @@ impl ChannelMute {
 
     pub fn paired_channel(&self, chip: &Chip, instance: Instance, channel: u8) -> Option<u8> {
         let source = self.source(chip, instance)?;
-        let mask = Self::channel_mask(source, chip, channel) & !(1_u32 << channel);
+        let mask = Self::channel_mask(source, chip, channel) & !(1_u64 << channel);
         (mask != 0).then(|| mask.trailing_zeros() as u8)
+    }
+
+    pub fn ymf271_write(&self, instance: Instance, port: u8, register: u8, value: u8) -> u8 {
+        if register >= 0x10 || register & 3 == 3 {
+            return value;
+        }
+        let group = (register / 4) * 3 + register % 4;
+        if port == 6 {
+            if let Some(source) = self.source(&Chip::Ymf271, instance) {
+                let shift = group * 2;
+                let bits = u32::from(value & 3) << shift;
+                source
+                    .ymf271_sync
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |sync| {
+                        Some((sync & !(3 << shift)) | bits)
+                    })
+                    .expect("YMF271 sync update always succeeds");
+            }
+        } else if port < 4 && self.is_effectively_muted(&Chip::Ymf271, instance, group + port * 12)
+        {
+            return value & !1;
+        }
+        value
     }
 
     pub fn rhythm_channel(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
@@ -402,6 +459,85 @@ impl ChannelMute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ymf271_masks_follow_sync_modes_and_instances() {
+        let chip = Chip::Ymf271;
+        let primary = Instance::Primary;
+        let secondary = Instance::Secondary;
+        for (mode, groups) in [
+            (0, [0b1111, 0b1111, 0b1111, 0b1111]),
+            (1, [0b0101, 0b1010, 0b0101, 0b1010]),
+            (2, [0b0111, 0b0111, 0b0111, 0b1000]),
+            (3, [0b0001, 0b0010, 0b0100, 0b1000]),
+        ] {
+            for bank in 0..4 {
+                let mute = ChannelMute::default();
+                assert_eq!(mute.ymf271_write(primary, 6, 14, mode), mode);
+                let channel = 11 + bank * 12;
+                let expected = (0..4).fold(0_u64, |mask, member| {
+                    if groups[bank as usize] & (1 << member) != 0 {
+                        mask | (1 << (11 + member * 12))
+                    } else {
+                        mask
+                    }
+                });
+                assert_eq!(mute.channel_group(&chip, primary, channel), Some(expected));
+                assert!(mute.set_muted(&chip, primary, channel, true));
+                for port in 0..4 {
+                    let value = mute.ymf271_write(primary, port, 14, 0xff);
+                    assert_eq!(
+                        value,
+                        if groups[bank as usize] & (1 << port) != 0 {
+                            0xfe
+                        } else {
+                            0xff
+                        }
+                    );
+                    assert_eq!(mute.ymf271_write(secondary, port, 14, 0xff), 0xff);
+                    assert_eq!(mute.ymf271_write(primary, port, 13, 0xff), 0xff);
+                    assert_eq!(mute.ymf271_write(primary, port, 0x9e, 0xff), 0xff);
+                }
+                assert_eq!(mute.ymf271_write(primary, 4, 14, 0xff), 0xff);
+                assert_eq!(mute.ymf271_write(primary, 6, 15, 0xff), 0xff);
+                assert!(!mute.set_muted(&chip, primary, 48, true));
+            }
+        }
+    }
+
+    #[test]
+    fn ymf271_solo_and_sync_survive_checkpoint_and_selection_copy() {
+        let chip = Chip::Ymf271;
+        let instance = Instance::Secondary;
+        let mute = ChannelMute::default();
+        mute.ymf271_write(instance, 6, 14, 3);
+        assert!(mute.set_soloed(&chip, instance, 47, true));
+        assert_eq!(mute.ymf271_write(instance, 3, 14, 0xf9), 0xf9);
+        assert_eq!(mute.ymf271_write(instance, 2, 14, 0xf9), 0xf8);
+        assert_eq!(mute.opn_write(&Chip::Ym2203, instance, 0, 0x28, 0xf0), 0);
+
+        let tracking = mute.snapshot_tracking();
+        mute.ymf271_write(instance, 6, 14, 0);
+        assert_eq!(
+            mute.channel_group(&chip, instance, 47)
+                .unwrap()
+                .count_ones(),
+            4
+        );
+        mute.restore_tracking(&tracking);
+        assert_eq!(mute.channel_group(&chip, instance, 47), Some(1_u64 << 47));
+        let copy = ChannelMute::default();
+        copy.copy_selections_from(&mute);
+        copy.ymf271_write(instance, 6, 14, 3);
+        assert!(copy.is_soloed(&chip, instance, 47));
+        copy.reset_tracking();
+        assert_eq!(
+            copy.channel_group(&chip, instance, 47)
+                .unwrap()
+                .count_ones(),
+            4
+        );
+    }
 
     #[test]
     fn wavetable_mutes_filter_only_the_selected_channel_and_instance() {

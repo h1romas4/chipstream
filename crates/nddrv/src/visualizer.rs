@@ -608,7 +608,14 @@ pub fn tracked_chip(chip: &chipstream::sequencer::Chip) -> Option<(u8, u8)> {
 }
 
 pub fn channel_color(source: u8, channel: u8) -> u32 {
-    let index = usize::from(source) * 18 + usize::from(channel);
+    let ymf271_source = 2 * YMF271_INDEX;
+    let index = if source >= ymf271_source {
+        usize::from(ymf271_source) * 18
+            + usize::from(source - ymf271_source) * 48
+            + usize::from(channel)
+    } else {
+        usize::from(source) * 18 + usize::from(channel)
+    };
     if index < NOTE_COLORS.len() {
         return NOTE_COLORS[index].0;
     }
@@ -1144,9 +1151,9 @@ mod tests {
     use super::{
         AY8910_INDEX, MAX_NOTES, Note, PianoRoll, RollMode, RollProjection, SN76489_INDEX,
         SPECTRUM_BINS, SPECTRUM_FFT_SIZE, SPECTRUM_MAX_HZ, SpectrumMonitor, WONDERSWAN_INDEX,
-        active_key_colors, channel_color, frequency_to_pitch, interpolate_spectrum_gaps,
-        is_pcm_spectrum_output, key_position, note_color, note_depths, ordered_notes,
-        source_color_index, spectrum_bin, tracked_chip,
+        YMF271_INDEX, active_key_colors, channel_color, frequency_to_pitch,
+        interpolate_spectrum_gaps, is_pcm_spectrum_output, key_position, note_color, note_depths,
+        ordered_notes, source_color_index, spectrum_bin, tracked_chip,
     };
     use chipstream::audio::NativeEffect;
     use chipstream::chip::SampleRate;
@@ -1297,6 +1304,14 @@ mod tests {
             .flat_map(|chip| (0..18).map(move |channel| channel_color(chip, channel)))
             .collect();
         assert_eq!(colors.len(), 46 * 18);
+        let ymf271_colors: HashSet<_> = (0..2)
+            .flat_map(|instance| {
+                (0..48).map(move |channel| {
+                    channel_color(source_color_index(YMF271_INDEX, instance), channel)
+                })
+            })
+            .collect();
+        assert_eq!(ymf271_colors.len(), 96);
         assert_eq!(
             tracked_chip(&chipstream::sequencer::Chip::Sn76489),
             Some((SN76489_INDEX, 4))
