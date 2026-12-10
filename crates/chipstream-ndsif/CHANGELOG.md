@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.0
+
+### Updated
+
+- Updated the `chipstream` dependency to v0.6.0 and `soundlog` to v0.22.0.
+
 ## v0.5.0
 
 ### Updated
