@@ -4,7 +4,8 @@
 
 ### Changed
 
-- Return an explicit error if the XGM loop count overflows.
+- Return explicit errors if finite S98 or XGM loop counts overflow; unlimited
+  playback no longer accumulates those counts.
 - Return an explicit error if a tracked MDX loop count overflows.
 - Return explicit errors when the VGM stream sample position or completed
   traversal count overflows instead of saturating.

@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Propagate XGM loop-count overflow errors.
+- Propagate finite S98 and XGM loop-count overflow errors; unlimited playback
+  does not accumulate those counts.
 - Propagate MDX loop-count overflow errors.
 - Propagate VGM stream sample-position and loop-count overflow errors.
 - Reset MDX and S98 tick limits and the XGM frame limit at song-loop boundaries.

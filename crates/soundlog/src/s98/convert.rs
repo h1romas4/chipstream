@@ -14,7 +14,8 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy)]
 pub struct S98PlaybackOptions {
     /// Number of plays, including the first; `None` repeats indefinitely.
-    /// Zero is treated as one play.
+    /// Zero is treated as one play. Only finite playback counts traversals;
+    /// exceeding `u32::MAX` while continuing after the limit is an error.
     pub loop_count: Option<u32>,
     /// Maximum elapsed S98 ticks per traversal; resets on a loop. Default: 100,000,000.
     pub max_ticks: Option<u32>,
@@ -49,6 +50,8 @@ pub enum S98PlaybackError {
         /// Configured limit.
         max_commands_without_wait: u32,
     },
+    /// The finite-playback traversal count cannot be represented.
+    LoopCountOverflow,
     /// Elapsed time exceeded the representable sample or tick range.
     TimeOverflow,
 }
@@ -65,6 +68,7 @@ impl fmt::Display for S98PlaybackError {
                 f,
                 "S98 playback command limit exceeded ({max_commands_without_wait})"
             ),
+            Self::LoopCountOverflow => write!(f, "S98 playback loop count overflow"),
             Self::TimeOverflow => write!(f, "S98 playback time overflow"),
         }
     }
@@ -128,7 +132,7 @@ pub struct S98VgmGenerator {
     options: S98PlaybackOptions,
     /// Index of the next source command to execute.
     index: usize,
-    /// Number of song traversals started, including the first traversal.
+    /// Traversals started in finite playback, including the first traversal.
     plays: u32,
     /// Source ticks elapsed since playback started or the last loop.
     ticks: u32,
@@ -365,11 +369,17 @@ impl VgmCommandGenerator for S98VgmGenerator {
                     {
                         marker.0.set(Some(self.sample));
                     }
-                    self.plays = self.plays.saturating_add(1);
+                    if self.options.loop_count.is_some() {
+                        self.plays = self
+                            .plays
+                            .checked_add(1)
+                            .ok_or(S98PlaybackError::LoopCountOverflow)?;
+                    }
                     self.index = target;
                     self.ticks = 0;
                     continue;
                 }
+
                 unreachable!("natural termination is handled before the budget check");
             }
             if let Some(observer) = &mut self.observer {
@@ -472,5 +482,83 @@ impl VgmCommandGenerator for S98VgmGenerator {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s98::{S98Builder, S98Header, S98Version};
+    use crate::vgm::VgmStream;
+
+    fn looping_document() -> S98Document {
+        let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+        builder.mark_loop().push(S98Command::Wait(1));
+        builder.finalize().unwrap()
+    }
+
+    #[test]
+    fn unlimited_playback_does_not_count_loop_traversals() {
+        for initial in [1, u32::MAX] {
+            let mut generator = S98VgmGenerator::new(
+                looping_document(),
+                S98PlaybackOptions {
+                    loop_count: None,
+                    max_ticks: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            generator.plays = initial;
+            for _ in 0..4 {
+                assert!(matches!(
+                    generator.next_command().unwrap(),
+                    Some(VgmCommand::WaitSamples(WaitSamples(441)))
+                ));
+            }
+            assert_eq!(generator.plays, initial);
+            assert_eq!(generator.sample, 4 * 441);
+        }
+    }
+
+    #[test]
+    fn finite_playback_reports_loop_count_overflow_during_fade() {
+        let options = S98PlaybackOptions {
+            loop_count: Some(u32::MAX),
+            ..Default::default()
+        };
+        let (mut generator, marker) =
+            S98VgmGenerator::new_with_loop_marker(looping_document(), options).unwrap();
+        generator.plays = u32::MAX - 1;
+        assert!(generator.next_command().unwrap().is_some());
+        assert!(generator.next_command().unwrap().is_some());
+        assert_eq!(generator.plays, u32::MAX);
+        for _ in 0..2 {
+            let ParseError::GeneratorError(error) = generator.next_command().unwrap_err() else {
+                panic!("expected an S98 playback error");
+            };
+            assert_eq!(
+                error.downcast_ref::<S98PlaybackError>(),
+                Some(&S98PlaybackError::LoopCountOverflow)
+            );
+            assert_eq!(generator.plays, u32::MAX);
+        }
+        assert_eq!(marker.sample(), Some(882));
+        let mut stream = VgmStream::from_generator(Box::new(generator));
+        let ParseError::GeneratorError(error) = stream.next().unwrap().unwrap_err() else {
+            panic!("expected an S98 playback error from the stream");
+        };
+        assert_eq!(
+            error.downcast_ref::<S98PlaybackError>(),
+            Some(&S98PlaybackError::LoopCountOverflow)
+        );
+
+        let mut finite = S98VgmGenerator::new(looping_document(), options).unwrap();
+        finite.plays = u32::MAX - 1;
+        assert!(finite.next_command().unwrap().is_some());
+        assert!(finite.next_command().unwrap().is_some());
+        assert!(finite.next_command().unwrap().is_none());
+        assert!(finite.finished_at_loop());
+        assert_eq!(finite.plays, u32::MAX);
     }
 }

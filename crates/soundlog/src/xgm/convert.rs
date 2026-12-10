@@ -19,9 +19,9 @@ const VGM_RATE: u64 = 44_100;
 pub struct XgmPlaybackOptions {
     /// Zero-based track index.
     pub track: usize,
-    /// Number of plays, including the first; `None` imposes no configured limit.
-    /// Zero is treated as one play. The frame and command limits still apply,
-    /// and the loop counter cannot exceed `u32::MAX`.
+    /// Number of plays, including the first; `None` repeats without counting loops.
+    /// Zero is treated as one play. The frame and command limits still apply.
+    /// A finite-playback loop count cannot exceed `u32::MAX`.
     pub loop_count: Option<u32>,
     /// Maximum elapsed XGM frames per traversal; resets on a loop. Default: 100,000.
     /// `None` disables the limit, including for infinite playback.
@@ -357,7 +357,7 @@ impl VgmCommandGenerator for XgmVgmGenerator {
             {
                 return Err(XgmPlaybackError::FrameLimitExceeded { max_frames: limit }.into());
             }
-            if matches!(command, XgmCommand::Loop(_)) {
+            if self.options.loop_count.is_some() && matches!(command, XgmCommand::Loop(_)) {
                 self.loops = self
                     .loops
                     .checked_add(1)
@@ -447,7 +447,7 @@ mod tests {
     use crate::xgm::{XgmBuilder, XgmTiming, XgmTrack};
 
     #[test]
-    fn loop_count_overflow_is_reported_for_unlimited_playback_and_fade() {
+    fn loop_count_overflow_is_reported_for_finite_playback_and_fade() {
         let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
         builder.add_track(XgmTrack {
             commands: vec![XgmCommand::Frame, XgmCommand::Loop(0)],
@@ -455,54 +455,43 @@ mod tests {
         });
         let document = builder.finalize().unwrap();
 
-        for loop_count in [None, Some(u32::MAX)] {
-            let options = XgmPlaybackOptions {
-                loop_count,
-                ..Default::default()
-            };
-            let (mut generator, marker) = if loop_count.is_some() {
-                let (generator, marker) =
-                    XgmVgmGenerator::new_with_loop_marker(document.clone(), options).unwrap();
-                (generator, Some(marker))
-            } else {
-                (
-                    XgmVgmGenerator::new(document.clone(), options).unwrap(),
-                    None,
-                )
-            };
-            generator.loops = u32::MAX - 1;
-            assert!(matches!(
-                generator.next_command().unwrap(),
-                Some(VgmCommand::WaitSamples(_))
-            ));
-            assert!(matches!(
-                generator.next_command().unwrap(),
-                Some(VgmCommand::WaitSamples(_))
-            ));
-            assert_eq!(generator.loops, u32::MAX);
-            assert!(marker.as_ref().is_none_or(XgmLoopMarker::reached));
+        let options = XgmPlaybackOptions {
+            loop_count: Some(u32::MAX),
+            ..Default::default()
+        };
+        let (mut generator, marker) =
+            XgmVgmGenerator::new_with_loop_marker(document.clone(), options).unwrap();
+        generator.loops = u32::MAX - 1;
+        assert!(matches!(
+            generator.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(_))
+        ));
+        assert!(matches!(
+            generator.next_command().unwrap(),
+            Some(VgmCommand::WaitSamples(_))
+        ));
+        assert_eq!(generator.loops, u32::MAX);
+        assert!(marker.reached());
 
-            for _ in 0..2 {
-                let ParseError::GeneratorError(error) = generator.next_command().unwrap_err()
-                else {
-                    panic!("expected an XGM playback error");
-                };
-                assert_eq!(
-                    error.downcast_ref::<XgmPlaybackError>(),
-                    Some(&XgmPlaybackError::LoopCountOverflow)
-                );
-                assert_eq!(generator.loops, u32::MAX);
-            }
-
-            let mut stream = VgmStream::from_generator(Box::new(generator));
-            let ParseError::GeneratorError(error) = stream.next().unwrap().unwrap_err() else {
-                panic!("expected an XGM playback error from the stream");
+        for _ in 0..2 {
+            let ParseError::GeneratorError(error) = generator.next_command().unwrap_err() else {
+                panic!("expected an XGM playback error");
             };
             assert_eq!(
                 error.downcast_ref::<XgmPlaybackError>(),
                 Some(&XgmPlaybackError::LoopCountOverflow)
             );
+            assert_eq!(generator.loops, u32::MAX);
         }
+
+        let mut stream = VgmStream::from_generator(Box::new(generator));
+        let ParseError::GeneratorError(error) = stream.next().unwrap().unwrap_err() else {
+            panic!("expected an XGM playback error from the stream");
+        };
+        assert_eq!(
+            error.downcast_ref::<XgmPlaybackError>(),
+            Some(&XgmPlaybackError::LoopCountOverflow)
+        );
 
         let mut finite = XgmVgmGenerator::new(
             document,
@@ -523,5 +512,35 @@ mod tests {
         ));
         assert!(finite.finished_at_loop());
         assert_eq!(finite.loops, u32::MAX);
+    }
+
+    #[test]
+    fn unlimited_playback_does_not_count_loop_traversals() {
+        let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+        builder.add_track(XgmTrack {
+            commands: vec![XgmCommand::Frame, XgmCommand::Loop(0)],
+            gd3: None,
+        });
+        let document = builder.finalize().unwrap();
+        for initial in [0, u32::MAX] {
+            let mut generator = XgmVgmGenerator::new(
+                document.clone(),
+                XgmPlaybackOptions {
+                    loop_count: None,
+                    max_frames: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            generator.loops = initial;
+            for _ in 0..4 {
+                assert!(matches!(
+                    generator.next_command().unwrap(),
+                    Some(VgmCommand::WaitSamples(WaitSamples(735)))
+                ));
+            }
+            assert_eq!(generator.loops, initial);
+            assert_eq!(generator.time, 4 * 735);
+        }
     }
 }
