@@ -47,15 +47,13 @@ Input files and decompressed gzip data are limited to 64 MiB. XGM parsing and
 playback also use soundlog's default structural and per-frame command limits;
 finite playback uses its default total-frame limit.
 
-AY8910 software playback is an approximation using YM2149. YM-family clock
-divider flags are honored. Unsupported AY variants, raw or discrete output,
-and reserved flags fail playback. Set `ay8910-ym2149=false` to disable this
-approximation; AY sources without a hardware route are then silent. Hardware
-routes take precedence and keep their own compatibility restrictions.
-Set `ay8910-native=true` to select native AY-3-8910/8912/8913 software
-playback instead; this takes precedence over `ay8910-ym2149` but not hardware.
-AY8914, AY8930, YM-family models, raw/discrete output and reserved flags are
-rejected by the native backend.
+AY8910 software playback defaults to a YM2149 approximation that honors
+YM-family clock dividers. Set `ay8910-ym2149=false` to disable it, leaving AY
+sources without a hardware route silent. `ay8910-native=true` selects native
+AY-3-8910/8912/8913 playback instead and takes precedence over that setting.
+Both backends reject unsupported models, raw/discrete output and reserved
+flags; the native backend also rejects AY8914, AY8930 and YM-family models.
+Hardware routes take precedence and have their own compatibility restrictions.
 
 Example URI: `chipstream:///music/game%20theme.vgm`
 
