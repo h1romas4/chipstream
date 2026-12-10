@@ -186,6 +186,8 @@ pub struct MdxToVgmOptions {
     /// `Some(n)` emits finite playback without a native loop point. For F1
     /// loops, playback includes the intro and first loop traversal, then makes
     /// `n - 1` further traversals. `Some(0)` is treated as `Some(1)`.
+    /// With a finite count, exceeding a tracked loop counter returns
+    /// [`MdxConvertError::LoopCountOverflow`], including during fadeout.
     pub loop_count: Option<u32>,
     /// Maximum elapsed playback ticks between shared song-loop boundaries,
     /// including synchronization waits. A boundary is reached after every
@@ -243,6 +245,8 @@ impl Default for MdxToVgmOptions {
 ///         | MdxConvertError::CommandLimitExceeded { .. }
 ///         | MdxConvertError::OutputCommandLimitExceeded { .. }
 ///         | MdxConvertError::DecodedPcmSampleLimitExceeded { .. }
+///         | MdxConvertError::SamplePositionOverflow
+///         | MdxConvertError::LoopCountOverflow
 ///         | MdxConvertError::InvalidOptions(_)
 ///         | MdxConvertError::InvalidDocument(_)
 ///         | MdxConvertError::UnsupportedCommand { .. }
@@ -276,6 +280,8 @@ pub enum MdxConvertError {
     },
     /// The observed playback position cannot be represented in VGM samples.
     SamplePositionOverflow,
+    /// A finite-playback loop counter cannot be represented.
+    LoopCountOverflow,
     /// Conversion options contain an unsupported or inconsistent value.
     InvalidOptions(&'static str),
     /// The current MDX document has an unrepresentable layout.
@@ -314,6 +320,7 @@ impl fmt::Display for MdxConvertError {
             MdxConvertError::SamplePositionOverflow => {
                 write!(f, "MDX playback sample position overflow")
             }
+            MdxConvertError::LoopCountOverflow => write!(f, "MDX playback loop count overflow"),
             MdxConvertError::DecodedPcmSampleLimitExceeded {
                 max_decoded_pcm_samples,
             } => write!(
@@ -1711,7 +1718,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             self.tracks[track_index].fm.portamento_active = false;
             self.process_commands(track_index, builder)?;
         }
-        let loop_restarted = self.complete_synchronized_f1_barrier(builder);
+        let loop_restarted = self.complete_synchronized_f1_barrier(builder)?;
         if !self.song_loop.tick_limit_loop_arrivals.is_empty()
             && self.tracks.iter().enumerate().all(|(track, state)| {
                 !state.active || self.song_loop.tick_limit_loop_arrivals.contains(&track)
@@ -2129,7 +2136,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                                 this_command_index,
                                 start_index,
                                 builder,
-                            );
+                            )?;
                         }
                         LoopEndAction::Fallthrough => {}
                     }
@@ -2533,41 +2540,44 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
         jump_command_index: usize,
         target_index: usize,
         builder: &mut VgmBuilder,
-    ) {
+    ) -> Result<(), MdxConvertError> {
         if let Some(limit) = self.song_loop.loop_count {
             let count = self
                 .song_loop
                 .jump_repeat_counts
                 .entry((track, jump_command_index))
                 .or_insert(0);
-            *count = count.saturating_add(1);
+            *count = count
+                .checked_add(1)
+                .ok_or(MdxConvertError::LoopCountOverflow)?;
             if *count >= limit {
                 if let Some(marker) = &self.song_loop.continue_at_limit {
                     marker.0.set(true);
                 } else {
-                    return;
+                    return Ok(());
                 }
             }
             self.tracks[track].command_index = target_index;
             self.song_loop.tick_limit_loop_arrivals.insert(track);
-            return;
+            return Ok(());
         }
         if self.fadeout.seen || !self.song_loop.mark_native_loop {
             self.tracks[track].command_index = target_index;
             self.song_loop.tick_limit_loop_arrivals.insert(track);
-            return;
+            return Ok(());
         }
         let key = (track, target_index);
         if let Some(&loop_index) = self.song_loop.loop_starts.get(&key) {
             self.song_loop.loop_index.get_or_insert(loop_index);
             self.song_loop.loop_complete = true;
-            return;
+            return Ok(());
         }
         self.song_loop
             .loop_starts
             .insert(key, builder.command_count());
         self.tracks[track].command_index = target_index;
         self.song_loop.tick_limit_loop_arrivals.insert(track);
+        Ok(())
     }
 
     /// Resolves `offset` relative to the just-executed command (`Jump`) and
@@ -2586,8 +2596,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             self.tracks[track].command_index = target_index;
             return Ok(());
         }
-        self.take_repeating_jump_to(track, jump_command_index, target_index, builder);
-        Ok(())
+        self.take_repeating_jump_to(track, jump_command_index, target_index, builder)
     }
 
     /// Keeps independent F1 tracks looping until every active song track has
@@ -2609,7 +2618,9 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             return Ok(());
         }
         let count = self.song_loop.track_loop_counts.entry(track).or_insert(0);
-        *count = count.saturating_add(1);
+        *count = count
+            .checked_add(1)
+            .ok_or(MdxConvertError::LoopCountOverflow)?;
 
         let all_tracks_reached_limit = self.tracks.iter().enumerate().all(|(track, state)| {
             !state.active
@@ -2678,25 +2689,31 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
 
     /// Starts a loop pass or finishes playback after the requested number of
     /// passes once all loop tracks and one-shot tracks reach the boundary.
-    fn complete_synchronized_f1_barrier(&mut self, builder: &mut VgmBuilder) -> bool {
+    fn complete_synchronized_f1_barrier(
+        &mut self,
+        builder: &mut VgmBuilder,
+    ) -> Result<bool, MdxConvertError> {
         if !self.synchronized_f1_barrier_ready() {
-            return false;
+            return Ok(false);
         }
 
         if let Some(limit) = self.song_loop.loop_count {
-            self.song_loop.f1_loop_passes_completed =
-                self.song_loop.f1_loop_passes_completed.saturating_add(1);
+            self.song_loop.f1_loop_passes_completed = self
+                .song_loop
+                .f1_loop_passes_completed
+                .checked_add(1)
+                .ok_or(MdxConvertError::LoopCountOverflow)?;
             if self.song_loop.f1_loop_passes_completed >= limit {
                 if let Some(marker) = &self.song_loop.continue_at_limit {
                     marker.0.set(true);
                 } else {
                     self.song_loop.loop_complete = true;
-                    return false;
+                    return Ok(false);
                 }
             }
         } else if self.song_loop.loop_index.is_some() {
             self.song_loop.loop_complete = true;
-            return false;
+            return Ok(false);
         } else {
             self.song_loop.loop_index = Some(builder.command_count());
         }
@@ -2705,7 +2722,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             self.tracks[track].active = true;
         }
         self.song_loop.synchronized_f1_arrivals.clear();
-        true
+        Ok(true)
     }
 
     /// Emits the necessary wait commands to the VGM builder to account for the passage
@@ -3730,6 +3747,155 @@ mod tests {
         );
         assert_eq!(generator.playback.timing.elapsed_ticks, 0);
         assert_eq!(generator.playback.timing.commands_since_tick, 5);
+    }
+
+    #[test]
+    fn finite_song_loop_counters_report_overflow() {
+        #[derive(Clone, Copy)]
+        enum LoopKind {
+            Jump,
+            InfiniteRepeat,
+            IndependentF1,
+            SynchronizedF1,
+        }
+
+        for kind in [
+            LoopKind::Jump,
+            LoopKind::InfiniteRepeat,
+            LoopKind::IndependentF1,
+            LoopKind::SynchronizedF1,
+        ] {
+            for continue_at_limit in [false, true] {
+                let mut builder = MdxBuilder::new();
+                if matches!(kind, LoopKind::InfiniteRepeat) {
+                    builder.add_mdx_command(
+                        0,
+                        crate::mdx::command::MdxLoopStart {
+                            count: 0,
+                            reserved: 0,
+                        },
+                    );
+                }
+                builder.add_mdx_command(0, MdxRest { ticks: 1 });
+                let offset = crate::mdx::command::MdxRelativeOffset {
+                    opcode: 0xf1,
+                    offset: -4,
+                };
+                builder.add_mdx_command(
+                    0,
+                    match kind {
+                        LoopKind::Jump => MdxCommand::Jump(offset),
+                        LoopKind::InfiniteRepeat => {
+                            MdxCommand::LoopEnd(crate::mdx::command::MdxRelativeOffset {
+                                opcode: 0xf5,
+                                offset: -2,
+                            })
+                        }
+                        LoopKind::IndependentF1 | LoopKind::SynchronizedF1 => {
+                            MdxCommand::EndOfTrackLoop(offset)
+                        }
+                    },
+                );
+                if matches!(kind, LoopKind::IndependentF1) {
+                    builder
+                        .add_mdx_command(1, crate::mdx::command::MdxEndOfTrack)
+                        .add_mdx_command(1, MdxCommand::Jump(offset));
+                }
+                let package = MdxPackage {
+                    mdx: builder.finalize().unwrap(),
+                    pdx: None,
+                };
+                let options = MdxToVgmOptions {
+                    loop_count: Some(u32::MAX),
+                    max_ticks: None,
+                    ..Default::default()
+                };
+                let mut generator = MdxVgmGenerator::new(package, options, false);
+                let marker = MdxLoopMarker::default();
+                if continue_at_limit {
+                    generator.playback.song_loop.continue_at_limit = Some(marker.clone());
+                }
+                assert!(generator.run_step().unwrap());
+                let state = &mut generator.playback.song_loop;
+                match kind {
+                    LoopKind::Jump => {
+                        state.jump_repeat_counts.insert((0, 1), u32::MAX - 1);
+                    }
+                    LoopKind::InfiniteRepeat => {
+                        state.jump_repeat_counts.insert((0, 2), u32::MAX - 1);
+                    }
+                    LoopKind::IndependentF1 => {
+                        state.track_loop_counts.insert(0, u32::MAX - 1);
+                    }
+                    LoopKind::SynchronizedF1 => state.f1_loop_passes_completed = u32::MAX - 1,
+                }
+                assert_eq!(generator.run_step().unwrap(), continue_at_limit);
+                let state = &generator.playback.song_loop;
+                let count = match kind {
+                    LoopKind::Jump => state.jump_repeat_counts[&(0, 1)],
+                    LoopKind::InfiniteRepeat => state.jump_repeat_counts[&(0, 2)],
+                    LoopKind::IndependentF1 => state.track_loop_counts[&0],
+                    LoopKind::SynchronizedF1 => state.f1_loop_passes_completed,
+                };
+                assert_eq!(count, u32::MAX);
+                if continue_at_limit {
+                    assert!(marker.reached());
+                    generator.builder.drain_commands().for_each(drop);
+                    let error = (0..128)
+                        .find_map(|_| generator.next_command().err())
+                        .expect("the next traversal exceeds the loop counter");
+                    assert_eq!(
+                        error.source().unwrap().downcast_ref::<MdxConvertError>(),
+                        Some(&MdxConvertError::LoopCountOverflow)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn independent_f1_overflow_is_reported_while_another_track_is_active() {
+        let mut builder = MdxBuilder::new();
+        builder
+            .add_mdx_command(0, MdxRest { ticks: 1 })
+            .add_mdx_command(
+                0,
+                MdxCommand::EndOfTrackLoop(crate::mdx::command::MdxRelativeOffset {
+                    opcode: 0xf1,
+                    offset: -4,
+                }),
+            )
+            .add_mdx_command(1, MdxRest { ticks: 4 })
+            .add_mdx_command(
+                1,
+                MdxCommand::Jump(crate::mdx::command::MdxRelativeOffset {
+                    opcode: 0xf1,
+                    offset: -4,
+                }),
+            );
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let options = MdxToVgmOptions {
+            loop_count: Some(u32::MAX),
+            max_ticks: None,
+            ..Default::default()
+        };
+        let mut generator = MdxVgmGenerator::new(package, options, false);
+        assert!(generator.run_step().unwrap());
+        generator
+            .playback
+            .song_loop
+            .track_loop_counts
+            .insert(0, u32::MAX - 1);
+        assert!(generator.run_step().unwrap());
+        assert_eq!(generator.playback.song_loop.track_loop_counts[&0], u32::MAX);
+        assert!(generator.playback.tracks[1].active);
+        assert_eq!(
+            generator.run_step().unwrap_err(),
+            MdxConvertError::LoopCountOverflow
+        );
     }
 
     #[test]

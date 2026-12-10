@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Return an explicit error if a tracked MDX loop count overflows.
 - Return explicit errors when the VGM stream sample position or completed
   traversal count overflows instead of saturating.
 - Reset MDX and S98 playback tick limits and the XGM playback frame limit at
