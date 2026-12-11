@@ -471,6 +471,14 @@ impl<'a> MdxSequencer<'a> {
         self.player.filter_write(filter);
     }
 
+    /// Set the channel-mute stage. See [`VgmSequencer::set_channel_mute`].
+    pub fn set_channel_mute(
+        &mut self,
+        policy: Option<std::sync::Arc<dyn super::channel_mute::ChannelMutePolicy>>,
+    ) {
+        self.player.set_channel_mute(policy);
+    }
+
     /// Register a typed chip-write callback.
     ///
     /// The callback receives the instance, typed write, absolute output-frame

@@ -13,6 +13,7 @@
 //! checkpoint restore error, create a new sequencer. Usage examples are in
 //! the [crate documentation](crate).
 
+pub mod channel_mute;
 mod compat;
 mod duration;
 mod effects;

@@ -2298,6 +2298,19 @@ impl<'a> VgmSequencer<'a> {
         self.callbacks.register_filter::<C, F>(filter);
     }
 
+    /// Apply channel muting after the typed write filter.
+    ///
+    /// Observers still receive the original write. Like filter closure state,
+    /// mute tracking must be restored by the caller when seeking to a checkpoint.
+    /// Passing `None` disables this stage. Native output-mask chips require
+    /// [`crate::chip::MutedChip`] around the software backend instead.
+    pub fn set_channel_mute(
+        &mut self,
+        policy: Option<Arc<dyn super::channel_mute::ChannelMutePolicy>>,
+    ) {
+        self.callbacks.set_channel_mute(policy);
+    }
+
     /// Register a typed chip-write callback.
     ///
     /// The callback receives the instance, typed write, absolute output-frame

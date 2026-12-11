@@ -17,6 +17,7 @@ mod ay8910;
 mod c140;
 #[cfg(feature = "c352")]
 mod c352;
+mod channel_mute;
 #[cfg(feature = "es5503")]
 mod es5503;
 #[cfg(feature = "es550x")]
@@ -97,6 +98,7 @@ pub use ay8910::Ay8910;
 pub use c140::{C140, C140Type};
 #[cfg(feature = "c352")]
 pub use c352::C352;
+pub use channel_mute::{ChannelMuteOutput, MutedChip};
 #[cfg(feature = "es550x")]
 pub use es550x::Es550x;
 #[cfg(feature = "es5503")]

@@ -1873,120 +1873,11 @@ impl Sequencer {
     }
 
     fn filter_channel_mutes(&mut self, mute: Arc<ChannelMute>) {
-        macro_rules! register {
-            ($player:expr) => {{
-                use soundlog::chip::{
-                    Ay8910Spec, PsgSpec, Saa1099Spec, Scc1Spec, WonderSwanRegSpec, Y8950Spec,
-                    Ym2151Spec, Ym2203Spec, Ym2413Spec, Ym2608Spec, Ym2610Spec, Ym2612Spec,
-                    Ym3526Spec, Ym3812Spec, Ymf262Spec, Ymf271Spec, Ymf278bSpec,
-                };
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Ym2151Spec, _| {
-                    if write.register == 0x08
-                        && state.is_effectively_muted(&Chip::Ym2151, instance, write.value & 7)
-                    {
-                        write.value &= 7;
-                    }
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Ym2203Spec, _| {
-                    write.value =
-                        state.opn_write(&Chip::Ym2203, instance, 0, write.register, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: PsgSpec, _| {
-                    write.value = state.sn76489_write(instance, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Ay8910Spec, _| {
-                    write.value = state.ay8910_write(instance, write.register, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Scc1Spec, _| {
-                    write.value =
-                        state.k051649_write(instance, write.port, write.register, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Saa1099Spec, _| {
-                    write.value = state.saa1099_write(instance, write.register, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: WonderSwanRegSpec, _| {
-                    write.value = state.wonderswan_write(instance, write.register, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Ym2413Spec, _| {
-                    write.value = state.opll_write(instance, write.register, write.value);
-                    write
-                });
-                let state = Arc::clone(&mute);
-                $player.filter_write(move |instance, mut write: Ymf271Spec, _| {
-                    write.value =
-                        state.ymf271_write(instance, write.port, write.register, write.value);
-                    write
-                });
-                macro_rules! opn {
-                    ($spec:ty, $chip:expr) => {{
-                        let state = Arc::clone(&mute);
-                        $player.filter_write(move |instance, mut write: $spec, _| {
-                            write.value = state.opn_write(
-                                &$chip,
-                                instance,
-                                write.port,
-                                write.register,
-                                write.value,
-                            );
-                            write
-                        });
-                    }};
-                }
-                opn!(Ym2608Spec, Chip::Ym2608);
-                opn!(Ym2610Spec, Chip::Ym2610b);
-                opn!(Ym2612Spec, Chip::Ym2612);
-                macro_rules! opl {
-                    ($spec:ty, $chip:expr) => {{
-                        let state = Arc::clone(&mute);
-                        $player.filter_write(move |instance, mut write: $spec, _| {
-                            write.value =
-                                state.opl_write(&$chip, instance, 0, write.register, write.value);
-                            write
-                        });
-                    }};
-                }
-                opl!(Ym3526Spec, Chip::Ym3526);
-                opl!(Y8950Spec, Chip::Y8950);
-                opl!(Ym3812Spec, Chip::Ym3812);
-                macro_rules! opl_banked {
-                    ($spec:ty, $chip:expr) => {{
-                        let state = Arc::clone(&mute);
-                        $player.filter_write(move |instance, mut write: $spec, _| {
-                            write.value = state.opl_write(
-                                &$chip,
-                                instance,
-                                write.port,
-                                write.register,
-                                write.value,
-                            );
-                            write
-                        });
-                    }};
-                }
-                opl_banked!(Ymf262Spec, Chip::Ymf262);
-                opl_banked!(Ymf278bSpec, Chip::Ymf278b);
-            }};
-        }
         match self {
-            Self::Vgm(player) => register!(player),
-            Self::Mdx(player) => register!(player),
-            Self::S98(player) => register!(player),
-            Self::Xgm(player) => register!(player),
+            Self::Vgm(player) => player.set_channel_mute(Some(mute)),
+            Self::Mdx(player) => player.set_channel_mute(Some(mute)),
+            Self::S98(player) => player.set_channel_mute(Some(mute)),
+            Self::Xgm(player) => player.set_channel_mute(Some(mute)),
         }
     }
 
@@ -4289,6 +4180,10 @@ mod tests {
         player.filter_channel_mutes(Arc::clone(&mute));
         let observed = Rc::new(RefCell::new(Vec::new()));
         if let Sequencer::Vgm(vgm) = &mut player {
+            vgm.filter_write(|_, mut write: Ym2151Spec, _| {
+                write.value |= 0x80;
+                write
+            });
             let observed = Rc::clone(&observed);
             vgm.on_write(move |instance, write: Ym2151Spec, _, _| {
                 observed.borrow_mut().push((instance, write.value));
@@ -4311,11 +4206,11 @@ mod tests {
             writes,
             vec![
                 (0, ndsif::RegisterWrite::new(8, 0)),
-                (1, ndsif::RegisterWrite::new(8, 0x78)),
+                (1, ndsif::RegisterWrite::new(8, 0xf8)),
                 (0, ndsif::RegisterWrite::new(8, 0)),
-                (1, ndsif::RegisterWrite::new(8, 0x78)),
-                (0, ndsif::RegisterWrite::new(8, 0x78)),
-                (1, ndsif::RegisterWrite::new(8, 0x78)),
+                (1, ndsif::RegisterWrite::new(8, 0xf8)),
+                (0, ndsif::RegisterWrite::new(8, 0xf8)),
+                (1, ndsif::RegisterWrite::new(8, 0xf8)),
             ]
         );
         assert!(observed.borrow().iter().all(|(_, value)| *value == 0x78));
@@ -7490,6 +7385,75 @@ mod tests {
             [1_024]
         );
         assert_eq!(tail.len(), 2_048 - 1_500);
+    }
+
+    #[test]
+    fn channel_mute_applies_to_s98_and_xgm_playback() {
+        use soundlog::s98::{
+            S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98Port, S98Version,
+        };
+        use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut header = S98Header::new(S98Version::V3);
+        header.timer_numerator = 1;
+        header.timer_denominator = 44_100;
+        header
+            .devices
+            .push(S98Device::new(S98DeviceType::Ay8910, 1_789_773));
+        let mut s98 = S98Builder::new(header);
+        for (register, value) in [(0, 0x40), (1, 0), (7, 0x3e), (8, 15)] {
+            s98.push(S98Command::Write {
+                device: 0,
+                port: S98Port::Normal,
+                register,
+                value,
+            });
+        }
+        s98.push(S98Command::Wait(4_410));
+        let s98_path = dir.path().join("song.s98");
+        std::fs::write(&s98_path, s98.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        let mut xgm = XgmBuilder::new(XgmTiming::Ntsc);
+        xgm.add_track(XgmTrack {
+            commands: vec![
+                XgmCommand::Psg(vec![0xbf, 0xdf, 0xff, 0x84, 0x10, 0x90]),
+                XgmCommand::Frame,
+                XgmCommand::Frame,
+                XgmCommand::End,
+            ],
+            gd3: None,
+        });
+        let xgm_path = dir.path().join("song.xgm");
+        std::fs::write(&xgm_path, xgm.finalize().unwrap().to_bytes().unwrap()).unwrap();
+
+        for (path, chip) in [(&s98_path, Chip::Ay8910), (&xgm_path, Chip::Sn76489)] {
+            let render_peak = |muted| {
+                let mut factories = ChipFactoryRegistry::new();
+                factories.register(Chip::Ay8910, |config| {
+                    Ok(Box::new(chipstream::chip::Ay8910::new(config.clock())?))
+                });
+                let mut player = Sequencer::with_factories(path, 44_100, false, factories).unwrap();
+                if chip == Chip::Sn76489 {
+                    player
+                        .set_chip_gain(Chip::Ym2612, Instance::Primary, 0.0)
+                        .unwrap();
+                }
+                let policy = Arc::new(ChannelMute::default());
+                assert!(policy.set_muted(&chip, Instance::Primary, 0, muted));
+                player.filter_channel_mutes(policy);
+                let mut peak = 0.0_f32;
+                while let Some(block) = player.render().unwrap() {
+                    for sample in block.frames().iter().flatten() {
+                        peak = peak.max(sample.abs());
+                    }
+                }
+                peak
+            };
+            let peak = render_peak(false);
+            assert!(peak > 0.001, "{}: peak {peak}", path.display());
+            assert_eq!(render_peak(true), 0.0, "{}", path.display());
+        }
     }
 
     #[test]

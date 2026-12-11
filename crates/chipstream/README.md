@@ -15,7 +15,7 @@ inspect timed commands, or track chip state without rendering PCM.
 | Playback | [`VgmSequencer`](sequencer::VgmSequencer), [`MdxSequencer`](sequencer/struct.MdxSequencer.html), [`XgmSequencer`](sequencer/struct.XgmSequencer.html), [`S98Sequencer`](sequencer/struct.S98Sequencer.html), [`PlaybackOptions`](sequencer::PlaybackOptions) | Render songs to stereo PCM with loop and fade options. |
 | Custom sources | [`GeneratorConfig`](sequencer::GeneratorConfig), [`VgmSequencer::from_generator`](sequencer::VgmSequencer::from_generator) | Render commands supplied by a generator. |
 | Duration and seeking | [`PlaybackDuration`](sequencer::PlaybackDuration), [`measure_vgm_duration_frames`](sequencer::measure_vgm_duration_frames), [`checkpoint`](sequencer::VgmSequencer::checkpoint), [`seek_to_frame`](sequencer::VgmSequencer::seek_to_frame) | Measure playback duration and seek using checkpoints. |
-| Playback control and observation | [`set_chip_gain`](sequencer::VgmSequencer::set_chip_gain), [`track_state`](sequencer::VgmSequencer::track_state), [`on_write`](sequencer::VgmSequencer::on_write), [`filter_write`](sequencer::VgmSequencer::filter_write) | Adjust output gain, track chip state, observe and filter writes. |
+| Playback control and observation | [`set_chip_gain`](sequencer::VgmSequencer::set_chip_gain), [`track_state`](sequencer::VgmSequencer::track_state), [`on_write`](sequencer::VgmSequencer::on_write), [`filter_write`](sequencer::VgmSequencer::filter_write), [`set_channel_mute`](sequencer::VgmSequencer::set_channel_mute) | Adjust output gain, track chip state, observe and filter writes. |
 | Chip backends | [`SoundChip`](chip::SoundChip), [`ScheduledChip`](chip::ScheduledChip), [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) | Generate native samples or schedule writes; replace built-in backends. |
 | Audio processing | [`ChipCapture`](audio::ChipCapture), [`StereoMatrix`](audio::StereoMatrix), [`StereoResampler`](audio::StereoResampler), [`StereoMixer`](audio::StereoMixer) | Capture, route, resample, and mix audio blocks. |
 | Effects | [`NativeEffect`](audio::NativeEffect), [`StereoEffect`](audio::StereoEffect), [`DcBlocker`](audio::DcBlocker) | Process native outputs or stereo audio. |
@@ -682,12 +682,19 @@ A filter returns one write of the same type. Another filter for that type
 replaces it; callbacks and state trackers still see the original writes.
 Filters may execute ahead of returned audio, without global ordering across
 voices, and cannot change already generated audio or queued hardware events.
-To mute a channel, keep application mute state and transform the relevant
-chip-specific writes. Changing that state alone does not rewrite existing
-chip registers; a filter cannot insert or suppress writes.
+[`ChannelMuteTracker`](sequencer::channel_mute::ChannelMuteTracker) and
+[`ChannelMutePolicy`](sequencer::channel_mute::ChannelMutePolicy) provide
+chip-specific channel grouping and write muting with application-defined
+selection. Install the policy with [`set_channel_mute`](sequencer::VgmSequencer::set_channel_mute);
+it runs after the typed filter and supports external backends. For native
+VSU, HuC6280, POKEY, Game Boy DMG, and NES APU output muting, wrap the
+software backend in [`MutedChip`](chip::MutedChip).
+Write-based mute changes do not rewrite existing chip registers.
 
 Filter closure state is not part of checkpoints. The caller must restore it
-before restoring or seeking; seeking calls the filter while advancing.
+before restoring or seeking; seeking calls the filter while advancing. The
+caller must likewise snapshot and restore channel-mute tracking separately;
+mute selections need not be rolled back.
 
 ## Chips
 

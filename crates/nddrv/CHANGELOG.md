@@ -2,6 +2,7 @@
 
 ## v1.0.0 (unreleased)
 
+- Use chipstream's shared channel-mute implementation.
 - Support NES APU and FDS channel mute and solo, including noise and DMC.
 - Support Game Boy DMG channel mute and solo, including noise.
 - Support POKEY channel mute and solo, including noise and volume-only output.

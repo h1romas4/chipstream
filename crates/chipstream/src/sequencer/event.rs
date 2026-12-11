@@ -7,7 +7,9 @@
 
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
+use super::channel_mute::ChannelMutePolicy;
 use crate::chip::ChipRegisterWrite;
 use soundlog::chip::event::StateEvent;
 use soundlog::chip::state::{
@@ -27,6 +29,94 @@ use soundlog::chip::{
     Ymf262Spec, Ymf271Spec, Ymf278bSpec, Ymz280bSpec,
 };
 use soundlog::vgm::command::Instance;
+
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+    use crate::sequencer::channel_mute::{ChannelMutePolicy, ChannelMuteTracker};
+
+    #[derive(Default)]
+    struct Policy(ChannelMuteTracker);
+
+    impl ChannelMutePolicy for Policy {
+        fn tracker(&self) -> &ChannelMuteTracker {
+            &self.0
+        }
+        fn is_channel_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
+            *chip == Chip::Ym2151 && instance == Instance::Secondary && channel == 1
+        }
+    }
+
+    #[test]
+    fn channel_mute_runs_after_typed_filter_without_replacing_it() {
+        let mut registry = CallbackRegistry::default();
+        registry.set_channel_mute(Some(Arc::new(Policy::default())));
+        registry.register_filter(|_, mut write: Ym2151Spec, _| {
+            write.value = 0x79;
+            write
+        });
+        let write = ChipRegisterWrite::Ym2151(Ym2151Spec {
+            register: 8,
+            value: 0x78,
+        });
+        assert_eq!(
+            registry.filter_write(Instance::Secondary, write.clone(), 0),
+            ChipRegisterWrite::Ym2151(Ym2151Spec {
+                register: 8,
+                value: 1
+            })
+        );
+        assert_eq!(
+            registry.filter_write(Instance::Primary, write, 0),
+            ChipRegisterWrite::Ym2151(Ym2151Spec {
+                register: 8,
+                value: 0x79
+            })
+        );
+        registry.set_channel_mute(None);
+        let write = ChipRegisterWrite::Ym2151(Ym2151Spec {
+            register: 8,
+            value: 0,
+        });
+        assert_eq!(
+            registry.filter_write(Instance::Secondary, write, 0),
+            ChipRegisterWrite::Ym2151(Ym2151Spec {
+                register: 8,
+                value: 0x79
+            })
+        );
+    }
+
+    #[test]
+    fn channel_mute_tracker_observes_writes_modified_by_typed_filter() {
+        let mut registry = CallbackRegistry::default();
+        let policy = Arc::new(Policy::default());
+        registry.set_channel_mute(Some(policy.clone()));
+        registry.register_filter(|_, mut write: Ymf262Spec, _| {
+            write.value = 1;
+            write
+        });
+        registry.filter_write(
+            Instance::Secondary,
+            ChipRegisterWrite::Ymf262(Ymf262Spec {
+                port: 1,
+                register: 4,
+                value: 0,
+            }),
+            0,
+        );
+        assert_eq!(
+            policy
+                .0
+                .channel_group(&Chip::Ymf262, Instance::Secondary, 0),
+            Some(9)
+        );
+        assert_eq!(
+            policy.0.channel_group(&Chip::Ymf262, Instance::Primary, 0),
+            Some(1)
+        );
+    }
+}
 
 mod private {
     pub trait WriteCallbackSealed {}
@@ -340,6 +430,7 @@ pub(super) struct CallbackRegistry<'a> {
     callbacks: Vec<Box<dyn WriteCallback + 'a>>,
     /// Filters invoked immediately before applying writes.
     filters: RefCell<Vec<Box<dyn WriteFilter + 'a>>>,
+    channel_mute: Option<Arc<dyn ChannelMutePolicy>>,
     /// Whether a state-only event was dropped because the queue was full.
     state_overflow: Cell<bool>,
 }
@@ -350,6 +441,7 @@ impl Default for CallbackRegistry<'_> {
         Self {
             callbacks: Vec::new(),
             filters: RefCell::new(Vec::new()),
+            channel_mute: None,
             state_overflow: Cell::new(false),
         }
     }
@@ -363,7 +455,7 @@ impl<'a> CallbackRegistry<'a> {
         write: ChipRegisterWrite,
         frame: usize,
     ) -> ChipRegisterWrite {
-        match self
+        let write = match self
             .filters
             .borrow_mut()
             .iter_mut()
@@ -371,7 +463,21 @@ impl<'a> CallbackRegistry<'a> {
         {
             Some(filter) => filter.apply(instance, &write, frame),
             None => write,
+        };
+        match &self.channel_mute {
+            Some(policy) => {
+                policy
+                    .tracker()
+                    .filter_write(instance, write, |chip, instance, channel| {
+                        policy.is_channel_muted(chip, instance, channel)
+                    })
+            }
+            None => write,
         }
+    }
+
+    pub(super) fn set_channel_mute(&mut self, policy: Option<Arc<dyn ChannelMutePolicy>>) {
+        self.channel_mute = policy;
     }
 
     /// Install a filter, replacing the previous filter for the same type.

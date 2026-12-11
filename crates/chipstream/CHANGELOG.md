@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add shared channel-mute tracking, write filtering, and native output-mask
+  adapters. Mute policy remains application-defined.
 - Add `NesApu::set_channel_mute_mask` for the five APU channels and FDS without
   interrupting their internal state. Output filters can retain a short tail;
   snapshots preserve the mask and reset clears it.
