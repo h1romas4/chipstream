@@ -111,7 +111,7 @@ Options:
 
 | Crate | Type | Description | Documentation | crates.io |
 | --- | --- | --- | --- | --- |
-| [ymfm-sys](https://github.com/h1romas4/ymfm-sys) | `lib` | Rust bindings to the ymfm Yamaha sound-chip emulation library. | [README](https://github.com/h1romas4/ymfm-sys#readme) | [0.4.0](https://crates.io/crates/ymfm-sys) |
+| [ymfm-sys](https://github.com/h1romas4/ymfm-sys) | `lib` | Rust bindings to the ymfm Yamaha sound-chip emulation library. | [README](https://github.com/h1romas4/ymfm-sys#readme) | [0.5.0](https://crates.io/crates/ymfm-sys) |
 | [mmlx-lsp](https://github.com/h1romas4/mmlx-lsp) | `tool` | MML language support for VS Code and Helix. | [README](https://github.com/h1romas4/mmlx-lsp#readme) | - |
 
 ## License

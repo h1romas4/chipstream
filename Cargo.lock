@@ -10859,9 +10859,9 @@ dependencies = [
 
 [[package]]
 name = "ymfm-sys"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b04c201fe8cb99d537395434d14583c1ed4f8e2129c19b75671f9173b653fa11"
+checksum = "e7e062a8ec152a539d1b85e2954120055e6d1bc69275323ac44fb4ebcf4e31e5"
 dependencies = [
  "cc",
  "cxx",

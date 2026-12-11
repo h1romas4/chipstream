@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update `ymfm-sys` to v0.5.0, including YM2413 envelope accuracy fixes.
+  Building now requires a C++17-compatible compiler.
 - Add an optional standard channel mute and solo selection policy.
 - Add shared AY8910 and YM2149 factory functions and YM2149 registry helpers.
 - Expose the underlying VGM sequencer through `XgmSequencer` dereferencing
