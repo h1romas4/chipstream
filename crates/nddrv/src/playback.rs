@@ -3037,6 +3037,7 @@ fn run_inner(
         crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_gb_dmg_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_nes_apu_mute(&mut factories, Arc::clone(&control.channel_mute));
         let sequencer = Sequencer::for_playback_with_settings(
             path,
             config.sample_rate,
@@ -3062,6 +3063,7 @@ fn run_inner(
         crate::adapter::register_huc6280_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_pokey_mute(&mut factories, Arc::clone(&control.channel_mute));
         crate::adapter::register_gb_dmg_mute(&mut factories, Arc::clone(&control.channel_mute));
+        crate::adapter::register_nes_apu_mute(&mut factories, Arc::clone(&control.channel_mute));
         (
             Sequencer::for_playback_with_settings(
                 path,
@@ -4957,6 +4959,114 @@ mod tests {
         assert_ne!(pulse, noise);
         assert_eq!(pulse, render(true, None, Some((Instance::Primary, 0))));
         assert_eq!(noise, render(true, None, Some((Instance::Secondary, 3))));
+    }
+
+    #[test]
+    fn nes_apu_mute_preserves_vgm_backends_ram_and_both_instances() {
+        use soundlog::chip::NesApuSpec;
+        use soundlog::vgm::command::{DataBlock, WaitSamples};
+
+        for instance in [Instance::Primary, Instance::Secondary] {
+            for channel in 0..6 {
+                let mut builder = soundlog::vgm::VgmBuilder::new();
+                let clock = 1_789_773 | if channel == 5 { 0x8000_0000 } else { 0 };
+                builder.register_chip(Chip::NesApu, Instance::Primary, clock);
+                if instance == Instance::Secondary {
+                    builder.register_chip(Chip::NesApu, Instance::Secondary, clock);
+                }
+                if channel == 4 {
+                    let mut data = vec![0, 0xc0];
+                    data.extend((0..64).map(|i| (i * 37 + 19) as u8));
+                    builder.add_vgm_command(DataBlock {
+                        marker: 0x66,
+                        chip_instance: u8::from(instance == Instance::Secondary),
+                        data_type: 0xc2,
+                        size: data.len() as u32,
+                        data,
+                    });
+                }
+                if channel == 5 {
+                    for (register, value) in [(0x23, 2), (0x89, 128)] {
+                        builder.add_chip_write(instance, NesApuSpec { register, value });
+                    }
+                    for i in 0..64 {
+                        builder.add_chip_write(
+                            instance,
+                            NesApuSpec {
+                                register: 0x40 + i,
+                                value: i,
+                            },
+                        );
+                    }
+                }
+                let writes: &[(u8, u8)] = match channel {
+                    0 => &[(0x15, 1), (0, 0xbf), (2, 0x40), (3, 8)],
+                    1 => &[(0x15, 2), (4, 0xbf), (6, 0x40), (7, 8)],
+                    2 => &[(0x15, 4), (8, 0xff), (0x0a, 0x48), (0x0b, 8)],
+                    3 => &[(0x15, 8), (0x0c, 0x3f), (0x0e, 4), (0x0f, 8)],
+                    4 => &[(0x10, 0x4f), (0x11, 0x40), (0x12, 0), (0x13, 3), (0x15, 16)],
+                    _ => &[(0x89, 0), (0x80, 0x9f), (0x82, 0x7b), (0x83, 3)],
+                };
+                for &(register, value) in writes {
+                    builder.add_chip_write(instance, NesApuSpec { register, value });
+                }
+                builder.add_vgm_command(WaitSamples(2_205));
+                let data = Vec::<u8>::try_from(builder.finalize()).unwrap();
+                let render = |with_adapter: bool, muted: bool| {
+                    let mute = Arc::new(ChannelMute::default());
+                    if muted {
+                        assert!(mute.set_muted(&Chip::NesApu, instance, channel, true));
+                    }
+                    let mut factories = ChipFactoryRegistry::new();
+                    if with_adapter {
+                        crate::adapter::register_nes_apu_mute(&mut factories, Arc::clone(&mute));
+                    }
+                    let mut player = Sequencer::Vgm(
+                        VgmSequencer::from_vgm_with_factories(
+                            data.as_slice(),
+                            44_100,
+                            1024,
+                            Default::default(),
+                            factories,
+                        )
+                        .unwrap(),
+                    );
+                    player.filter_channel_mutes(mute);
+                    let mut frames = Vec::new();
+                    if with_adapter && channel >= 4 {
+                        let first = player.render().unwrap().unwrap();
+                        frames.extend_from_slice(first.frames());
+                        let checkpoint = player.checkpoint().unwrap();
+                        let next = player.render().unwrap().unwrap().frames().to_vec();
+                        player.restore_checkpoint(&checkpoint).unwrap();
+                        let restored = player.render().unwrap().unwrap();
+                        assert_eq!(next, restored.frames(), "{instance:?}, channel {channel}");
+                        frames.extend_from_slice(restored.frames());
+                    }
+                    while let Some(block) = player.render().unwrap() {
+                        frames.extend_from_slice(block.frames());
+                    }
+                    frames
+                };
+                let original = render(false, false);
+                assert!(
+                    original.iter().flatten().any(|sample| sample.abs() > 0.001),
+                    "{instance:?}, channel {channel}"
+                );
+                assert_eq!(
+                    original,
+                    render(true, false),
+                    "{instance:?}, channel {channel}"
+                );
+                assert!(
+                    render(true, true)
+                        .iter()
+                        .flatten()
+                        .all(|sample| sample.abs() < 0.00001),
+                    "{instance:?}, channel {channel}"
+                );
+            }
+        }
     }
 
     #[test]

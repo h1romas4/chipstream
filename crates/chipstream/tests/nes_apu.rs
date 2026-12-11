@@ -55,6 +55,78 @@ fn channels_match_jsnes_native_reference() {
 }
 
 #[test]
+fn channel_masks_silence_apu_inputs_without_stopping_them() {
+    for channel in 0..5 {
+        let mut chip = match channel {
+            0 => setup(0),
+            1 => {
+                let mut chip = NesApu::new(1_789_773).unwrap();
+                for (register, value) in [(0x15, 2), (4, 0xbf), (6, 0x40), (7, 8)] {
+                    write(&mut chip, register, value);
+                }
+                chip
+            }
+            2 => setup(1),
+            3 => setup(2),
+            _ => setup(3),
+        };
+        let mut reference = chip.clone();
+        chip.set_channel_mute_mask(1 << channel);
+        let mut muted = [0; 4096];
+        let mut audible = [0; 4096];
+        chip.generate(&mut muted).unwrap();
+        reference.generate(&mut audible).unwrap();
+        assert!(muted.iter().all(|&sample| sample == 0), "channel {channel}");
+        assert!(
+            audible.iter().any(|&sample| sample != 0),
+            "channel {channel}"
+        );
+
+        let snapshot = chip.save_state().unwrap();
+        chip.set_channel_mute_mask(0xc0);
+        let mut resumed = [0; 44_100];
+        let mut expected = [0; 44_100];
+        chip.generate(&mut resumed).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert!(
+            resumed.iter().any(|&sample| sample != 0),
+            "channel {channel}"
+        );
+        assert!(
+            resumed[40_000..]
+                .iter()
+                .zip(&expected[40_000..])
+                .all(|(a, b)| (a - b).abs() <= 4),
+            "channel {channel}"
+        );
+        chip.restore_state(snapshot.as_ref()).unwrap();
+        chip.generate(&mut muted).unwrap();
+        assert!(muted.iter().all(|&sample| sample == 0), "channel {channel}");
+        chip.reset();
+        chip.set_channel_mute_mask(0xc0);
+        assert!(chip.write_ram(0xc000, &[0x55]).is_ok());
+    }
+}
+
+#[test]
+fn muting_a_sounding_channel_leaves_only_a_decaying_filter_tail() {
+    let mut chip = setup(0);
+    let mut before = [0; 4096];
+    chip.generate(&mut before).unwrap();
+    let peak = before.iter().map(|sample| sample.abs()).max().unwrap();
+    chip.set_channel_mute_mask(1);
+    let mut after = [0; 8_820];
+    chip.generate(&mut after).unwrap();
+    let tail = after[4_410..]
+        .iter()
+        .map(|sample| sample.abs())
+        .max()
+        .unwrap();
+    assert!(peak > 1000);
+    assert!(tail < peak / 100, "peak={peak}, tail={tail}");
+}
+
+#[test]
 fn envelope_sweep_and_frame_counter_match_reference() {
     let mut chip = NesApu::new(1_789_773).unwrap();
     for (register, value) in [

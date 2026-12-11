@@ -448,6 +448,7 @@ impl Dmc {
 #[derive(Clone)]
 pub struct NesApu {
     clock: u32,
+    channel_mute_mask: u8,
     #[cfg(feature = "nes_fds")]
     fds: Option<super::nes_fds::Fds>,
     pal: bool,
@@ -502,6 +503,7 @@ impl NesApu {
         let dc_value = f64::from(square_table[511] + tnd_table[3263]) / 2.0;
         let mut apu = Self {
             clock,
+            channel_mute_mask: 0,
             #[cfg(feature = "nes_fds")]
             fds: None,
             pal: clock < 1_700_000,
@@ -549,6 +551,15 @@ impl NesApu {
         let mut apu = Self::new(clock)?;
         apu.fds = Some(super::nes_fds::Fds::new(RATE));
         Ok(apu)
+    }
+
+    /// Mute individual channels without interrupting their internal state.
+    ///
+    /// Bits 0–5 select pulse 1, pulse 2, triangle, noise, DMC, and FDS.
+    /// Muting removes their inputs from the output mixer; its filters can
+    /// retain a short tail. Reset clears the mask and snapshots include it.
+    pub fn set_channel_mute_mask(&mut self, mask: u8) {
+        self.channel_mute_mask = mask & 0x3f;
     }
 
     fn write_register(&mut self, register: u8, value: u8) -> Result<(), ChipError> {
@@ -698,7 +709,32 @@ impl NesApu {
         self.pulse_sum = [0; 2];
         self.triangle_sum = 0;
         self.dmc_sum = 0;
-        let square = ((pulse[0] + pulse[1]) >> 1).clamp(0, 511) as usize;
+        let pulse0 = if self.channel_mute_mask & 1 == 0 {
+            pulse[0]
+        } else {
+            0
+        };
+        let pulse1 = if self.channel_mute_mask & 2 == 0 {
+            pulse[1]
+        } else {
+            0
+        };
+        let triangle = if self.channel_mute_mask & 4 == 0 {
+            triangle
+        } else {
+            0
+        };
+        let noise = if self.channel_mute_mask & 8 == 0 {
+            noise
+        } else {
+            0
+        };
+        let dmc = if self.channel_mute_mask & 16 == 0 {
+            dmc
+        } else {
+            0
+        };
+        let square = ((pulse0 + pulse1) >> 1).clamp(0, 511) as usize;
         let tnd = ((3 * triangle + 2 * noise + dmc) >> 1).clamp(0, 3263) as usize;
         let mixed = f64::from(self.square_table[square] + self.tnd_table[tnd]) - self.dc_value;
         let difference = mixed - self.previous_mix;
@@ -706,7 +742,15 @@ impl NesApu {
         self.filter_acc += difference - f64::from((self.filter_acc as i32) >> 10);
         let source = self.filter_acc / 32768.0;
         #[cfg(feature = "nes_fds")]
-        let source = source + self.fds.as_mut().map_or(0.0, |fds| fds.sample());
+        let source = {
+            let fds = self.fds.as_mut().map_or(0.0, |fds| fds.sample());
+            source
+                + if self.channel_mute_mask & 32 == 0 {
+                    fds
+                } else {
+                    0.0
+                }
+        };
         let source = source as f32 as f64;
         self.filtered = self.dc_coefficient * (self.filtered + source - self.previous_source);
         self.previous_source = source;

@@ -79,6 +79,38 @@ fn fds_matches_native_reference() {
 }
 
 #[test]
+fn fds_mask_preserves_wave_and_modulation_state() {
+    let mut muted = setup(2);
+    let mut reference = muted.clone();
+    muted.set_channel_mute_mask(32);
+    let mut silence = [0; 4096];
+    let mut audible = [0; 4096];
+    muted.generate(&mut silence).unwrap();
+    reference.generate(&mut audible).unwrap();
+    assert!(silence.iter().all(|&sample| sample == 0));
+    assert!(audible.iter().any(|&sample| sample != 0));
+
+    let snapshot = muted.save_state().unwrap();
+    muted.set_channel_mute_mask(0);
+    let mut resumed = [0; 44_100];
+    let mut expected = [0; 44_100];
+    muted.generate(&mut resumed).unwrap();
+    reference.generate(&mut expected).unwrap();
+    assert!(resumed.iter().any(|&sample| sample != 0));
+    assert!(
+        resumed[40_000..]
+            .iter()
+            .zip(&expected[40_000..])
+            .all(|(a, b)| (a - b).abs() <= 4)
+    );
+    muted.restore_state(snapshot.as_ref()).unwrap();
+    muted.generate(&mut silence).unwrap();
+    assert!(silence.iter().all(|&sample| sample == 0));
+    muted.reset();
+    write(&mut muted, 0x89, 128);
+}
+
+#[test]
 fn fds_reset_and_snapshot_preserve_configuration_and_state() {
     let mut chip = setup(2);
     chip.generate(&mut [0; 100]).unwrap();

@@ -67,9 +67,6 @@ impl AppView {
                         }),
                 );
                 for channel in 0..total {
-                    if source.chip == Chip::NesApu && (channel == 3 || channel == 4) {
-                        continue;
-                    }
                     let group = if source.chip == Chip::Ymf271 {
                         self.piano_channel_mute().channel_group(
                             &source.chip,
@@ -111,6 +108,8 @@ impl AppView {
                     {
                         if (source.chip == Chip::Vsu && color_channel == 5)
                             || (source.chip == Chip::GbDmg && color_channel == 3)
+                            || (source.chip == Chip::NesApu
+                                && (color_channel == 3 || color_channel == 4))
                         {
                             continue;
                         }
@@ -149,6 +148,7 @@ impl AppView {
                     let label = if (source.chip == Chip::Sn76489 && channel == 3)
                         || (source.chip == Chip::Vsu && channel == 5)
                         || (source.chip == Chip::GbDmg && channel == 3)
+                        || (source.chip == Chip::NesApu && channel == 3)
                     {
                         "Noise".to_string()
                     } else if source.chip == Chip::Ymf271 {
@@ -160,6 +160,8 @@ impl AppView {
                         format!("Slot {slots}")
                     } else if matches!(source.chip, Chip::Sn76489 | Chip::Ay8910) {
                         format!("Tone {}", channel + 1)
+                    } else if source.chip == Chip::NesApu && channel == 4 {
+                        "DMC".to_string()
                     } else if source.chip == Chip::NesApu && channel == 5 {
                         "FDS".to_string()
                     } else if fm_count == 0 {
@@ -172,12 +174,26 @@ impl AppView {
                         format!("FM {}", channel + 1)
                     };
                     channel_rows += 1;
+                    let no_swatch = swatches.is_empty();
                     let mut row = div()
                         .flex()
                         .h(px(25.))
                         .flex_shrink_0()
                         .items_center()
                         .gap_1()
+                        .when(no_swatch, |row| {
+                            row.child(
+                                div()
+                                    .size(px(25.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div().size(px(16.)).border_1().border_color(rgb(0x284452)),
+                                    ),
+                            )
+                        })
                         .children(swatches)
                         .child(
                             div()
@@ -225,7 +241,7 @@ impl AppView {
                                     .h(px(25.))
                                     .flex_shrink_0()
                                     .p_0()
-                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey | Chip::GbDmg) {
+                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey | Chip::GbDmg | Chip::NesApu) {
                                         "Toggle channel mute (effective on newly generated audio)"
                                     } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"
@@ -267,7 +283,7 @@ impl AppView {
                                     .h(px(25.))
                                     .flex_shrink_0()
                                     .p_0()
-                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey | Chip::GbDmg) {
+                                    .tooltip(if matches!(source.chip, Chip::Vsu | Chip::Huc6280 | Chip::Pokey | Chip::GbDmg | Chip::NesApu) {
                                         "Toggle channel solo (effective on newly generated audio)"
                                     } else if rhythm {
                                         "Rhythm mode is not controlled by channel mute or solo"

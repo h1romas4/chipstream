@@ -260,15 +260,16 @@ not simulated, and envelope-enabled tones are treated as active.
 | HuC6280 | 6 wavetable | 6 channels, including DDA and noise |
 | POKEY | 4 tone | 4 channels, including noise and volume-only output |
 | Game Boy DMG | 2 pulse + 1 wave | 2 pulse + wave + noise |
-| NES APU / FDS | 2 pulse + triangle + FDS | Not supported |
+| NES APU / FDS | 2 pulse + triangle + FDS | 2 pulse + triangle + noise + DMC + FDS |
 | YMF271 | FM voices, up to 48 physical slots | FM and PCM voices; slots are grouped by synchronization mode |
 | Other chips | Not supported | Not supported |
 
-For VSU, HuC6280, POKEY, and Game Boy DMG, mute and solo affect newly generated
+For VSU, HuC6280, POKEY, Game Boy DMG, and NES APU / FDS, mute and solo affect newly generated
 audio without waiting for a register write; already buffered audio may still
 be heard. For the other
 supported chips, they apply to subsequent key-on or volume writes, not
 immediately to already sounding notes. Solo affects supported channels only.
+NES APU / FDS output filters can retain a short tail after muting.
 The PCM and ADPCM parts of other FM chips are not controlled. NanoDrive
 routing supports mute and solo for its supported FM and PSG channels.
 

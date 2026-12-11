@@ -4,11 +4,11 @@ use crate::routing::{Adapter, ChipInstance, RoutingPlan, SoftwareTarget, Source,
 use std::sync::Arc;
 
 use chipstream::chip::{
-    Ay8910, ChipError, ChipRegisterWrite, GbDmg, Huc6280, Pokey, SampleRate, SoundChip,
+    Ay8910, ChipError, ChipRegisterWrite, GbDmg, Huc6280, NesApu, Pokey, SampleRate, SoundChip,
     SoundChipState, Vsu, YmfmChip,
 };
 use chipstream::sequencer::{
-    Ay8910Settings, Chip, ChipFactoryConfig, ChipFactoryRegistry, Instance,
+    Ay8910Settings, Chip, ChipBackendSettings, ChipFactoryConfig, ChipFactoryRegistry, Instance,
 };
 
 use crate::channel_mute::ChannelMute;
@@ -122,6 +122,14 @@ impl ChannelMuteOutput for GbDmg {
     }
 }
 
+impl ChannelMuteOutput for NesApu {
+    const CHANNEL_COUNT: u8 = 6;
+
+    fn set_channel_mute_mask(&mut self, mask: u8) {
+        NesApu::set_channel_mute_mask(self, mask);
+    }
+}
+
 struct MutedChip<C> {
     chip: C,
     instance: Instance,
@@ -151,6 +159,10 @@ impl<C: ChannelMuteOutput> SoundChip for MutedChip<C> {
 
     fn apply_register_write(&mut self, write: ChipRegisterWrite) -> Result<(), ChipError> {
         self.chip.apply_register_write(write)
+    }
+
+    fn write_ram(&mut self, start: usize, data: &[u8]) -> Result<(), ChipError> {
+        self.chip.write_ram(start, data)
     }
 
     fn generate(&mut self, buffer: &mut [i32]) -> Result<(), ChipError> {
@@ -226,10 +238,90 @@ pub fn register_gb_dmg_mute(factories: &mut ChipFactoryRegistry, mute: Arc<Chann
     });
 }
 
+pub fn register_nes_apu_mute(factories: &mut ChipFactoryRegistry, mute: Arc<ChannelMute>) {
+    factories.register_fallback(Chip::NesApu, move |config| {
+        let chip = match config.settings() {
+            ChipBackendSettings::Standard => NesApu::new(config.clock())?,
+            ChipBackendSettings::NesApuFds => NesApu::with_fds(config.clock())?,
+            _ => {
+                return Err(ChipError::InvalidConfiguration {
+                    chip: Chip::NesApu,
+                    reason: "unsupported NES APU settings",
+                });
+            }
+        };
+        Ok(Box::new(MutedChip {
+            chip,
+            instance: config.instance(),
+            mute: Arc::clone(&mute),
+        }))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soundlog::chip::{GbDmgSpec, Huc6280Spec, PokeySpec, VsuSpec};
+    use soundlog::chip::{GbDmgSpec, Huc6280Spec, NesApuSpec, PokeySpec, VsuSpec};
+
+    #[test]
+    fn nes_apu_mute_and_solo_change_output_without_stopping_channels() {
+        let mute = Arc::new(ChannelMute::default());
+        let mut chip = MutedChip {
+            chip: NesApu::with_fds(1_789_773).unwrap(),
+            instance: Instance::Secondary,
+            mute: Arc::clone(&mute),
+        };
+        chip.write_ram(0xc000, &[0x55; 64]).unwrap();
+        assert!(matches!(
+            chip.write_ram(65535, &[1, 2]),
+            Err(ChipError::RamOutOfRange { .. })
+        ));
+        for (register, value) in [
+            (0x15, 9),
+            (0, 0xbf),
+            (2, 0x40),
+            (3, 8),
+            (0x0c, 0x3f),
+            (0x0e, 4),
+            (0x0f, 8),
+        ] {
+            chip.chip.write(NesApuSpec { register, value }).unwrap();
+        }
+        let mut output = [0; 4096];
+        let mut expected = [0; 4096];
+        let mut reference = chip.chip.clone();
+        assert!(mute.set_muted(&Chip::NesApu, Instance::Primary, 0, true));
+        chip.generate(&mut output).unwrap();
+        reference.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+        assert!(output.iter().any(|&value| value != 0));
+        assert!(!mute.set_muted(&Chip::NesApu, Instance::Secondary, 6, true));
+
+        assert!(mute.set_soloed(&Chip::NesApu, Instance::Secondary, 3, true));
+        let mut solo = chip.chip.clone();
+        solo.set_channel_mute_mask(0b110111);
+        chip.generate(&mut output).unwrap();
+        solo.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+        assert!(output.iter().any(|&value| value != 0));
+
+        let snapshot = chip.save_state().unwrap();
+        let mut only_noise = chip.chip.clone();
+        assert!(mute.set_soloed(&Chip::NesApu, Instance::Secondary, 3, false));
+        assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, 0, true));
+        only_noise.set_channel_mute_mask(0x3f);
+        chip.generate(&mut output).unwrap();
+        only_noise.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+        chip.restore_state(snapshot.as_ref()).unwrap();
+        assert!(mute.set_soloed(&Chip::Ym2151, Instance::Primary, 0, false));
+        assert!(mute.set_soloed(&Chip::NesApu, Instance::Secondary, 3, true));
+        let mut solo_again = chip.chip.clone();
+        solo_again.set_channel_mute_mask(0b110111);
+        chip.generate(&mut output).unwrap();
+        solo_again.generate(&mut expected).unwrap();
+        assert_eq!(output, expected);
+    }
 
     #[test]
     fn gb_dmg_mute_changes_output_without_writes_and_preserves_playback_state() {

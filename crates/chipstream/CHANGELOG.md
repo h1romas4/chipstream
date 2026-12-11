@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `NesApu::set_channel_mute_mask` for the five APU channels and FDS without
+  interrupting their internal state. Output filters can retain a short tail;
+  snapshots preserve the mask and reset clears it.
 - Add `GbDmg::set_channel_mute_mask` to mute pulse, wave, and noise output
   without interrupting channel state. Snapshots preserve the mask; reset clears it.
 - Add `Pokey::set_channel_mute_mask` and expose `Pokey::for_vgm` for custom

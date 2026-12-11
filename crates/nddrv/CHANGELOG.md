@@ -2,6 +2,7 @@
 
 ## v1.0.0 (unreleased)
 
+- Support NES APU and FDS channel mute and solo, including noise and DMC.
 - Support Game Boy DMG channel mute and solo, including noise.
 - Support POKEY channel mute and solo, including noise and volume-only output.
 - Support HuC6280 channel mute and solo, including DDA and noise.
