@@ -44,9 +44,12 @@ pub use event::{VgmStateTracker, VgmStateTrackerKind, VgmWriteCallbackTarget};
 pub use execution::{
     ExecutionEventError, ExecutionEventReceiver, ExecutionEventSender, execution_event_channel,
 };
+#[cfg(feature = "ay8910")]
+pub use factory::create_native_ay8910;
 pub use factory::{
     Ay8910Settings, Ay8910Variant, AyOutputSettings, C140Variant, ChipBackendSettings,
     ChipFactoryConfig, ChipFactoryRegistry, Okim6258Divider, Okim6258Settings, Sn76489Settings,
+    create_ym2149,
 };
 #[cfg(feature = "mdx")]
 pub use mdx::{MdxExecutionPosition, MdxSequencer, MdxSequencerError, MdxSequencerOptions};

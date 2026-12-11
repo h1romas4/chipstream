@@ -32,13 +32,14 @@ use soundlog::vgm::header::Ay8910ChipType;
 use soundlog::xgm::XgmDocument;
 
 use chipstream::audio::StereoBlock;
-use chipstream::chip::{ChipError, YmfmChip};
+#[cfg(test)]
+use chipstream::chip::ChipError;
 use chipstream::sequencer::{
-    Ay8910Settings, Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerError,
-    MdxSequencerOptions, PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer,
-    VgmSequencerCheckpoint, VgmSequencerError, VgmSequencerOptions, XgmSequencer,
-    XgmSequencerOptions, measure_mdx_duration_frames, measure_s98_duration_frames,
-    measure_vgm_duration_frames, measure_xgm_duration_frames,
+    Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerError, MdxSequencerOptions,
+    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerCheckpoint,
+    VgmSequencerError, VgmSequencerOptions, XgmSequencer, XgmSequencerOptions,
+    measure_mdx_duration_frames, measure_s98_duration_frames, measure_vgm_duration_frames,
+    measure_xgm_duration_frames,
 };
 use chipstream_ndsif::{NdsifNanoDrivePolicy, create_automatic_transport_factories_with_policy};
 use ndsif_transport::{
@@ -1530,7 +1531,7 @@ fn load_sequencer_with_factories(
     if settings.ay8910_native {
         factories.register_native_ay8910_fallback();
     } else if settings.ay8910_ym2149 {
-        register_ay_ym2149(&mut factories);
+        factories.register_ym2149_fallback();
     }
     let playback = PlaybackOptions {
         loop_count: (settings.play_count > 0).then_some(settings.play_count),
@@ -1714,19 +1715,6 @@ fn load_sequencer_with_factories(
             path.display()
         )),
     }
-}
-
-fn register_ay_ym2149(factories: &mut ChipFactoryRegistry) {
-    factories.register_fallback(Chip::Ay8910, |config| {
-        let divide = config
-            .ay8910_settings()
-            .and_then(Ay8910Settings::ym2149_clock_divider)
-            .ok_or(ChipError::InvalidConfiguration {
-                chip: Chip::Ay8910,
-                reason: "YM2149 emulation does not support this AY variant or output flags",
-            })?;
-        Ok(Box::new(YmfmChip::new_ym2149(config.clock(), divide)?))
-    });
 }
 
 /// Create hardware factories for the configured serial ports, if any.
@@ -3021,7 +3009,7 @@ mod tests {
                 reason: "hardware route rejected",
             })
         });
-        register_ay_ym2149(&mut factories);
+        factories.register_ym2149_fallback();
         let mut builder = VgmBuilder::new();
         builder.register_chip(Chip::Ay8910, Instance::Primary, 1_792_000);
         builder.add_vgm_command(WaitSamples(441));

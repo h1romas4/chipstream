@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add shared AY8910 and YM2149 factory functions and YM2149 registry helpers.
 - Expose the underlying VGM sequencer through `XgmSequencer` dereferencing
   instead of duplicate forwarding methods.
 - Add shared channel-mute tracking, write filtering, and native output-mask

@@ -8,12 +8,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chipstream::audio::StereoBlock;
-use chipstream::chip::{ChipError, YmfmChip};
 use chipstream::sequencer::{
-    Ay8910Settings, Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerOptions,
-    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerError,
-    VgmSequencerOptions, XgmSequencer, XgmSequencerOptions, measure_s98_duration_frames,
-    measure_xgm_duration_frames,
+    Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerOptions, PlaybackOptions,
+    S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerError, VgmSequencerOptions,
+    XgmSequencer, XgmSequencerOptions, measure_s98_duration_frames, measure_xgm_duration_frames,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -24,8 +22,6 @@ use soundlog::mdx::convert::{
     to_vgm_stream_generator_with_loop_marker,
 };
 use soundlog::vgm::command::VgmCommand;
-#[cfg(test)]
-use soundlog::vgm::header::Ay8910ChipType;
 use soundlog::vgm::stream::{StreamResult, VgmStream};
 use terminal_size::{Width, terminal_size};
 
@@ -95,16 +91,7 @@ fn ay_factories(options: &Options) -> ChipFactoryRegistry {
     if options.ay8910_native {
         factories.register_native_ay8910();
     } else if options.ay8910_ym2149.unwrap_or(true) {
-        factories.register(Chip::Ay8910, |config| {
-            let settings = config
-                .ay8910_settings()
-                .ok_or(ChipError::UnsupportedChip(config.chip().clone()))?;
-            let divide_clock = ym2149_clock_divider(settings)?;
-            Ok(Box::new(YmfmChip::new_ym2149(
-                config.clock(),
-                divide_clock,
-            )?))
-        });
+        factories.register_ym2149();
     }
     factories
 }
@@ -126,15 +113,6 @@ fn configure_ym2608_rom(sequencer: &mut VgmSequencer<'_>, rom: Option<&[u8]>) ->
         }
     }
     Ok(())
-}
-
-fn ym2149_clock_divider(settings: &Ay8910Settings) -> Result<bool, ChipError> {
-    settings
-        .ym2149_clock_divider()
-        .ok_or(ChipError::InvalidConfiguration {
-            chip: Chip::Ay8910,
-            reason: "YM2149 emulation does not support this AY variant or output flags",
-        })
 }
 
 impl Player {
@@ -1010,33 +988,62 @@ mod playback_tests {
         assert!(format!("{error:#}").contains("invalid audio output device ID"));
     }
 
-    #[test]
-    fn ym2149_adapter_validates_ay_types_flags_and_clock_divider() {
-        let bytes = Vec::<u8>::try_from(soundlog::vgm::VgmBuilder::new().finalize()).unwrap();
-        let mut header = soundlog::vgm::VgmDocument::try_from(bytes.as_slice())
-            .unwrap()
-            .header;
-        header.ay_chip_type = Ay8910ChipType::Ym2149;
-        assert!(!ym2149_clock_divider(&Ay8910Settings::from(&header)).unwrap());
-        header.ay8910_flags.ym_pin26_low = true;
-        assert!(ym2149_clock_divider(&Ay8910Settings::from(&header)).unwrap());
-        header.ay_chip_type = Ay8910ChipType::Ay8910;
-        assert!(!ym2149_clock_divider(&Ay8910Settings::from(&header)).unwrap());
-        header.ay_chip_type = Ay8910ChipType::Ay8930;
-        assert!(ym2149_clock_divider(&Ay8910Settings::from(&header)).is_err());
-        header.ay_chip_type = Ay8910ChipType::Ym2149;
-        header.ay8910_flags.discrete_output = true;
-        assert!(ym2149_clock_divider(&Ay8910Settings::from(&header)).is_err());
-        header.ay8910_flags.discrete_output = false;
-        header.ay8910_flags.raw_output = true;
-        assert!(ym2149_clock_divider(&Ay8910Settings::from(&header)).is_err());
-        header.ay8910_flags.raw_output = false;
-        header.ay8910_flags.reserved = 1;
-        assert!(ym2149_clock_divider(&Ay8910Settings::from(&header)).is_err());
-    }
     use soundlog::mdx::package::MdxPackage;
     use soundlog::vgm::VgmBuilder;
     use soundlog::vgm::command::WaitSamples;
+
+    #[test]
+    fn ay_factory_options_preserve_backend_selection() {
+        use soundlog::chip::Ay8910Spec;
+        use soundlog::vgm::header::Ay8910ChipType;
+
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ay8910, Instance::Primary, 1_792_000);
+        for (register, value) in [(7, 0x3f), (8, 15)] {
+            builder.add_chip_write(Instance::Primary, Ay8910Spec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(100));
+        let mut document = builder.finalize();
+        document.header.ay_chip_type = Ay8910ChipType::Ym2149;
+        let mut options = Options {
+            loop_count: None,
+            fadeout_samples: None,
+            loop_modifier: None,
+            loop_base: None,
+            compat_vgm_pwm: None,
+            ay8910_ym2149: None,
+            ay8910_native: false,
+            ym2608_rhythm_rom: None,
+        };
+        let render = |options: &Options| {
+            let mut player = VgmSequencer::new_with_factories(
+                document.clone(),
+                44_100,
+                64,
+                Default::default(),
+                ay_factories(options),
+            )
+            .unwrap();
+            player.render().unwrap().unwrap().frames().to_vec()
+        };
+        assert!(render(&options).iter().any(|frame| frame[0] != 0.0));
+        options.ay8910_ym2149 = Some(false);
+        assert!(render(&options).iter().all(|frame| *frame == [0.0; 2]));
+        options.ay8910_native = true;
+        options.ay8910_ym2149 = Some(true);
+        assert!(matches!(
+            VgmSequencer::new_with_factories(
+                document,
+                44_100,
+                64,
+                Default::default(),
+                ay_factories(&options),
+            ),
+            Err(VgmSequencerError::Chip(
+                chipstream::chip::ChipError::InvalidConfiguration { .. }
+            ))
+        ));
+    }
 
     fn consumer(messages: Vec<Message>) -> Consumer {
         let (sender, receiver) = mpsc::channel();

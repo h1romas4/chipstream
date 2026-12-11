@@ -790,9 +790,14 @@ registered factory that declines an instance causes an error. With the
 playback. See [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) and the
 [`Ay8910`] rustdoc for details.
 
-For YM2149 approximation, register a `Chip::Ay8910` factory using
-[`YmfmChip::new_ym2149`](chip::YmfmChip::new_ym2149) and validate its settings with
-[`Ay8910Settings::ym2149_clock_divider`](sequencer::Ay8910Settings::ym2149_clock_divider). Its three outputs support VGM
+For YM2149 approximation, use
+[`register_ym2149`](sequencer::ChipFactoryRegistry::register_ym2149) or
+[`register_ym2149_fallback`](sequencer::ChipFactoryRegistry::register_ym2149_fallback).
+Custom factories selecting a backend per instance can call
+[`create_ym2149`](sequencer::create_ym2149) or, with the `ay8910` feature,
+[`create_native_ay8910`](https://docs.rs/chipstream/latest/chipstream/sequencer/fn.create_native_ay8910.html). These functions
+validate the source settings before constructing the backend.
+YM2149's three outputs support VGM
 per-channel stereo masks. The VGM AY ZX-stereo flag initially routes A left,
 B center, and C right; a subsequent stereo-mask command replaces that routing.
 ZX stereo requires a backend with three separate channel outputs.

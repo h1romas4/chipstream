@@ -3,11 +3,11 @@
 use crate::routing::{Adapter, ChipInstance, RoutingPlan, SoftwareTarget, Source, Target};
 use std::sync::Arc;
 
-use chipstream::chip::{
-    Ay8910, ChipError, GbDmg, Huc6280, MutedChip, NesApu, Pokey, SoundChip, Vsu, YmfmChip,
-};
+#[cfg(test)]
+use chipstream::chip::SoundChip;
+use chipstream::chip::{ChipError, GbDmg, Huc6280, MutedChip, NesApu, Pokey, Vsu};
 use chipstream::sequencer::{
-    Ay8910Settings, Chip, ChipBackendSettings, ChipFactoryConfig, ChipFactoryRegistry, Instance,
+    Chip, ChipBackendSettings, ChipFactoryRegistry, Instance, create_native_ay8910, create_ym2149,
 };
 
 use crate::channel_mute::ChannelMute;
@@ -43,14 +43,14 @@ pub fn register_software_adapters(
                     ..
                 },
                 Adapter::AyToYm2149,
-            ) => ym2149_backend(config),
+            ) => create_ym2149(config),
             (
                 Target::Software {
                     chip: SoftwareTarget::Native(Chip::Ay8910),
                     ..
                 },
                 Adapter::Direct,
-            ) => native_ay8910_backend(config),
+            ) => create_native_ay8910(config),
             (Target::Hardware { .. }, _) => Err(ChipError::InvalidConfiguration {
                 chip: Chip::Ay8910,
                 reason: "the selected hardware route has no active factory",
@@ -58,30 +58,6 @@ pub fn register_software_adapters(
             _ => Err(ChipError::UnsupportedChip(Chip::Ay8910)),
         }
     });
-}
-
-fn native_ay8910_backend(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, ChipError> {
-    let settings = config
-        .ay8910_settings()
-        .ok_or(ChipError::UnsupportedChip(Chip::Ay8910))?;
-    if !settings.supports_native_ay8910() {
-        return Err(ChipError::InvalidConfiguration {
-            chip: Chip::Ay8910,
-            reason: "native AY8910 does not support this model or output configuration",
-        });
-    }
-    Ok(Box::new(Ay8910::new(config.clock())?))
-}
-
-fn ym2149_backend(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, ChipError> {
-    let divide = config
-        .ay8910_settings()
-        .and_then(Ay8910Settings::ym2149_clock_divider)
-        .ok_or(ChipError::InvalidConfiguration {
-            chip: Chip::Ay8910,
-            reason: "YM2149 emulation does not support this AY variant or output flags",
-        })?;
-    Ok(Box::new(YmfmChip::new_ym2149(config.clock(), divide)?))
 }
 
 pub fn register_vsu_mute(factories: &mut ChipFactoryRegistry, mute: Arc<ChannelMute>) {

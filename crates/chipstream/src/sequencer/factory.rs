@@ -361,7 +361,11 @@ impl ChipFactoryConfig {
 }
 
 #[cfg(feature = "ay8910")]
-fn native_ay8910(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, ChipError> {
+/// Create a native AY-3-8910/8912/8913 backend from sequencer settings.
+///
+/// Unsupported variants and output modes return an error. This function can
+/// be used inside a factory that selects a backend per instance.
+pub fn create_native_ay8910(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, ChipError> {
     let settings = config
         .ay8910_settings()
         .ok_or(ChipError::UnsupportedChip(Chip::Ay8910))?;
@@ -372,6 +376,24 @@ fn native_ay8910(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, ChipE
         });
     }
     Ok(Box::new(crate::chip::Ay8910::new(config.clock())?))
+}
+
+/// Create a YM2149 backend for a compatible AY-family source.
+///
+/// Unsupported variants and output modes return an error. The source's
+/// YM2149 clock-divider setting is applied when appropriate.
+pub fn create_ym2149(config: &ChipFactoryConfig) -> Result<Box<dyn SoundChip>, ChipError> {
+    let divide = config
+        .ay8910_settings()
+        .and_then(Ay8910Settings::ym2149_clock_divider)
+        .ok_or(ChipError::InvalidConfiguration {
+            chip: Chip::Ay8910,
+            reason: "YM2149 emulation does not support this AY variant or output flags",
+        })?;
+    Ok(Box::new(crate::chip::YmfmChip::new_ym2149(
+        config.clock(),
+        divide,
+    )?))
 }
 
 type Factory = dyn FnMut(&ChipFactoryConfig) -> Result<Option<Box<dyn SoundChip>>, ChipError>;
@@ -391,21 +413,181 @@ impl ChipFactoryRegistry {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ay_config(settings: Ay8910Settings, instance: Instance, clock: u32) -> ChipFactoryConfig {
+        ChipFactoryConfig::new(
+            Chip::Ay8910,
+            instance,
+            clock,
+            44_100,
+            ChipBackendSettings::Ay8910(settings),
+            None,
+        )
+    }
+
+    fn ay_settings(variant: Ay8910Variant) -> Ay8910Settings {
+        Ay8910Settings {
+            variant,
+            output: AyOutputSettings {
+                legacy_output: false,
+                single_output: false,
+                discrete_output: false,
+                raw_output: false,
+                ym_pin26_low: false,
+                zx_stereo: false,
+                reserved_flags: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn ym2149_factory_validates_settings_and_applies_clock_divider() {
+        for variant in [
+            Ay8910Variant::Ay8910,
+            Ay8910Variant::Ay8912,
+            Ay8910Variant::Ay8913,
+            Ay8910Variant::Ym2149,
+            Ay8910Variant::Ym3439,
+            Ay8910Variant::Ymz284,
+            Ay8910Variant::Ymz294,
+        ] {
+            for pin_low in [false, true] {
+                let mut settings = ay_settings(variant);
+                settings.output.ym_pin26_low = pin_low;
+                let chip =
+                    create_ym2149(&ay_config(settings, Instance::Primary, 1_792_000)).unwrap();
+                let divided = pin_low
+                    && matches!(
+                        variant,
+                        Ay8910Variant::Ym2149
+                            | Ay8910Variant::Ym3439
+                            | Ay8910Variant::Ymz284
+                            | Ay8910Variant::Ymz294
+                    );
+                assert_eq!(chip.sample_rate(), if divided { 112_000 } else { 224_000 });
+            }
+        }
+        for settings in [
+            ay_settings(Ay8910Variant::Ay8930),
+            ay_settings(Ay8910Variant::Ay8914),
+            ay_settings(Ay8910Variant::Unknown(255)),
+            Ay8910Settings {
+                output: AyOutputSettings {
+                    discrete_output: true,
+                    ..ay_settings(Ay8910Variant::Ym2149).output
+                },
+                ..ay_settings(Ay8910Variant::Ym2149)
+            },
+            Ay8910Settings {
+                output: AyOutputSettings {
+                    raw_output: true,
+                    ..ay_settings(Ay8910Variant::Ym2149).output
+                },
+                ..ay_settings(Ay8910Variant::Ym2149)
+            },
+            Ay8910Settings {
+                output: AyOutputSettings {
+                    reserved_flags: 1,
+                    ..ay_settings(Ay8910Variant::Ym2149).output
+                },
+                ..ay_settings(Ay8910Variant::Ym2149)
+            },
+        ] {
+            assert!(matches!(
+                create_ym2149(&ay_config(settings, Instance::Primary, 1_792_000)),
+                Err(ChipError::InvalidConfiguration { .. })
+            ));
+        }
+        assert!(matches!(
+            create_ym2149(&ay_config(
+                ay_settings(Ay8910Variant::Ym2149),
+                Instance::Primary,
+                7
+            )),
+            Err(ChipError::InvalidClock { .. })
+        ));
+    }
+
+    #[test]
+    fn ym2149_registry_preserves_factory_priority_and_errors() {
+        let mut factories = ChipFactoryRegistry::new();
+        factories.register_optional(Chip::Ay8910, |config| match config.instance() {
+            Instance::Primary => Ok(Some(Box::new(crate::chip::YmfmChip::new_ym2149(
+                config.clock(),
+                false,
+            )?))),
+            Instance::Secondary => Ok(None),
+        });
+        factories.register_ym2149_fallback();
+        let mut settings = ay_settings(Ay8910Variant::Ym2149);
+        settings.output.ym_pin26_low = true;
+        let primary = ay_config(settings, Instance::Primary, 1_792_000);
+        let secondary = ay_config(settings, Instance::Secondary, 1_792_000);
+        assert_eq!(
+            factories.create(&primary).unwrap().unwrap().sample_rate(),
+            224_000
+        );
+        assert_eq!(
+            factories.create(&secondary).unwrap().unwrap().sample_rate(),
+            112_000
+        );
+
+        factories.register(Chip::Ay8910, |_| {
+            Err(ChipError::InvalidConfiguration {
+                chip: Chip::Ay8910,
+                reason: "existing factory error",
+            })
+        });
+        factories.register_ym2149_fallback();
+        assert!(matches!(
+            factories.create(&primary),
+            Err(ChipError::InvalidConfiguration {
+                reason: "existing factory error",
+                ..
+            })
+        ));
+        factories.register_ym2149();
+        assert_eq!(
+            factories.create(&primary).unwrap().unwrap().sample_rate(),
+            112_000
+        );
+    }
+}
+
+impl ChipFactoryRegistry {
     /// Opt in to native AY-3-8910/8912/8913 sound generation.
     ///
     /// Other models and discrete, raw, or unrecognized output flags return an
     /// error. This replaces any existing AY factory; no default is changed.
     #[cfg(feature = "ay8910")]
     pub fn register_native_ay8910(&mut self) -> &mut Self {
-        self.register(Chip::Ay8910, native_ay8910)
+        self.register(Chip::Ay8910, create_native_ay8910)
     }
 
     /// Use native AY-3-8910 sound generation only when an existing factory
     /// declines an instance. Factory errors are not replaced with fallback.
     #[cfg(feature = "ay8910")]
     pub fn register_native_ay8910_fallback(&mut self) -> &mut Self {
-        self.register_fallback(Chip::Ay8910, native_ay8910)
+        self.register_fallback(Chip::Ay8910, create_native_ay8910)
+    }
+
+    /// Opt in to YM2149 emulation for compatible AY-family sources.
+    ///
+    /// This replaces any existing AY factory; no default is changed.
+    pub fn register_ym2149(&mut self) -> &mut Self {
+        self.register(Chip::Ay8910, create_ym2149)
+    }
+
+    /// Use YM2149 emulation when an existing AY factory declines an instance.
+    ///
+    /// Factory errors are not replaced with fallback.
+    pub fn register_ym2149_fallback(&mut self) -> &mut Self {
+        self.register_fallback(Chip::Ay8910, create_ym2149)
     }
 
     pub(super) fn contains(&self, chip: &Chip) -> bool {
