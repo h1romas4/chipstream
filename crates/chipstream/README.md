@@ -779,45 +779,42 @@ See its API documentation for queue, underrun, and stop behavior.
 
 ### External chip backends
 
-Implement [`SoundChip`](chip::SoundChip) and register a factory with [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) to
-replace a built-in backend. Factories are selected independently by chip type;
-unregistered types use their built-in implementations where available. Pass the
-registry to [`VgmSequencer::from_vgm_with_factories`](sequencer::VgmSequencer::from_vgm_with_factories),
-[`VgmSequencer::new_with_factories`](sequencer::VgmSequencer::new_with_factories),
-or the corresponding [`MdxSequencer`] constructor.
+Implement [`SoundChip`](chip::SoundChip) and register it with a
+[`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry). Pass the registry to
+[`from_vgm_with_factories`](sequencer::VgmSequencer::from_vgm_with_factories),
+[`new_with_factories`](sequencer::VgmSequencer::new_with_factories), or the
+corresponding [`MdxSequencer`] constructor.
 
-The factory receives a [`ChipFactoryConfig`](sequencer::ChipFactoryConfig) with the chip, instance, clock,
-output rate, and chip-specific settings. See its rustdoc for all accessors.
+| Factory API | Behavior |
+| --- | --- |
+| [`register`](sequencer::ChipFactoryRegistry::register) | Replace the factory for a chip type. Unregistered types use their built-in backend, if available. |
+| [`register_optional`](sequencer::ChipFactoryRegistry::register_optional) | Return `Ok(None)` to select the built-in backend for an instance. Errors propagate. |
+| [`register_fallback`](sequencer::ChipFactoryRegistry::register_fallback) | Handle instances declined by an existing factory. Errors propagate. |
+| [`ChipFactoryConfig`](sequencer::ChipFactoryConfig) | Supplies the chip, instance, effective clock, output rate, and chip-specific settings. |
 
-VGM VRC7, YM3438, YM2164, YM3812 stereo, and K052539 flags use the effective
-per-instance clock, including secondary extra-header overrides. Factories receive
-these settings; the sequencer applies YM3812 stereo routing to their outputs.
-VRC7 uses ymfm's DS1001 approximation and its built-in substitute instruments;
-it retains ymfm's shared nine-channel OPLL behavior.
+Factories receive VRC7, YM3438, YM2164, YM3812 stereo, and K052539 settings
+with effective per-instance clocks, including secondary extra-header overrides.
+The sequencer applies YM3812 stereo routing to backend outputs. VRC7 uses
+ymfm's DS1001 approximation, substitute instruments, and shared nine-channel
+OPLL behavior.
 
-[`register_optional`](sequencer::ChipFactoryRegistry::register_optional) can select the built-in backend for individual instances
-by returning `Ok(None)`; errors are propagated rather than triggering fallback.
-[`register_fallback`](sequencer::ChipFactoryRegistry::register_fallback) can add a backend for instances declined by an existing
-factory.
+#### AY8910 and YM2149 factories
 
-AY8910 has no default backend: unregistered sources remain silent, while a
-registered factory that declines an instance causes an error. With the
-`ay8910` feature, use [`register_native_ay8910`] or
-[`register_native_ay8910_fallback`] to opt into native AY-3-8910/8912/8913
-playback. See [`ChipFactoryRegistry`](sequencer::ChipFactoryRegistry) and the
-[`Ay8910`] rustdoc for details.
+| API / setting | Behavior |
+| --- | --- |
+| Default | AY8910 has no default backend: unregistered sources remain silent; a registered factory that declines an instance causes an error. |
+| [`register_native_ay8910`], [`register_native_ay8910_fallback`] | Opt into native AY-3-8910/8912/8913 playback; requires the `ay8910` feature. See [`Ay8910`] for details. |
+| [`register_ym2149`](sequencer::ChipFactoryRegistry::register_ym2149), [`register_ym2149_fallback`](sequencer::ChipFactoryRegistry::register_ym2149_fallback) | Opt into the YM2149 approximation. |
+| [`create_native_ay8910`](https://docs.rs/chipstream/latest/chipstream/sequencer/fn.create_native_ay8910.html), [`create_ym2149`](sequencer::create_ym2149) | Validate source settings and create a backend inside a per-instance factory. Native AY requires `ay8910`. |
+| VGM stereo masks | YM2149's three outputs support per-channel masks. ZX stereo initially routes A left, B center, and C right; a subsequent mask replaces that routing. ZX stereo requires three separate channel outputs. |
 
-For YM2149 approximation, use
-[`register_ym2149`](sequencer::ChipFactoryRegistry::register_ym2149) or
-[`register_ym2149_fallback`](sequencer::ChipFactoryRegistry::register_ym2149_fallback).
-Custom factories selecting a backend per instance can call
-[`create_ym2149`](sequencer::create_ym2149) or, with the `ay8910` feature,
-[`create_native_ay8910`](https://docs.rs/chipstream/latest/chipstream/sequencer/fn.create_native_ay8910.html). These functions
-validate the source settings before constructing the backend.
-YM2149's three outputs support VGM
-per-channel stereo masks. The VGM AY ZX-stereo flag initially routes A left,
-B center, and C right; a subsequent stereo-mask command replaces that routing.
-ZX stereo requires a backend with three separate channel outputs.
+#### Backend requirements
+
+| Requirement | Details |
+| --- | --- |
+| Chip type and clock | The backend must report the configured chip type and clock. |
+| Native output | `generate()` supplies samples; YMFM replacements must match the output counts below. Hardware audio must be mixed separately from host PCM. |
+| Checkpoints | Implement `save_state()` and `restore_state()`. Scheduled backends must also opt into `supports_checkpoint`; DAC-interrupting backends cannot currently use checkpoints. See [`SoundChip`](chip::SoundChip) and [`ScheduledChip`](chip::ScheduledChip). |
 
 YMFM-backed chip types can be replaced individually:
 
@@ -835,17 +832,9 @@ YMFM-backed chip types can be replaced individually:
 | `Ymf262` | 4 |
 | `Ymf278b` | 6 |
 
-The backend must report the configured chip type and clock and match the native
-output count above. Its `generate()` method supplies samples to the sequencer.
-Routing writes to physical hardware does not route its audio into host PCM.
+#### VGM output balancing
 
-Implement `save_state()` and `restore_state()` for checkpoint seeking.
-Scheduled backends must also opt into `supports_checkpoint`; DAC-interrupting
-backends cannot currently use checkpoints. See [`SoundChip`](chip::SoundChip) and [`ScheduledChip`](chip::ScheduledChip)
-in rustdoc for details.
-
-The VGM sequencer applies backend output balancing to built-in and custom
-backends alike:
+These gains apply to built-in and custom backends:
 
 | Output | Gain |
 |---|---:|
@@ -941,17 +930,9 @@ attributions and licenses. Distributors should also review the licenses of
 transitive dependencies.
 
 [`MdxSequencer`]: https://docs.rs/chipstream/latest/chipstream/sequencer/struct.MdxSequencer.html
-[`XgmSequencer`]: https://docs.rs/chipstream/latest/chipstream/sequencer/struct.XgmSequencer.html
 [`measure_mdx_duration_frames`]: https://docs.rs/chipstream/latest/chipstream/sequencer/fn.measure_mdx_duration_frames.html
 [`measure_xgm_duration_frames`]: https://docs.rs/chipstream/latest/chipstream/sequencer/fn.measure_xgm_duration_frames.html
-[`Okim6258`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Okim6258.html
-[`Okim6258Stream`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Okim6258Stream.html
 [`Okim6258Adpcm`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Okim6258Adpcm.html
-[`Okim6295`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Okim6295.html
-[`Sn76496`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Sn76496.html
-[`SegaPcm`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.SegaPcm.html
-[`Pwm`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Pwm.html
-[`C140`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.C140.html
 [`Ay8910`]: https://docs.rs/chipstream/latest/chipstream/chip/struct.Ay8910.html
 [`register_native_ay8910`]: https://docs.rs/chipstream/latest/chipstream/sequencer/struct.ChipFactoryRegistry.html#method.register_native_ay8910
 [`register_native_ay8910_fallback`]: https://docs.rs/chipstream/latest/chipstream/sequencer/struct.ChipFactoryRegistry.html#method.register_native_ay8910_fallback
