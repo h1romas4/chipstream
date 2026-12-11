@@ -96,7 +96,7 @@ Options:
 | Crate | Type | Description | Documentation | crates.io |
 | --- | --- | --- | --- | --- |
 | `chipstream` | `lib` | Sound-chip emulation and device-independent VGM, MDX, XGM v1, and S98 playback. | [README](crates/chipstream/README.md) | [0.7.0](https://crates.io/crates/chipstream) |
-| `chipstream-ndsif` | `lib` | NDSIF hardware adapters and routing for chipstream. | [README](crates/chipstream-ndsif/README.md) | [0.6.0](https://crates.io/crates/chipstream-ndsif) |
+| `chipstream-ndsif` | `lib` | NDSIF hardware adapters and routing for chipstream. | [README](crates/chipstream-ndsif/README.md) | [0.7.0](https://crates.io/crates/chipstream-ndsif) |
 | `chipstream-gstreamer` | `plugin` | GStreamer source for VGM, MDX, and XGM v1 playback through chipstream. | [README](crates/chipstream-gstreamer/README.md) | - |
 | `cstools` | `bin` | VGM/VGZ, MDX, MML, XGM/XGZ, and S98 player using chipstream. | [README](crates/cstools/README.md) | - |
 | `nddrv` | `bin` | Desktop VGM/VGZ, MDX, XGM/XGZ, and S98 library and player using GPUI Kit. | [README](crates/nddrv/README.md) | - |
