@@ -33,7 +33,9 @@ use soundlog::vgm::command::Instance;
 #[cfg(test)]
 mod mute_tests {
     use super::*;
-    use crate::sequencer::channel_mute::{ChannelMutePolicy, ChannelMuteTracker};
+    use crate::sequencer::channel_mute::{
+        ChannelMutePolicy, ChannelMuteTracker, StandardChannelMute,
+    };
 
     #[derive(Default)]
     struct Policy(ChannelMuteTracker);
@@ -114,6 +116,34 @@ mod mute_tests {
         assert_eq!(
             policy.0.channel_group(&Chip::Ymf262, Instance::Primary, 0),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn standard_channel_mute_changes_sequencer_write_filtering() {
+        let mut registry = CallbackRegistry::default();
+        let policy = Arc::new(StandardChannelMute::default());
+        registry.set_channel_mute(Some(policy.clone()));
+        let write = ChipRegisterWrite::Ym2151(Ym2151Spec {
+            register: 8,
+            value: 0x79,
+        });
+        assert!(policy.set_muted(&Chip::Ym2151, Instance::Secondary, 1, true));
+        assert_eq!(
+            registry.filter_write(Instance::Secondary, write.clone(), 0),
+            ChipRegisterWrite::Ym2151(Ym2151Spec {
+                register: 8,
+                value: 1
+            })
+        );
+        assert_eq!(
+            registry.filter_write(Instance::Primary, write.clone(), 0),
+            write
+        );
+        assert!(policy.set_soloed(&Chip::Ym2151, Instance::Secondary, 1, true));
+        assert_eq!(
+            registry.filter_write(Instance::Secondary, write.clone(), 0),
+            write
         );
     }
 }

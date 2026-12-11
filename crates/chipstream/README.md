@@ -691,6 +691,23 @@ VSU, HuC6280, POKEY, Game Boy DMG, and NES APU output muting, wrap the
 software backend in [`MutedChip`](chip::MutedChip).
 Write-based mute changes do not rewrite existing chip registers.
 
+[`StandardChannelMute`](sequencer::channel_mute::StandardChannelMute) supplies
+an optional shared mute/solo policy. Multiple solos apply across all supported
+chips and instances; eligible solos override manual mutes.
+
+```rust
+use std::sync::Arc;
+use chipstream::sequencer::{Chip, Instance, VgmSequencer};
+use chipstream::sequencer::channel_mute::StandardChannelMute;
+
+fn install_mute(player: &mut VgmSequencer<'_>) -> Arc<StandardChannelMute> {
+    let mute = Arc::new(StandardChannelMute::default());
+    mute.set_muted(&Chip::Ym2151, Instance::Primary, 0, true);
+    player.set_channel_mute(Some(mute.clone()));
+    mute
+}
+```
+
 Filter closure state is not part of checkpoints. The caller must restore it
 before restoring or seeking; seeking calls the filter while advancing. The
 caller must likewise snapshot and restore channel-mute tracking separately;

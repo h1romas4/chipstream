@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ops::Deref;
 
 use chipstream::sequencer::channel_mute::{
-    ChannelMutePolicy, ChannelMuteSnapshot, ChannelMuteTracker, SUPPORTED_CHIPS,
+    ChannelMutePolicy, ChannelMuteSnapshot, ChannelMuteTracker, StandardChannelMute,
 };
 pub use chipstream::sequencer::channel_mute::{
     chip_index, fm_channels, mask_channels, tracked_channels,
@@ -10,27 +10,19 @@ pub use chipstream::sequencer::channel_mute::{
 use chipstream::sequencer::Chip;
 use soundlog::vgm::command::Instance;
 
-pub const CHIP_COUNT: usize = SUPPORTED_CHIPS.len();
-
-fn instance_index(instance: Instance) -> usize {
-    match instance {
-        Instance::Primary => 0,
-        Instance::Secondary => 1,
-    }
-}
-
-#[derive(Default)]
-struct Source {
-    muted: AtomicU64,
-    soloed: AtomicU64,
-}
-
 pub(crate) type TrackingSnapshot = ChannelMuteSnapshot;
 
 #[derive(Default)]
 pub struct ChannelMute {
-    sources: [[Source; 2]; CHIP_COUNT],
-    tracker: ChannelMuteTracker,
+    policy: StandardChannelMute,
+}
+
+impl Deref for ChannelMute {
+    type Target = StandardChannelMute;
+
+    fn deref(&self) -> &Self::Target {
+        &self.policy
+    }
 }
 
 impl ChannelMute {
@@ -39,11 +31,11 @@ impl ChannelMute {
         instance: Instance,
         write: C,
     ) -> C {
-        let write =
-            self.tracker
-                .filter_write(instance, write.into_write(), |chip, instance, channel| {
-                    self.is_effectively_muted(chip, instance, channel)
-                });
+        let write = self.policy.tracker().filter_write(
+            instance,
+            write.into_write(),
+            |chip, instance, channel| self.policy.is_effectively_muted(chip, instance, channel),
+        );
         C::from_write(&write).expect("channel muting preserves the write type")
     }
 
@@ -188,159 +180,25 @@ impl ChannelMute {
     }
 
     pub(crate) fn snapshot_tracking(&self) -> TrackingSnapshot {
-        self.tracker.snapshot()
+        self.policy.tracker().snapshot()
     }
 
     pub(crate) fn restore_tracking(&self, snapshot: &TrackingSnapshot) {
-        self.tracker.restore(snapshot);
+        self.policy.tracker().restore(snapshot);
     }
 
     pub fn reset_tracking(&self) {
-        self.tracker.reset();
-    }
-
-    pub fn copy_selections_from(&self, other: &Self) {
-        for (destination, source) in self
-            .sources
-            .iter()
-            .flatten()
-            .zip(other.sources.iter().flatten())
-        {
-            destination
-                .muted
-                .store(source.muted.load(Ordering::Acquire), Ordering::Release);
-            destination
-                .soloed
-                .store(source.soloed.load(Ordering::Acquire), Ordering::Release);
-        }
-    }
-
-    fn source(&self, chip: &Chip, instance: Instance) -> Option<&Source> {
-        Some(&self.sources[chip_index(chip)?][instance_index(instance)])
-    }
-
-    pub fn channel_group(&self, chip: &Chip, instance: Instance, channel: u8) -> Option<u64> {
-        self.tracker.channel_group(chip, instance, channel)
-    }
-
-    pub fn is_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
-        let Some(source) = self.source(chip, instance) else {
-            return false;
-        };
-        if mask_channels(chip).is_none_or(|count| channel >= count) {
-            return false;
-        }
-        source.muted.load(Ordering::Acquire)
-            & self
-                .tracker
-                .channel_group(chip, instance, channel)
-                .expect("validated channel")
-            != 0
-    }
-
-    pub fn set_muted(&self, chip: &Chip, instance: Instance, channel: u8, muted: bool) -> bool {
-        let Some(source) = self.source(chip, instance) else {
-            return false;
-        };
-        if mask_channels(chip).is_none_or(|count| channel >= count) {
-            return false;
-        }
-        let mask = self
-            .tracker
-            .channel_group(chip, instance, channel)
-            .expect("validated channel");
-        if muted {
-            source.muted.fetch_or(mask, Ordering::AcqRel);
-        } else {
-            source.muted.fetch_and(!mask, Ordering::AcqRel);
-        }
-        true
-    }
-
-    pub fn is_soloed(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
-        let Some(source) = self.source(chip, instance) else {
-            return false;
-        };
-        if mask_channels(chip).is_none_or(|count| channel >= count) {
-            return false;
-        }
-        source.soloed.load(Ordering::Acquire)
-            & self
-                .tracker
-                .channel_group(chip, instance, channel)
-                .expect("validated channel")
-            != 0
-    }
-
-    pub fn set_soloed(&self, chip: &Chip, instance: Instance, channel: u8, soloed: bool) -> bool {
-        let Some(source) = self.source(chip, instance) else {
-            return false;
-        };
-        if mask_channels(chip).is_none_or(|count| channel >= count) {
-            return false;
-        }
-        let mask = self
-            .tracker
-            .channel_group(chip, instance, channel)
-            .expect("validated channel");
-        if soloed {
-            source.soloed.fetch_or(mask, Ordering::AcqRel);
-        } else {
-            source.soloed.fetch_and(!mask, Ordering::AcqRel);
-        }
-        true
-    }
-
-    pub fn is_effectively_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
-        if self.source(chip, instance).is_none()
-            || mask_channels(chip).is_none_or(|count| channel >= count)
-        {
-            return false;
-        }
-        let any_solo = SUPPORTED_CHIPS
-            .iter()
-            .enumerate()
-            .any(|(index, source_chip)| {
-                [Instance::Primary, Instance::Secondary]
-                    .into_iter()
-                    .any(|source_instance| {
-                        let source = &self.sources[index][instance_index(source_instance)];
-                        let soloed = source.soloed.load(Ordering::Acquire);
-                        if soloed == 0 {
-                            return false;
-                        }
-                        let eligible = if self.tracker.rhythm_mode(source_chip, source_instance) {
-                            soloed & !(0b111 << 6)
-                        } else {
-                            soloed
-                        };
-                        eligible != 0
-                    })
-            });
-        if any_solo {
-            !self.is_soloed(chip, instance, channel)
-        } else {
-            self.is_muted(chip, instance, channel)
-        }
-    }
-
-    pub fn paired_channel(&self, chip: &Chip, instance: Instance, channel: u8) -> Option<u8> {
-        let mask = self.channel_group(chip, instance, channel)? & !(1_u64 << channel);
-        (mask != 0).then(|| mask.trailing_zeros() as u8)
-    }
-
-    pub fn rhythm_channel(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
-        self.tracker.rhythm_channel(chip, instance, channel)
+        self.policy.tracker().reset();
     }
 }
 
 impl ChannelMutePolicy for ChannelMute {
     fn tracker(&self) -> &ChannelMuteTracker {
-        &self.tracker
+        self.policy.tracker()
     }
 
     fn is_channel_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
-        self.is_effectively_muted(chip, instance, channel)
+        self.policy.is_effectively_muted(chip, instance, channel)
     }
 }
 
@@ -499,53 +357,6 @@ mod tests {
         assert_eq!(state.paired_channel(&Chip::Ymf262, instance, 0), None);
         assert!(state.set_soloed(&Chip::Ym2413, instance, 6, false));
         assert_eq!(state.sn76489_write(instance, 0x04), 0x04);
-    }
-
-    #[test]
-    fn solo_is_global_multiple_and_overrides_manual_mutes() {
-        let state = ChannelMute::default();
-        let a = (&Chip::Ym2608, Instance::Primary, 0);
-        let b = (&Chip::Ym2608, Instance::Secondary, 1);
-        let c = (&Chip::Ym2151, Instance::Primary, 2);
-        assert!(state.set_muted(a.0, a.1, a.2, true));
-        assert!(state.set_muted(c.0, c.1, c.2, true));
-        assert!(state.set_soloed(a.0, a.1, a.2, true));
-        assert!(state.is_muted(a.0, a.1, a.2));
-        assert!(!state.is_effectively_muted(a.0, a.1, a.2));
-        assert!(state.is_effectively_muted(b.0, b.1, b.2));
-        assert!(state.is_effectively_muted(c.0, c.1, c.2));
-        assert!(state.set_soloed(b.0, b.1, b.2, true));
-        assert!(!state.is_effectively_muted(b.0, b.1, b.2));
-        assert!(state.set_soloed(a.0, a.1, a.2, false));
-        assert!(state.is_effectively_muted(a.0, a.1, a.2));
-        assert!(state.set_soloed(b.0, b.1, b.2, false));
-        assert!(state.is_effectively_muted(a.0, a.1, a.2));
-        assert!(!state.is_effectively_muted(b.0, b.1, b.2));
-        assert!(state.is_effectively_muted(c.0, c.1, c.2));
-        assert!(state.set_soloed(&Chip::Ym2203, Instance::Primary, 3, true));
-        assert!(state.set_soloed(&Chip::Sn76489, Instance::Primary, 0, true));
-    }
-
-    #[test]
-    fn solo_obeys_opl_pairs_and_suspends_rhythm_channels() {
-        let state = ChannelMute::default();
-        let chip = Chip::Ymf262;
-        let instance = Instance::Primary;
-        state.opl_write(&chip, instance, 1, 0x04, 1);
-        assert!(state.set_soloed(&chip, instance, 3, true));
-        assert!(state.is_soloed(&chip, instance, 0));
-        assert_eq!(state.opl_write(&chip, instance, 0, 0xb0, 0x20), 0x20);
-        assert_eq!(state.opl_write(&chip, instance, 0, 0xb1, 0x20), 0);
-        assert!(state.set_soloed(&chip, instance, 0, false));
-        assert!(!state.is_soloed(&chip, instance, 3));
-        assert!(state.set_soloed(&chip, instance, 6, true));
-        assert_eq!(state.opl_write(&chip, instance, 0, 0xb0, 0x20), 0);
-        state.opl_write(&chip, instance, 0, 0xbd, 0x20);
-        assert_eq!(state.opl_write(&chip, instance, 0, 0xb0, 0x20), 0x20);
-        assert_eq!(state.opl_write(&chip, instance, 0, 0xb6, 0x20), 0x20);
-        assert!(state.is_soloed(&chip, instance, 6));
-        state.opl_write(&chip, instance, 0, 0xbd, 0);
-        assert_eq!(state.opl_write(&chip, instance, 0, 0xb0, 0x20), 0);
     }
 
     #[test]

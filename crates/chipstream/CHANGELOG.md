@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an optional standard channel mute and solo selection policy.
 - Add shared AY8910 and YM2149 factory functions and YM2149 registry helpers.
 - Expose the underlying VGM sequencer through `XgmSequencer` dereferencing
   instead of duplicate forwarding methods.

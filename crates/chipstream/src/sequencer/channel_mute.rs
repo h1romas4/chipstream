@@ -1,6 +1,6 @@
 //! Chip-specific channel-mute tracking and register transformations.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use super::{Chip, Instance};
 use crate::chip::ChipRegisterWrite;
@@ -132,6 +132,178 @@ pub trait ChannelMutePolicy: Send + Sync {
 
     /// Whether a channel is currently muted.
     fn is_channel_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool;
+}
+
+#[derive(Default)]
+struct Selection {
+    muted: AtomicU64,
+    soloed: AtomicU64,
+}
+
+/// Standard mute and solo selections across all supported chips and instances.
+///
+/// Multiple channels may be soloed. While any eligible solo is selected, solo
+/// takes precedence over manual mute for all supported sources. OPL rhythm
+/// channels are not eligible for solo while their rhythm mode is active.
+/// Grouping uses the most recently tracked chip writes when a selection is
+/// changed. Concurrent operations are atomic per selection, not across all
+/// chips and instances.
+///
+/// Install an `Arc` of this policy with [`super::VgmSequencer::set_channel_mute`].
+/// Native output-muted chips also require [`crate::chip::MutedChip`]. Write
+/// muting does not change registers that have already been written.
+#[derive(Default)]
+pub struct StandardChannelMute {
+    selections: [[Selection; 2]; SUPPORTED_CHIPS.len()],
+    tracker: ChannelMuteTracker,
+}
+
+impl StandardChannelMute {
+    fn selection(&self, chip: &Chip, instance: Instance) -> Option<&Selection> {
+        Some(&self.selections[chip_index(chip)?][instance_index(instance)])
+    }
+
+    /// Copy mute and solo selections without copying register tracking state.
+    ///
+    /// Concurrent selection changes can result in a mixture of old and new
+    /// values.
+    pub fn copy_selections_from(&self, other: &Self) {
+        for (destination, source) in self
+            .selections
+            .iter()
+            .flatten()
+            .zip(other.selections.iter().flatten())
+        {
+            destination
+                .muted
+                .store(source.muted.load(Ordering::Acquire), Ordering::Release);
+            destination
+                .soloed
+                .store(source.soloed.load(Ordering::Acquire), Ordering::Release);
+        }
+    }
+
+    /// Return the current group mask, or `None` for an unsupported channel.
+    pub fn channel_group(&self, chip: &Chip, instance: Instance, channel: u8) -> Option<u64> {
+        self.tracker.channel_group(chip, instance, channel)
+    }
+
+    /// Whether a channel's group has a manual mute selection.
+    ///
+    /// Unsupported chips and channels return `false`.
+    pub fn is_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
+        let Some(selection) = self.selection(chip, instance) else {
+            return false;
+        };
+        let Some(mask) = self.channel_group(chip, instance, channel) else {
+            return false;
+        };
+        selection.muted.load(Ordering::Acquire) & mask != 0
+    }
+
+    /// Change the manual mute selection for a channel's current group.
+    ///
+    /// Returns `false` for an unsupported chip or channel.
+    pub fn set_muted(&self, chip: &Chip, instance: Instance, channel: u8, muted: bool) -> bool {
+        let Some(selection) = self.selection(chip, instance) else {
+            return false;
+        };
+        let Some(mask) = self.channel_group(chip, instance, channel) else {
+            return false;
+        };
+        if muted {
+            selection.muted.fetch_or(mask, Ordering::AcqRel);
+        } else {
+            selection.muted.fetch_and(!mask, Ordering::AcqRel);
+        }
+        true
+    }
+
+    /// Whether a channel's group has a solo selection.
+    ///
+    /// Unsupported chips and channels return `false`.
+    pub fn is_soloed(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
+        let Some(selection) = self.selection(chip, instance) else {
+            return false;
+        };
+        let Some(mask) = self.channel_group(chip, instance, channel) else {
+            return false;
+        };
+        selection.soloed.load(Ordering::Acquire) & mask != 0
+    }
+
+    /// Change the solo selection for a channel's current group.
+    ///
+    /// Returns `false` for an unsupported chip or channel.
+    pub fn set_soloed(&self, chip: &Chip, instance: Instance, channel: u8, soloed: bool) -> bool {
+        let Some(selection) = self.selection(chip, instance) else {
+            return false;
+        };
+        let Some(mask) = self.channel_group(chip, instance, channel) else {
+            return false;
+        };
+        if soloed {
+            selection.soloed.fetch_or(mask, Ordering::AcqRel);
+        } else {
+            selection.soloed.fetch_and(!mask, Ordering::AcqRel);
+        }
+        true
+    }
+
+    /// Whether the channel is muted after applying the global solo policy.
+    ///
+    /// Unsupported chips and channels return `false`.
+    pub fn is_effectively_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
+        if self.selection(chip, instance).is_none()
+            || mask_channels(chip).is_none_or(|count| channel >= count)
+        {
+            return false;
+        }
+        let any_solo = SUPPORTED_CHIPS.iter().enumerate().any(|(index, chip)| {
+            [Instance::Primary, Instance::Secondary]
+                .into_iter()
+                .any(|instance| {
+                    let soloed = self.selections[index][instance_index(instance)]
+                        .soloed
+                        .load(Ordering::Acquire);
+                    if soloed == 0 {
+                        return false;
+                    }
+                    let eligible = if self.tracker.rhythm_mode(chip, instance) {
+                        soloed & !(0b111 << 6)
+                    } else {
+                        soloed
+                    };
+                    eligible != 0
+                })
+        });
+        if any_solo {
+            !self.is_soloed(chip, instance, channel)
+        } else {
+            self.is_muted(chip, instance, channel)
+        }
+    }
+
+    /// Return the first other channel in the current group, if any.
+    pub fn paired_channel(&self, chip: &Chip, instance: Instance, channel: u8) -> Option<u8> {
+        let mask = self.channel_group(chip, instance, channel)? & !(1_u64 << channel);
+        (mask != 0).then(|| mask.trailing_zeros() as u8)
+    }
+
+    /// Whether the channel belongs to an active OPL rhythm group.
+    pub fn rhythm_channel(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
+        self.tracker.rhythm_channel(chip, instance, channel)
+    }
+}
+
+impl ChannelMutePolicy for StandardChannelMute {
+    fn tracker(&self) -> &ChannelMuteTracker {
+        &self.tracker
+    }
+
+    fn is_channel_muted(&self, chip: &Chip, instance: Instance, channel: u8) -> bool {
+        self.is_effectively_muted(chip, instance, channel)
+    }
 }
 
 impl ChannelMuteTracker {
@@ -475,6 +647,101 @@ impl ChannelMuteTracker {
 mod tests {
     use super::*;
     use soundlog::chip::{PsgSpec, Ymf262Spec, Ymf271Spec};
+
+    #[test]
+    fn solo_is_global_multiple_and_overrides_manual_mutes() {
+        let state = StandardChannelMute::default();
+        let a = (&Chip::Ym2608, Instance::Primary, 0);
+        let b = (&Chip::Ym2608, Instance::Secondary, 1);
+        let c = (&Chip::Ym2151, Instance::Primary, 2);
+        assert!(state.set_muted(a.0, a.1, a.2, true));
+        assert!(state.set_muted(c.0, c.1, c.2, true));
+        assert!(state.set_soloed(a.0, a.1, a.2, true));
+        assert!(state.is_muted(a.0, a.1, a.2));
+        assert!(!state.is_effectively_muted(a.0, a.1, a.2));
+        assert!(state.is_effectively_muted(b.0, b.1, b.2));
+        assert!(state.is_effectively_muted(c.0, c.1, c.2));
+        assert!(state.set_soloed(b.0, b.1, b.2, true));
+        assert!(!state.is_effectively_muted(b.0, b.1, b.2));
+        assert!(state.set_soloed(a.0, a.1, a.2, false));
+        assert!(state.is_effectively_muted(a.0, a.1, a.2));
+        assert!(state.set_soloed(b.0, b.1, b.2, false));
+        assert!(state.is_effectively_muted(a.0, a.1, a.2));
+        assert!(!state.is_effectively_muted(b.0, b.1, b.2));
+        assert!(state.is_effectively_muted(c.0, c.1, c.2));
+        assert!(state.set_soloed(&Chip::Ym2203, Instance::Primary, 3, true));
+        assert!(state.set_soloed(&Chip::Sn76489, Instance::Primary, 0, true));
+        assert!(!state.set_muted(&Chip::Ym2151, Instance::Primary, 8, true));
+        assert!(!state.set_soloed(&Chip::Ym2612, Instance::Secondary, 6, true));
+        assert!(!state.set_muted(&Chip::Ymz280b, Instance::Primary, 0, true));
+    }
+
+    #[test]
+    fn solo_obeys_opl_pairs_and_suspends_rhythm_channels() {
+        let state = StandardChannelMute::default();
+        let chip = Chip::Ymf262;
+        let instance = Instance::Primary;
+        let write = |port, register, value| {
+            let write = ChipRegisterWrite::Ymf262(Ymf262Spec {
+                port,
+                register,
+                value,
+            });
+            let filtered =
+                state
+                    .tracker()
+                    .filter_write(instance, write, |chip, instance, channel| {
+                        state.is_effectively_muted(chip, instance, channel)
+                    });
+            let ChipRegisterWrite::Ymf262(spec) = filtered else {
+                panic!("unexpected write type");
+            };
+            spec.value
+        };
+        write(1, 0x04, 1);
+        assert!(state.set_soloed(&chip, instance, 3, true));
+        assert!(state.is_soloed(&chip, instance, 0));
+        assert_eq!(write(0, 0xb0, 0x20), 0x20);
+        assert_eq!(write(0, 0xb1, 0x20), 0);
+        assert!(state.set_soloed(&chip, instance, 0, false));
+        assert!(!state.is_soloed(&chip, instance, 3));
+        assert!(state.set_soloed(&chip, instance, 6, true));
+        assert_eq!(write(0, 0xb0, 0x20), 0);
+        write(0, 0xbd, 0x20);
+        assert_eq!(write(0, 0xb0, 0x20), 0x20);
+        assert_eq!(write(0, 0xb6, 0x20), 0x20);
+        assert!(state.is_soloed(&chip, instance, 6));
+        write(0, 0xbd, 0);
+        assert_eq!(write(0, 0xb0, 0x20), 0);
+    }
+
+    #[test]
+    fn selection_copy_and_tracking_restore_are_independent() {
+        let original = StandardChannelMute::default();
+        let copied = StandardChannelMute::default();
+        let instance = Instance::Secondary;
+        assert!(original.set_muted(&Chip::Ymf262, instance, 3, true));
+        original.tracker().filter_write(
+            instance,
+            ChipRegisterWrite::Ymf262(Ymf262Spec {
+                port: 1,
+                register: 4,
+                value: 1,
+            }),
+            |_, _, _| false,
+        );
+        assert!(original.set_soloed(&Chip::Ym2151, instance, 2, true));
+        let tracking = original.tracker().snapshot();
+        copied.copy_selections_from(&original);
+        assert_eq!(copied.channel_group(&Chip::Ymf262, instance, 0), Some(1));
+        assert!(!copied.is_muted(&Chip::Ymf262, instance, 0));
+        assert!(copied.is_muted(&Chip::Ymf262, instance, 3));
+        copied.tracker().restore(&tracking);
+        assert!(copied.is_muted(&Chip::Ymf262, instance, 0));
+        copied.tracker().reset();
+        assert!(copied.is_soloed(&Chip::Ym2151, instance, 2));
+        assert!(copied.is_muted(&Chip::Ymf262, instance, 3));
+    }
 
     #[test]
     fn snapshot_restores_chip_history_for_each_instance() {

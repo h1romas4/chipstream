@@ -1,6 +1,10 @@
 #![cfg(feature = "vsu")]
 
-use chipstream::chip::{SoundChip, Vsu};
+use std::sync::Arc;
+
+use chipstream::chip::{MutedChip, SoundChip, Vsu};
+use chipstream::sequencer::channel_mute::StandardChannelMute;
+use chipstream::sequencer::{Chip, Instance};
 use soundlog::chip::VsuSpec;
 
 fn write(chip: &mut Vsu, address: u16, value: u8) {
@@ -9,6 +13,34 @@ fn write(chip: &mut Vsu, address: u16, value: u8) {
         value,
     })
     .unwrap();
+}
+
+#[test]
+fn standard_policy_mutes_native_output_and_restores_it_without_writes() {
+    let policy = Arc::new(StandardChannelMute::default());
+    let mut chip = MutedChip::new(
+        Vsu::new(5_000_000).unwrap(),
+        Instance::Secondary,
+        policy.clone(),
+    );
+    for i in 0..32 {
+        write(chip.inner_mut(), i * 4, 63);
+    }
+    for (address, value) in [(0x404, 0xff), (0x410, 0xf0), (0x400, 0x80)] {
+        write(chip.inner_mut(), address, value);
+    }
+    let mut output = [0; 1024];
+    chip.generate(&mut output).unwrap();
+    assert!(output.iter().any(|&sample| sample != 0));
+    assert!(policy.set_muted(&Chip::Vsu, Instance::Primary, 0, true));
+    chip.generate(&mut output).unwrap();
+    assert!(output.iter().any(|&sample| sample != 0));
+    assert!(policy.set_muted(&Chip::Vsu, Instance::Secondary, 0, true));
+    chip.generate(&mut output).unwrap();
+    assert!(output.iter().all(|&sample| sample == 0));
+    assert!(policy.set_soloed(&Chip::Vsu, Instance::Secondary, 0, true));
+    chip.generate(&mut output).unwrap();
+    assert!(output.iter().any(|&sample| sample != 0));
 }
 
 #[test]
