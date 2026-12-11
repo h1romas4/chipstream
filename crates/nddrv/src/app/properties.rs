@@ -15,6 +15,66 @@ enum LoadState {
     Error(String),
 }
 
+pub(super) fn render_sections(properties: &Properties, id_prefix: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .children(
+            properties
+                .sections
+                .iter()
+                .enumerate()
+                .map(|(section_index, section)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(section.title.clone()),
+                        )
+                        .children(section.rows.iter().enumerate().map(
+                            |(row_index, (name, value))| {
+                                let copy_value = value.clone();
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{id_prefix}-{section_index}-{row_index}"
+                                    )))
+                                    .flex()
+                                    .gap_3()
+                                    .text_sm()
+                                    .child(
+                                        div()
+                                            .w(px(215.))
+                                            .flex_shrink_0()
+                                            .text_color(rgb(0xa6b6c3))
+                                            .child(name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .child(value.clone()),
+                                    )
+                                    .context_menu(move |menu, _, _| {
+                                        let value = copy_value.clone();
+                                        menu.item(PopupMenuItem::new("Copy value").on_click(
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    value.clone(),
+                                                ));
+                                            },
+                                        ))
+                                    })
+                            },
+                        ))
+                }),
+        )
+}
+
 impl AppView {
     pub(super) fn open_properties(
         &mut self,
@@ -30,63 +90,7 @@ impl AppView {
             let content = match &*state.borrow() {
                 LoadState::Loading => div().child("Loading file properties..."),
                 LoadState::Error(error) => div().text_color(rgb(0xf2a968)).child(error.clone()),
-                LoadState::Ready(properties) => div().flex().flex_col().gap_4().children(
-                    properties
-                        .sections
-                        .iter()
-                        .enumerate()
-                        .map(|(section_index, section)| {
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(section.title.clone()),
-                                )
-                                .children(section.rows.iter().enumerate().map(
-                                    |(row_index, (name, value))| {
-                                        let copy_value = value.clone();
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "property-{section_index}-{row_index}"
-                                            )))
-                                            .flex()
-                                            .gap_3()
-                                            .text_sm()
-                                            .child(
-                                                div()
-                                                    .w(px(215.))
-                                                    .flex_shrink_0()
-                                                    .text_color(rgb(0xa6b6c3))
-                                                    .child(name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .whitespace_normal()
-                                                    .child(value.clone()),
-                                            )
-                                            .context_menu(move |menu, _, _| {
-                                                let value = copy_value.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new("Copy value").on_click(
-                                                        move |_, _, cx| {
-                                                            cx.write_to_clipboard(
-                                                                ClipboardItem::new_string(
-                                                                    value.clone(),
-                                                                ),
-                                                            );
-                                                        },
-                                                    ),
-                                                )
-                                            })
-                                    },
-                                ))
-                        }),
-                ),
+                LoadState::Ready(properties) => render_sections(properties, "property"),
             };
             dialog
                 .title("Properties")

@@ -4,6 +4,7 @@ use gpui_kit::App;
 
 use super::{AppView, DeviceStatus, SliderValue};
 use crate::library::Config;
+use crate::properties::{Properties, Section};
 
 type Devices = Result<Vec<(String, String)>, String>;
 
@@ -25,7 +26,7 @@ pub(super) fn report(
     cx: &App,
     output_devices: &Devices,
     input_devices: &Devices,
-) -> String {
+) -> Properties {
     let nanodrive = view
         .config
         .routing
@@ -85,140 +86,160 @@ pub(super) fn report(
     )
 }
 
-fn format_report(config: &Config, context: &Context<'_>) -> String {
+fn format_report(config: &Config, context: &Context<'_>) -> Properties {
     fn path(value: Option<&Path>) -> String {
         value.map_or_else(|| "Not set".into(), |path| path.display().to_string())
     }
 
-    fn device_list(lines: &mut Vec<String>, title: &str, devices: &Devices) {
-        lines.push(format!("{title} (when Settings opened):"));
+    fn device_list(title: &str, devices: &Devices) -> Section {
+        let mut section = Section::new(format!("{title} (when Settings opened)"));
         match devices {
-            Err(error) => lines.push(format!("  Unavailable: {error}")),
-            Ok(devices) if devices.is_empty() => lines.push("  None".into()),
+            Err(error) => section.add("Status", format!("Unavailable: {error}")),
+            Ok(devices) if devices.is_empty() => section.add("Status", "None"),
             Ok(devices) => {
-                lines.extend(devices.iter().map(|(id, name)| format!("  {name} [{id}]")));
+                for (id, name) in devices {
+                    section.add("Device", format!("{name} [{id}]"));
+                }
             }
         }
+        section
     }
 
-    let mut lines = vec![
-        format!("NDDRV: {}", env!("CARGO_PKG_VERSION")),
-        format!(
-            "Platform: {} / {}",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ),
-        format!(
-            "Configuration file: {}",
-            match &context.config_path {
-                Ok(path) => path.clone(),
-                Err(error) => format!("Unavailable: {error}"),
-            }
-        ),
-        format!(
-            "Configuration status: {}",
-            context.persistence_error.unwrap_or("Available")
-        ),
-        format!("Playback status: {}", context.status),
-        format!("Master volume: {:.0}%", context.master_volume),
-        format!("Default audio host: {}", context.audio_host),
-        format!("Library tracks: {}", context.library_tracks),
-        format!("Music folders: {}", config.directories.len()),
-        format!("Playlist entries: {}", config.playlist.len()),
-        format!(
-            "Folders with properties: {}",
-            config.folder_properties.len()
-        ),
-        format!(
-            "Metadata language: {:?}",
-            config.general.vgm_metadata_language
-        ),
-        format!(
-            "YM2608 rhythm ROM: {}",
-            path(config.general.ym2608_rhythm_rom.as_deref())
-        ),
-        format!(
-            "MAME directory: {}",
-            path(config.general.mame_home.as_deref())
-        ),
-        format!("Play count: {}", config.playback.loop_count),
-        format!("Fade out: {} ms", config.playback.fadeout_millis),
-        format!("Start delay: {} ms", config.playback.start_delay_millis),
-        format!(
-            "Emulation output: {}",
-            config
-                .audio_output_device
-                .as_deref()
-                .unwrap_or("System default")
-        ),
-        format!(
-            "Emulation sample rate: {}",
-            config
-                .audio_sample_rate
-                .map_or_else(|| "Device default".into(), |rate| format!("{rate} Hz"))
-        ),
-        format!("Recording enabled: {}", config.recording.enabled),
-        format!(
-            "Recording input: {}",
-            config
-                .recording
-                .input_device
-                .as_deref()
-                .unwrap_or("System default")
-        ),
-        format!(
-            "Recording sample rate: {}",
-            config
-                .recording
-                .sample_rate
-                .map_or_else(|| "Device default".into(), |rate| format!("{rate} Hz"))
-        ),
-        format!(
-            "Recording output folder: {}",
-            path(config.recording.output_directory.as_deref())
-        ),
-        format!("Assign YM2149 to AY8910: {}", config.vgm.ay8910_ym2149),
-    ];
-    lines.push("Music folder paths:".into());
+    let mut general = Section::new("General");
+    general.add("NDDRV", env!("CARGO_PKG_VERSION"));
+    general.add(
+        "Platform",
+        format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
+    );
+    general.add(
+        "Configuration file",
+        match &context.config_path {
+            Ok(path) => path.clone(),
+            Err(error) => format!("Unavailable: {error}"),
+        },
+    );
+    general.add(
+        "Configuration status",
+        context.persistence_error.unwrap_or("Available"),
+    );
+    general.add(
+        "Metadata language",
+        format!("{:?}", config.general.vgm_metadata_language),
+    );
+    general.add(
+        "YM2608 rhythm ROM",
+        path(config.general.ym2608_rhythm_rom.as_deref()),
+    );
+    general.add("MAME directory", path(config.general.mame_home.as_deref()));
+
+    let mut playback = Section::new("Playback");
+    playback.add("Playback status", context.status);
+    playback.add("Master volume", format!("{:.0}%", context.master_volume));
+    playback.add("Play count", config.playback.loop_count);
+    playback.add("Fade out", format!("{} ms", config.playback.fadeout_millis));
+    playback.add(
+        "Start delay",
+        format!("{} ms", config.playback.start_delay_millis),
+    );
+    playback.add("Assign YM2149 to AY8910", config.vgm.ay8910_ym2149);
+
+    let mut audio = Section::new("Audio");
+    audio.add("Default audio host", context.audio_host);
+    audio.add(
+        "Emulation output",
+        config
+            .audio_output_device
+            .as_deref()
+            .unwrap_or("System default"),
+    );
+    audio.add(
+        "Emulation sample rate",
+        config
+            .audio_sample_rate
+            .map_or_else(|| "Device default".into(), |rate| format!("{rate} Hz")),
+    );
+    audio.add("Recording enabled", config.recording.enabled);
+    audio.add(
+        "Recording input",
+        config
+            .recording
+            .input_device
+            .as_deref()
+            .unwrap_or("System default"),
+    );
+    audio.add(
+        "Recording sample rate",
+        config
+            .recording
+            .sample_rate
+            .map_or_else(|| "Device default".into(), |rate| format!("{rate} Hz")),
+    );
+    audio.add(
+        "Recording output folder",
+        path(config.recording.output_directory.as_deref()),
+    );
+
+    let mut library = Section::new("Library");
+    library.add("Library tracks", context.library_tracks);
+    library.add("Music folders", config.directories.len());
+    library.add("Playlist entries", config.playlist.len());
+    library.add("Folders with properties", config.folder_properties.len());
+
+    let mut folders = Section::new("Music folder paths");
     if config.directories.is_empty() {
-        lines.push("  None".into());
+        folders.add("Status", "None");
     } else {
-        lines.extend(
-            config
-                .directories
-                .iter()
-                .map(|directory| format!("  {}", directory.display())),
-        );
+        for directory in &config.directories {
+            folders.add("Folder", directory.display());
+        }
     }
-    lines.push("Folder volume adjustments:".into());
+    let mut adjustments = Section::new("Folder volume adjustments");
     if !config
         .folder_properties
         .iter()
         .any(|properties| properties.volume_db.is_some())
     {
-        lines.push("  None".into());
+        adjustments.add("Status", "None");
     } else {
-        lines.extend(config.folder_properties.iter().filter_map(|properties| {
-            properties
-                .volume_db
-                .map(|db| format!("  {}: {db:+.1} dB", properties.path.display()))
-        }));
+        for properties in &config.folder_properties {
+            if let Some(db) = properties.volume_db {
+                adjustments.add(
+                    "Folder",
+                    format!("{}: {db:+.1} dB", properties.path.display()),
+                );
+            }
+        }
     }
-    device_list(&mut lines, "Audio output devices", context.output_devices);
-    device_list(&mut lines, "Audio input devices", context.input_devices);
-    lines.push("NanoDrive devices:".into());
+    let mut devices = Section::new("NanoDrive devices");
     if context.nanodrive.is_empty() {
-        lines.push("  None".into());
+        devices.add("Status", "None");
     } else {
-        lines.extend(context.nanodrive.iter().map(|device| format!("  {device}")));
+        for device in &context.nanodrive {
+            devices.add("Device", device);
+        }
     }
-    lines.push("Current NanoDrive routes:".into());
+    let mut routes = Section::new("Current NanoDrive routes");
     if context.routes.is_empty() {
-        lines.push("  None".into());
+        routes.add("Status", "None");
     } else {
-        lines.extend(context.routes.iter().map(|route| format!("  {route}")));
+        for route in &context.routes {
+            routes.add("Route", route);
+        }
     }
-    lines.join("\n")
+    Properties {
+        sections: vec![
+            general,
+            playback,
+            audio,
+            library,
+            folders,
+            adjustments,
+            device_list("Audio output devices", context.output_devices),
+            device_list("Audio input devices", context.input_devices),
+            devices,
+            routes,
+        ],
+    }
 }
 
 #[cfg(test)]
@@ -250,18 +271,22 @@ mod tests {
                 master_volume: 50.,
                 library_tracks: 7,
             },
-        );
+        )
+        .clipboard_text();
         for expected in [
             "Play count: 3",
             "Emulation output: output-id",
             "Recording enabled: true",
-            "Speakers [output-id]",
-            "Unavailable: device enumeration failed",
+            "Device: Speakers [output-id]",
+            "Status: Unavailable: device enumeration failed",
             "Configuration status: save failed",
             "Master volume: 50%",
             "Library tracks: 7",
             "ND8 connected",
             "YM2151 -> ND8",
+            "[General]",
+            "[Playback]",
+            "[Audio output devices (when Settings opened)]",
         ] {
             assert!(report.contains(expected), "missing {expected}");
         }
@@ -270,5 +295,37 @@ mod tests {
             config.recording.output_directory.as_ref().unwrap().display()
         )));
         assert!(report.contains(&format!("{}: -6.0 dB", Path::new("/music").display())));
+    }
+
+    #[test]
+    fn diagnostics_show_empty_lists_and_configuration_errors() {
+        let devices = Ok(Vec::new());
+        let report = format_report(
+            &Config::default(),
+            &Context {
+                config_path: Err("path unavailable".into()),
+                persistence_error: None,
+                output_devices: &devices,
+                input_devices: &devices,
+                nanodrive: Vec::new(),
+                routes: Vec::new(),
+                status: "Stopped",
+                audio_host: "Test",
+                master_volume: 100.,
+                library_tracks: 0,
+            },
+        )
+        .clipboard_text();
+        assert!(report.contains("Configuration file: Unavailable: path unavailable"));
+        for section in [
+            "Music folder paths",
+            "Folder volume adjustments",
+            "Audio output devices (when Settings opened)",
+            "Audio input devices (when Settings opened)",
+            "NanoDrive devices",
+            "Current NanoDrive routes",
+        ] {
+            assert!(report.contains(&format!("[{section}]\nStatus: None")));
+        }
     }
 }

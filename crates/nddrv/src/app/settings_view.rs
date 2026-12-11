@@ -592,14 +592,12 @@ impl AppView {
                                             &diagnostic_outputs,
                                             &diagnostic_inputs,
                                         );
-                                        let copy = report.clone();
+                                        let copy = report.clipboard_text();
                                         div()
                                             .flex()
                                             .flex_col()
                                             .gap_1()
-                                            .children(report.lines().map(|line| {
-                                                div().text_sm().whitespace_normal().child(line.to_owned())
-                                            }))
+                                            .child(super::properties::render_sections(&report, "diagnostic"))
                                             .child(
                                                 div().flex().justify_end().child(
                                                     Button::new("copy-diagnostics")
