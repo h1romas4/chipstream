@@ -14,8 +14,7 @@ supports software emulation with chipstream and NanoDrive hardware routing.
 | XGM / XGZ | Mega Drive / Genesis music data with FM, PSG, and PCM. XGZ is gzip-compressed XGM. |
 | S98 | Sound-chip register logs used for music from Japanese computers and other systems. |
 
-Chip support depends on the file and available software emulation or connected
-hardware. Playback errors are shown in the application.
+Chip support depends on the file and available software emulation or connected hardware. 
 
 ## Installation
 
