@@ -5,14 +5,14 @@ supports software emulation with chipstream and NanoDrive hardware routing.
 
 ![NDDRV piano roll and music library](assets/images/nddrv-overview.png)
 
-## Supported Files and Notes
+## Supported Files
 
-| Format | Notes |
+| Format | Features |
 | --- | --- |
-| VGM / VGZ | Input files and decompressed VGZ data are limited to 64 MiB. |
-| MDX | A matching PDX sample bank is required when the MDX names one. |
-| XGM / XGZ | XGM v1 and its compressed form. Only the first track is listed and played. Input and decompressed data are limited to 64 MiB. |
-| S98 | Versions 1–3. Unsupported devices, nonzero PAN, differently clocked instances of the same chip, and invalid tag text are rejected. |
+| VGM / VGZ | Sound-chip register logs for many arcade and home systems. VGZ is gzip-compressed VGM. |
+| MDX | Sharp X68000 music data with FM synthesis and optional PDX samples. |
+| XGM / XGZ | Mega Drive / Genesis music data with FM, PSG, and PCM. XGZ is gzip-compressed XGM. |
+| S98 | Sound-chip register logs used for music from Japanese computers and other systems. |
 
 Chip support depends on the file and available software emulation or connected
 hardware. Playback errors are shown in the application.
