@@ -9,10 +9,10 @@ supports software emulation with chipstream and NanoDrive hardware routing.
 
 | Format | Notes |
 | --- | --- |
-| VGM / VGZ | VGZ files are decompressed for playback. Input files and decompressed VGZ data are limited to 64 MiB. |
+| VGM / VGZ | Input files and decompressed VGZ data are limited to 64 MiB. |
 | MDX | A matching PDX sample bank is required when the MDX names one. |
-| XGM / XGZ | XGM v1 and its gzip-compressed form. Only the first track is listed and played. |
-| S98 | Versions 1–3. Unsupported devices, nonzero PAN, and differently clocked instances of the same chip are rejected. Tags use BOM-prefixed UTF-8 for v3 or Shift_JIS otherwise; invalid text is reported as an error. |
+| XGM / XGZ | XGM v1 and its compressed form. Only the first track is listed and played. Input and decompressed data are limited to 64 MiB. |
+| S98 | Versions 1–3. Unsupported devices, nonzero PAN, differently clocked instances of the same chip, and invalid tag text are rejected. |
 
 Chip support depends on the file and available software emulation or connected
 hardware. Playback errors are shown in the application.
@@ -64,15 +64,9 @@ cargo install --git https://github.com/h1romas4/chipstream --bin nddrv --locked 
 
 ## Library
 
-Library scan results are cached in gzip-compressed `library-cache.json.gz`
-next to the library configuration.
-
-On startup, NDDRV uses the cache when it matches the registered
-folders; if it is missing or outdated, NDDRV scans the folders and creates it.
-Adding or removing a folder and using **Rescan** refresh the cache. Changes to
-files made outside NDDRV are reflected after **Rescan**.
-
-Invalid music files are skipped and the remaining tracks are cached. If files or folders cannot be accessed, the scan does not replace the previous cache.
+NDDRV caches library scan results. Adding or removing a folder refreshes the
+cache; use **Rescan** after changing files outside NDDRV. Invalid music files
+are skipped. If files or folders cannot be accessed, the previous cache is kept.
 
 ### Search
 
@@ -86,23 +80,20 @@ Invalid music files are skipped and the remaining tracks are cached. If files or
 | Clear button | Removes all search text and tags. |
 
 - VGM version uses an exact match; select a version or `Any`.
-- **Volume Modifier is nonzero** matches VGM/VGZ files whose parsed header
-  volume modifier is not zero.
-- Chip tags include VGM clock-selected variants as well as their base chip names;
-  secondary extra-header clock overrides are reflected.
+- **Volume Modifier is nonzero** matches VGM/VGZ files with a nonzero volume
+  modifier.
+- Chip tags include VGM chip variants as well as their base names.
 - Select a tag such as `YM2203x2` to match tracks with two instances; the
   unnumbered tag still matches either one or two. Variant tags such as
   `YM3438x2` require two instances of that variant. If a name is both a base
   chip and a variant, its counted tag matches the base chip count.
-- Chip flag conditions inspect the main header, not extra-header overrides,
-  and require a nonzero clock frequency. Dedicated flag-byte conditions match
-  zero or nonzero values, including reserved bits; absent header fields parse
-  as zero.
+- Chip flag conditions use the VGM main header and require an active chip.
+  Flag-byte conditions also match reserved bits; absent fields count as zero.
 - Search text and tags are restored on startup, except `Advanced`. Invalid
   saved searches are cleared with a notification.
 - A restored `NanoDrive` tag matches no tracks while disconnected.
-- Advanced conditions are retained separately. Matching library files are
-  re-read during search, with progress and read errors reported.
+- Advanced conditions are retained separately. Progress and read errors are
+  shown during advanced searches.
 - **Clear conditions** resets the dialog; apply to save the reset and remove
   the `Advanced` tag.
 
@@ -129,10 +120,6 @@ metadata, and active VGM chip settings. Displayed flags do not guarantee
 playback compatibility. SHA-1 identifies the original file, including VGZ/XGZ
 compression; it is not a security guarantee. Use **Copy** for all properties,
 or right-click a property to copy its value.
-
-For multi-track XGM files, NDDRV currently lists and plays the first track.
-XGZ is gzip-compressed XGM. Input and decompressed data are limited to 64 MiB;
-XGM parsing and playback also apply soundlog's resource limits.
 
 YM2608 rhythm playback requires a compatible external ROM for software
 emulation.
@@ -233,14 +220,11 @@ the file's requested chip, not a guarantee of hardware compatibility.
 | Chip Gain | Adjusts software-emulated output. |
 | Channel mute / solo | Controls supported FM, SSG, PSG, and wavetable channels. |
 
-Seeking is unavailable while playback is starting. Seeks beyond the rendered
-position continue from there; earlier seeks use one of three recent checkpoints
-(roughly 10 seconds apart) or start from the beginning. Long seeks show progress,
+Seeking is unavailable while playback is starting. Long seeks show progress,
 and paused playback remains paused.
 
-The Piano Roll tracks pitched voices from register writes. Sample playback,
-noise, and Mikey are excluded. Envelopes, length counters, and modulation are
-not simulated, and envelope-enabled tones are treated as active.
+The Piano Roll shows pitched voices, not sample playback, noise, or Mikey.
+Note activity is approximate, particularly for envelopes and modulation.
 
 | Chip | Keyboard / note display | Channel mute / solo |
 | --- | --- | --- |
@@ -264,14 +248,12 @@ not simulated, and envelope-enabled tones are treated as active.
 | YMF271 | FM voices, up to 48 physical slots | FM and PCM voices; slots are grouped by synchronization mode |
 | Other chips | Not supported | Not supported |
 
-For VSU, HuC6280, POKEY, Game Boy DMG, and NES APU / FDS, mute and solo affect newly generated
-audio without waiting for a register write; already buffered audio may still
-be heard. For the other
-supported chips, they apply to subsequent key-on or volume writes, not
-immediately to already sounding notes. Solo affects supported channels only.
-NES APU / FDS output filters can retain a short tail after muting.
-The PCM and ADPCM parts of other FM chips are not controlled. NanoDrive
-routing supports mute and solo for its supported FM and PSG channels.
+Mute and solo take effect immediately for VSU, HuC6280, POKEY, Game Boy DMG,
+and NES APU / FDS, though buffered audio or a short tail may still be heard.
+For other chips, sounding notes may continue until their next update. Solo
+affects supported channels only; PCM and ADPCM parts of other FM chips are
+not controlled. NanoDrive supports mute and solo for its supported FM and PSG
+channels.
 
 | Chip | Piano Roll behavior |
 | --- | --- |
@@ -279,14 +261,9 @@ routing supports mute and solo for its supported FM and PSG channels.
 | NES APU | FDS is listed for every track. |
 | AY8910 / YM2149 | Tones remain visible when routed to NanoDrive, or are visual-only without an AY hardware route or YM2149 emulation. |
 
-When a software-emulated PCM chip is present, a circular spectrum analyzer appears
-below the playback controls, including before the first playlist track starts.
-Before playback it shows an inactive display.
-
-It observes native chip output before stereo routing; NanoDrive hardware output
-and combined FM/ADPCM outputs are not shown. The spectrum follows the same
-estimated audio presentation position as the piano roll, using a trailing
-2048-sample window at each chip's native rate.
+When a software-emulated PCM chip is present, a spectrum analyzer appears below
+the playback controls. NanoDrive output and combined FM/ADPCM outputs are not
+shown. The spectrum follows the Piano Roll's estimated playback position.
 
 Chip Gain affects software output only. The **Chip** slider controls the entire
 emulated chip; additional sliders are available for the following chips:
@@ -320,11 +297,6 @@ generated audio; buffered audio may still use the previous gain.
 | Invalid routes | Unsupported or incompatible explicit routes stop playback rather than silently switching to emulation. |
 | YM2149 | Tracks appear as AY8910 and can use a NanoDrive 7 AY route. The device uses YM2203 SSG rather than a physical YM2149, so the sound may differ. |
 | AY and YM2203 | Routes share physical chips and clocks; incompatible combinations are rejected. YM2149 clock-divider, raw, and discrete-output flags are not supported. |
-
-Internally, each sequencer source resolves to a hardware, software, or silent
-target and an adapter. Hardware routes become NDSIF routes; software assignments
-use the same plan for playback, preview, and support indicators. This separation
-does not yet add conversions between different physical chip types.
 
 ### MAME Bridge
 
