@@ -65,6 +65,7 @@ impl Channel {
 #[derive(Clone)]
 pub struct Pokey {
     clock: u32,
+    // Playback control only; not a feature of the physical chip.
     channel_mute_mask: u8,
     channels: [Channel; 4],
     audio_control: u8,
@@ -121,6 +122,8 @@ impl Pokey {
     }
 
     /// Mute individual channels in the output mix without stopping their timers.
+    ///
+    /// This is playback control, not a feature of the physical chip.
     ///
     /// Bits 0–3 select channels 1–4, including noise and volume-only output.
     /// Joined timers and filters continue running. Changes affect the next

@@ -31,6 +31,7 @@ struct Channel {
 #[derive(Clone)]
 pub struct Huc6280 {
     clock: u32,
+    // Playback control only; not a feature of the physical chip.
     channel_mute_mask: u8,
     selected: u8,
     enabled: u8,
@@ -70,6 +71,8 @@ impl Huc6280 {
     }
 
     /// Mute individual channels in the output mix without stopping their state.
+    ///
+    /// This is playback control, not a feature of the physical chip.
     ///
     /// Bits 0–5 select channels 1–6, including DDA and noise output. Changes
     /// affect the next generated samples. Reset clears the mask and snapshots

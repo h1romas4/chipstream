@@ -448,6 +448,7 @@ impl Dmc {
 #[derive(Clone)]
 pub struct NesApu {
     clock: u32,
+    // Playback control only; not a feature of the physical chip.
     channel_mute_mask: u8,
     #[cfg(feature = "nes_fds")]
     fds: Option<super::nes_fds::Fds>,
@@ -554,6 +555,8 @@ impl NesApu {
     }
 
     /// Mute individual channels without interrupting their internal state.
+    ///
+    /// This is playback control, not a feature of the physical chip.
     ///
     /// Bits 0–5 select pulse 1, pulse 2, triangle, noise, DMC, and FDS.
     /// Muting removes their inputs from the output mixer; its filters can

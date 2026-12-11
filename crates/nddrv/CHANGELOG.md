@@ -6,6 +6,10 @@
 - Support Game Boy DMG channel mute and solo, including noise.
 - Support POKEY channel mute and solo, including noise and volume-only output.
 - Support HuC6280 channel mute and solo, including DDA and noise.
+- Support YMF271 FM and PCM channel mute and solo, grouping slots by
+  synchronization mode.
+- Support K051649, SAA1099, WonderSwan, and VSU channel mute and solo,
+  including VSU noise.
 - Fix S98 playback and duration estimation for files with short timer intervals.
 - Add a Diagnostics settings page with copyable configuration and device information.
 - Document configuration and library cache locations for each platform.

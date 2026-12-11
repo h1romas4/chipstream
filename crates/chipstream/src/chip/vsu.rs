@@ -97,6 +97,7 @@ impl Channel {
 #[derive(Clone)]
 pub struct Vsu {
     clock: u32,
+    // Playback control only; not a feature of the physical chip.
     channel_mute_mask: u8,
     waves: [[u8; 32]; 5],
     modulation: [i8; 32],
@@ -144,6 +145,8 @@ impl Vsu {
     }
 
     /// Mute individual channels in the output mix, without stopping their state.
+    ///
+    /// This is playback control, not a feature of the physical chip.
     ///
     /// Bits 0–4 select wavetable channels and bit 5 selects noise. Changes
     /// affect the next generated samples. Reset clears the mask and snapshots

@@ -176,6 +176,7 @@ impl Channel {
 #[derive(Clone)]
 pub struct GbDmg {
     clock: u32,
+    // Playback control only; not a feature of the physical chip.
     channel_mute_mask: u8,
     channels: [Channel; 4],
     wave_ram: [u8; 16],
@@ -216,6 +217,8 @@ impl GbDmg {
     }
 
     /// Mute individual channels in the output mix without stopping their state.
+    ///
+    /// This is playback control, not a feature of the physical chip.
     ///
     /// Bits 0–3 select the two pulse channels, wave channel, and noise channel.
     /// Changes affect the next generated samples. Reset clears the mask and
