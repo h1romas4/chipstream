@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
 - Update `ymfm-sys` to v0.5.0, including YM2413 envelope accuracy fixes.
   Building now requires a C++17-compatible compiler.
