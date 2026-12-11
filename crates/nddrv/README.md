@@ -281,6 +281,10 @@ generated audio; buffered audio may still use the previous gain.
 
 ## NanoDrive Routing
 
+NanoDrive Routing lets you choose whether each sound chip in a track plays
+through a connected NanoDrive or software emulation. This allows hardware and
+software playback to be used together.
+
 1. Open the routing page with the cable icon, select a serial port, and connect.
 2. Matching chip instances are routed automatically where possible.
 3. To change a route, select a sequencer chip and then a highlighted device or
