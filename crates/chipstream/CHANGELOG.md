@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose the underlying VGM sequencer through `XgmSequencer` dereferencing
+  instead of duplicate forwarding methods.
 - Add shared channel-mute tracking, write filtering, and native output-mask
   adapters. Mute policy remains application-defined.
 - Add `NesApu::set_channel_mute_mask` for the five APU channels and FDS without

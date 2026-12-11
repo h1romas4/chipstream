@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use chipstream::audio::Gain;
 use chipstream::sequencer::{
-    Chip, Instance, PlaybackDuration, PlaybackOptions, StateEvent, XgmSequencer,
+    Chip, Instance, PlaybackDuration, PlaybackOptions, StateEvent, VgmSequencer, XgmSequencer,
     XgmSequencerOptions, measure_xgm_duration_frames,
 };
 use soundlog::chip::{PsgSpec, state::Sn76489State};
@@ -26,6 +26,30 @@ fn document(timing: XgmTiming, looping: bool) -> XgmDocument {
         gd3: None,
     });
     builder.finalize().unwrap()
+}
+
+#[test]
+fn xgm_dereferences_to_its_vgm_sequencer() {
+    fn position(player: &VgmSequencer<'_>) -> usize {
+        player.position_frames()
+    }
+    fn silence_psg(player: &mut VgmSequencer<'_>) {
+        player
+            .set_chip_gain(Chip::Sn76489, Instance::Primary, 0.0)
+            .unwrap();
+    }
+
+    let mut player = XgmSequencer::new(
+        document(XgmTiming::Ntsc, false),
+        44_100,
+        128,
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(position(&player), 0);
+    silence_psg(&mut player);
+    assert!(player.render().unwrap().is_some());
+    assert!(position(&player) > 0);
 }
 
 #[test]
