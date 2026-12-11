@@ -120,9 +120,6 @@ playback compatibility. SHA-1 identifies the original file, including VGZ/XGZ
 compression; it is not a security guarantee. Use **Copy** for all properties,
 or right-click a property to copy its value.
 
-YM2608 rhythm playback requires a compatible external ROM for software
-emulation.
-
 ## Settings
 
 Settings are organized into General, Playback, Recording, VGM, and Diagnostics pages.
@@ -302,6 +299,9 @@ software playback to be used together.
 | AY and YM2203 | Routes share physical chips and clocks; incompatible combinations are rejected. YM2149 clock-divider, raw, and discrete-output flags are not supported. |
 
 ### MAME Bridge
+
+MAME Bridge sends supported sound-chip writes from MAME to a connected
+NanoDrive, letting you hear games through its hardware chips.
 
 1. Connect a NanoDrive and select **MAME** on the routing page. A compatible
    device is selected automatically; you can choose another connected device.
