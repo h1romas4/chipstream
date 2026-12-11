@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.0 (unreleased)
+## v1.0.0
 
 - Update `ymfm-sys` to v0.5.0, including YM2413 envelope accuracy fixes.
 - Use chipstream's shared channel-mute implementation.
