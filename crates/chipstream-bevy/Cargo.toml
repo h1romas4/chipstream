@@ -9,7 +9,7 @@ repository = "https://github.com/h1romas4/chipstream"
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_audio"] }
-chipstream = { path = "../chipstream", version = "0.3.0", features = ["mdx", "okim6258"] }
+chipstream = { path = "../chipstream", version = "0.7.0", features = ["mdx", "okim6258"] }
 soundlog = { workspace = true }
 
 [dev-dependencies]
