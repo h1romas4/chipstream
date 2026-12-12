@@ -15,6 +15,73 @@ const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.md
 const PDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.pdx");
 
 #[test]
+fn web_worker_delivers_audio_and_exits_when_control_is_dropped() {
+    let (mut control, worker) = Chipstream::new();
+    control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
+    let metrics = worker.metrics();
+    let (producer, consumer) = rtrb::RingBuffer::new(CHUNK * 4);
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut decoder = crate::web_output::WebDecoder::new(consumer, metrics.clone(), stopped);
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        worker.run_web(producer);
+        done_tx.send(()).unwrap();
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut peak = 0.0_f32;
+    while peak < 0.001 && std::time::Instant::now() < deadline {
+        let mut output = [0.0; CHUNK * 2];
+        decoder.fill(&mut output);
+        for sample in output {
+            peak = peak.max(sample.abs());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(peak >= 0.001, "worker did not produce audible PCM");
+    assert!(metrics.consumed() > 0);
+
+    thread::sleep(Duration::from_millis(40));
+    drop(control);
+    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn configured_song_reports_wrapping_mixer_origin() {
+    let mut mixer = Mixer::new().unwrap();
+    mixer.output_frame = u32::MAX - 127;
+    mixer.render().unwrap();
+
+    let (sender, receiver) = mpsc::channel();
+    mixer
+        .apply(Command::StartConfigured(
+            SongChannel(0),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |sequencer| {
+                sender.send(sequencer.output_frame())?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert_eq!(receiver.recv().unwrap(), 128);
+
+    mixer.render().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    mixer
+        .apply(Command::SequencerOperation(
+            SongChannel(0),
+            SequencerOperationId(0),
+            Box::new(move |sequencer| {
+                sender.send(sequencer.output_frame())?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert_eq!(receiver.recv().unwrap(), 384);
+}
+
+#[test]
 fn renders_vgm_and_mdx_and_controls_independent_channels() {
     let mut mixer = Mixer::new().unwrap();
     let vgm = SongChannel(0);

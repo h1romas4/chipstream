@@ -1,18 +1,28 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::audio::{ChannelCount, SampleRate, Source};
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::reflect::TypePath;
+#[cfg(not(target_arch = "wasm32"))]
 use chipstream::audio::StereoBlock;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::RATE;
 
 // Rodio rechecks speed at span boundaries; short spans quantize corrections.
+#[cfg(not(target_arch = "wasm32"))]
 const SPAN_SAMPLES: usize = 4096;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type PcmResult = Result<StereoBlock, String>;
 
 #[derive(Default)]
@@ -32,6 +42,19 @@ pub(crate) struct StreamSnapshot {
 }
 
 impl StreamMetrics {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn record_output(&self, consumed: u32, underruns: u32) {
+        self.consumed.fetch_add(consumed, Ordering::Release);
+        self.underruns.fetch_add(underruns, Ordering::Relaxed);
+        if consumed != 0 {
+            self.started.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn consumed(&self) -> u32 {
+        self.consumed.load(Ordering::Acquire)
+    }
+
     pub fn generated(&self, frames: u32) {
         self.generated.fetch_add(frames, Ordering::Release);
     }
@@ -51,17 +74,21 @@ impl StreamMetrics {
 }
 
 #[derive(Resource)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PendingOutput(
     pub Mutex<Option<Receiver<PcmResult>>>,
     pub Arc<StreamMetrics>,
 );
 
 #[derive(Asset, TypePath)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct MixerSource(Mutex<Option<Receiver<PcmResult>>>, Arc<StreamMetrics>);
 
 #[derive(Component)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OutputStream;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Decodable for MixerSource {
     type Decoder = MixerDecoder;
 
@@ -76,6 +103,7 @@ impl Decodable for MixerSource {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MixerDecoder {
     pub(crate) fn new(receiver: Receiver<PcmResult>, metrics: Arc<StreamMetrics>) -> Self {
         Self {
@@ -90,6 +118,7 @@ impl MixerDecoder {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct MixerDecoder {
     receiver: Receiver<PcmResult>,
     block: Option<StereoBlock>,
@@ -100,6 +129,7 @@ pub(crate) struct MixerDecoder {
     reported_start: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Iterator for MixerDecoder {
     type Item = f32;
 
@@ -150,6 +180,7 @@ impl Iterator for MixerDecoder {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Source for MixerDecoder {
     fn current_span_len(&self) -> Option<usize> {
         Some(if self.finished { 0 } else { SPAN_SAMPLES })
@@ -168,6 +199,7 @@ impl Source for MixerDecoder {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn setup_output(
     mut commands: Commands,
     mut assets: ResMut<Assets<MixerSource>>,
@@ -189,5 +221,5 @@ pub(crate) fn setup_output(
     ));
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

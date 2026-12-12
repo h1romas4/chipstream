@@ -2,10 +2,10 @@
 
 `chipstream-bevy` integrates chipstream playback with Bevy. It loads VGM and
 MDX songs, mixes multiple song instances and independent YM2151 effect chips,
-and produces one Bevy audio source. Rendering runs on a worker, not in the
-audio decoder.
+and produces one audio stream. Rendering runs on a worker, not in the audio
+decoder. Native output uses Bevy Audio; browser output uses an AudioWorklet.
 
-## Setup and playback
+## Native setup and playback
 
 Use Bevy 0.20.1 and this crate from the repository. For an application whose
 manifest is at the repository root:
@@ -67,6 +67,55 @@ confirms success, and `PlaybackEvent::Error` reports failures. `Finished` and
 `Stopped` describe rendering rather than device playback. Drain `try_event`
 regularly: the event queue is unbounded. Commands use a bounded queue and can
 return `ControlError::QueueFull`; retry when appropriate.
+
+## Browser setup
+
+On `wasm32-unknown-unknown`, use Bevy without its `audio` or `bevy_audio`
+feature. Bevy Audio currently uses a different CPAL version whose Wasm exports
+conflict with the AudioWorklet backend. For example:
+
+```toml
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
+chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
+```
+
+Create a `WebAudio` handle and insert it before the plugin:
+
+```rust,ignore
+let audio = WebAudio::new();
+let mut app = App::new();
+app.add_plugins(DefaultPlugins);
+app.insert_non_send(audio.clone());
+app.add_plugins(ChipstreamPlugin);
+// Retain `audio` in the browser's play-button event handler.
+app.run();
+```
+
+Call `audio.start()` directly from a browser user-gesture handler, not from a
+later Bevy update. It starts or resumes output; `pause()` preserves queued
+audio. `shutdown()` permanently stops this handle and its worker without
+blocking. After shutdown, create a new application and handle to restart.
+Dropping the `Chipstream` resource also stops the worker.
+
+Worklet initialization is asynchronous. Check `WebAudio::try_error()`
+regularly as well as `Chipstream::try_event()`: a successful `start()` only
+means initialization was requested. While the output callback is running,
+five seconds without render progress is reported as a worker failure; browser
+throttling can also cause this warning. An initialization error after the
+worklet has taken the PCM queue requires a new application and handle.
+
+The browser build requires WebAssembly atomics and shared memory, a rebuilt
+standard library, and an atomics-compatible C++ sysroot. Serve the page in a
+secure, cross-origin-isolated context with COOP/COEP headers. The browser
+must support Web Workers, shared WebAssembly memory and AudioWorklet.
+`wasm_thread` starts a blob-backed module worker and resolves the
+wasm-bindgen shim URL from the JavaScript stack; the deployment's CSP and
+bundler must permit this. The worklet consumes a bounded lock-free PCM queue
+and inserts silence on underrun; sequencing remains on the worker. The queue
+holds four 256-frame blocks. CPAL may allocate its scratch buffer on the first
+callback or when the browser's callback size increases, so the complete
+AudioWorklet path is not allocation-free.
 
 ## Loading songs
 
@@ -156,7 +205,14 @@ Closures sent to the worker must be `Send + 'static`. Operations, filters,
 callbacks and effects execute on the shared render worker and must not block
 or panic. Use a non-blocking handoff to communicate results to Bevy systems.
 State and write events may be observed before the corresponding audio reaches
-the device.
+the device. During `play_configured`, `SequencerAccess::output_frame()` gives
+the song's first frame on the shared mixer timeline once playback succeeds.
+Add a sequencer event's frame position to that origin with wrapping arithmetic
+and compare it with `PlaybackClock::output_frames()`. The latter counts source
+frames delivered to the decoder, excluding underrun silence; it does not
+include device latency. `PlaybackClock::sample_rate()` gives the timeline rate.
+The 32-bit counters wrap, so compare positions using wrapping differences
+within half the counter range.
 
 ## Native output effects
 
@@ -188,16 +244,18 @@ reported as `PlaybackEvent` variants. The effect chip uses a fixed
 
 ## Clock and output limitations
 
-`PlaybackClock` compares decoder-consumed frames with Bevy `Time<Virtual>`;
+`PlaybackClock` compares output-consumed frames with Bevy `Time<Virtual>`;
 it does not read the hardware playback clock. `observation` is unavailable
-until output starts. Optional `set_sync_enabled(true)` adjusts the entire
+until output starts. On native targets, optional `set_sync_enabled(true)` adjusts the entire
 output speed by at most 1%, changing pitch; it cannot guarantee screen or
 device synchronization. While enabled, pausing virtual time pauses plugin
-output, and disabling sync releases a pause made by the plugin.
+output, and disabling sync releases a pause made by the plugin. Speed
+correction is not available on Web.
 
-Underruns insert silence. The output path allocates and uses standard channels,
-so it is not real-time safe. A device-free Rodio player test showed an initial
-stereo channel mismatch; its effect on real devices has not been verified.
+Underruns insert silence. The native output path allocates and uses standard
+channels, so it is not real-time safe. A device-free Rodio player test showed
+an initial stereo channel mismatch; its effect on real devices has not been
+verified.
 
 ## Examples
 

@@ -6,14 +6,22 @@ mod output;
 mod playback;
 mod sequencer;
 mod song;
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod web_output;
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
 use bevy::asset::{AssetApp, AssetPlugin};
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::audio::{AddAudioSource, AudioPlugin};
 use bevy::prelude::*;
 
+#[cfg(not(target_arch = "wasm32"))]
 use output::{MixerSource, PendingOutput, setup_output};
 use song::{MdxLoader, VgmLoader};
 
@@ -29,13 +37,17 @@ pub use playback::{
 pub use sequencer::{SequencerAccess, SequencerAlreadyStarted, SequencerOperationResult};
 pub use song::ChipSong;
 pub use soundlog::chip::Ym2151Spec;
+#[cfg(target_arch = "wasm32")]
+pub use web::WebAudio;
 
 const RATE: u32 = 48_000;
 const CHUNK: usize = 256;
 
-/// Registers song assets and a worker-backed Bevy audio source.
+/// Registers song assets and worker-backed audio output.
 ///
-/// Add Bevy's asset and audio plugins before this plugin. This first version
+/// On native targets, add Bevy's asset and audio plugins before this plugin.
+/// On WebAssembly, add the asset plugin and insert a `WebAudio` non-send
+/// resource first; Bevy Audio must not be enabled. This first version
 /// supports VGM and MDX playback and gain control. MDX PDX references use the
 /// final path component, in the same directory and asset source. The exact
 /// spelling is tried first; when no extension is present, `.pdx` then `.PDX`
@@ -46,31 +58,46 @@ const CHUNK: usize = 256;
 /// must include the referenced PDX files alongside their MDX files.
 /// YM2151 effects use a fixed 3.072 MHz clock (48 kHz native
 /// output). Optional experimental speed correction changes pitch and does not
-/// guarantee device synchronization. The output path allocates and uses
-/// standard channels, so is not real-time safe.
+/// guarantee device synchronization. Native output uses standard channels
+/// and is not real-time safe; the Web AudioWorklet uses a bounded PCM queue.
 pub struct ChipstreamPlugin;
 
 impl Plugin for ChipstreamPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(not(target_arch = "wasm32"))]
         assert!(
             app.is_plugin_added::<AssetPlugin>() && app.is_plugin_added::<AudioPlugin>(),
             "ChipstreamPlugin requires Bevy's AssetPlugin and AudioPlugin first"
         );
+        #[cfg(target_arch = "wasm32")]
+        assert!(
+            app.is_plugin_added::<AssetPlugin>(),
+            "ChipstreamPlugin requires Bevy's AssetPlugin first"
+        );
         app.init_asset::<ChipSong>()
             .init_asset_loader::<VgmLoader>()
-            .init_asset_loader::<MdxLoader>()
-            .add_audio_source::<MixerSource>();
+            .init_asset_loader::<MdxLoader>();
         let (control, worker) = Chipstream::new();
         let metrics = worker.metrics();
-        let (sender, receiver) = mpsc::sync_channel(4);
-        thread::Builder::new()
-            .name("chipstream-render".into())
-            .spawn(move || worker.run(sender))
-            .expect("failed to spawn chipstream render worker");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.add_audio_source::<MixerSource>();
+            let (sender, receiver) = mpsc::sync_channel(4);
+            thread::Builder::new()
+                .name("chipstream-render".into())
+                .spawn(move || worker.run(sender))
+                .expect("failed to spawn chipstream render worker");
+            app.insert_resource(PendingOutput(Mutex::new(Some(receiver)), metrics.clone()))
+                .add_systems(Startup, setup_output);
+        }
+        #[cfg(target_arch = "wasm32")]
+        app.world()
+            .get_non_send::<WebAudio>()
+            .expect("insert WebAudio as a non-send resource before ChipstreamPlugin")
+            .attach(worker, metrics.clone())
+            .expect("failed to initialize chipstream Web output");
         app.insert_resource(control)
-            .insert_resource(PendingOutput(Mutex::new(Some(receiver)), metrics.clone()))
             .insert_resource(PlaybackClock::new(metrics))
-            .add_systems(Startup, setup_output)
             .add_systems(Update, clock::update_clock);
     }
 }

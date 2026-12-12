@@ -1,13 +1,19 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
+#[cfg(any(test, target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::mpsc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::Resource;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::SampleRate;
 use chipstream::sequencer::{MdxSequencer, VgmSequencer};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use soundlog::chip::Ym2151Spec;
 
 use crate::effect::EffectVoice;
@@ -138,17 +144,21 @@ enum CommandChannel {
 /// the event queue is unbounded. This resource does not measure device time.
 #[derive(Resource)]
 pub struct Chipstream {
-    commands: SyncSender<Command>,
+    commands: Sender<Command>,
     events: Mutex<Receiver<PlaybackEvent>>,
     next_id: u32,
     next_effect_id: u32,
     next_operation_id: u32,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    shutdown: Arc<AtomicBool>,
 }
 
 impl Chipstream {
     pub(crate) fn new() -> (Self, Worker) {
-        let (commands, command_rx) = mpsc::sync_channel(32);
-        let (events, event_rx) = mpsc::channel();
+        let (commands, command_rx) = crossbeam_channel::bounded(32);
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let shutdown = Arc::new(AtomicBool::new(false));
         (
             Self {
                 commands,
@@ -156,11 +166,15 @@ impl Chipstream {
                 next_id: 0,
                 next_effect_id: 0,
                 next_operation_id: 0,
+                #[cfg(any(test, target_arch = "wasm32"))]
+                shutdown: shutdown.clone(),
             },
             Worker {
                 commands: command_rx,
                 events,
                 metrics: Arc::new(StreamMetrics::default()),
+                #[cfg(any(test, target_arch = "wasm32"))]
+                shutdown,
             },
         )
     }
@@ -443,10 +457,18 @@ struct Effect {
     voice: EffectVoice,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+impl Drop for Chipstream {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+    }
+}
+
 struct Mixer {
     mixer: TimelineMixer,
     tracks: BTreeMap<SongChannel, Track>,
     effects: BTreeMap<EffectChannel, Effect>,
+    output_frame: u32,
 }
 
 impl Mixer {
@@ -455,6 +477,7 @@ impl Mixer {
             mixer: TimelineMixer::new(SampleRate::from_hz(RATE)).map_err(|e| e.to_string())?,
             tracks: BTreeMap::new(),
             effects: BTreeMap::new(),
+            output_frame: 0,
         })
     }
 
@@ -483,6 +506,7 @@ impl Mixer {
                         Some(track) => operation(&mut SequencerAccess {
                             sequencer: &mut track.sequencer,
                             started: track.started,
+                            output_frame: self.output_frame,
                         })
                         .map_err(|error| error.to_string()),
                         None => Err("song channel is not playing".into()),
@@ -609,6 +633,7 @@ impl Mixer {
             configure(&mut SequencerAccess {
                 sequencer: &mut sequencer,
                 started: false,
+                output_frame: self.output_frame,
             })
             .map_err(|error| error.to_string())?;
         }
@@ -724,14 +749,17 @@ impl Mixer {
                 message,
             });
         }
+        self.output_frame = self.output_frame.wrapping_add(CHUNK as u32);
         Ok((output, events))
     }
 }
 
 pub(crate) struct Worker {
     commands: Receiver<Command>,
-    events: mpsc::Sender<PlaybackEvent>,
+    events: Sender<PlaybackEvent>,
     metrics: Arc<StreamMetrics>,
+    #[cfg(any(test, target_arch = "wasm32"))]
+    shutdown: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -739,8 +767,14 @@ impl Worker {
         Arc::clone(&self.metrics)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run(self, output: SyncSender<Result<StereoBlock, String>>) {
-        if let Err(message) = self.run_inner(&output) {
+        if let Err(message) = self.run_inner(|block| output.send(Ok(block)).is_ok()) {
             eprintln!("chipstream worker failed: {message}");
             let _ = self.events.send(PlaybackEvent::Error {
                 channel: None,
@@ -750,10 +784,38 @@ impl Worker {
         }
     }
 
-    fn run_inner(&self, output: &SyncSender<Result<StereoBlock, String>>) -> Result<(), String> {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn run_web(self, mut output: rtrb::Producer<[f32; 2]>) {
+        if let Err(message) = self.run_inner(|block| {
+            for frame in block.frames() {
+                loop {
+                    if output.is_abandoned() || self.shutdown.load(Ordering::Acquire) {
+                        return false;
+                    }
+                    if output.push(*frame).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+            true
+        }) {
+            let _ = self.events.send(PlaybackEvent::Error {
+                channel: None,
+                message,
+            });
+        }
+    }
+
+    fn run_inner(&self, mut output: impl FnMut(StereoBlock) -> bool) -> Result<(), String> {
         let mut mixer = Mixer::new()?;
         loop {
-            for command in self.commands.try_iter() {
+            loop {
+                let command = match self.commands.try_recv() {
+                    Ok(command) => command,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                };
                 let event = match mixer.apply(command) {
                     Ok(event) => event,
                     Err((CommandChannel::Song(channel), message)) => PlaybackEvent::Error {
@@ -776,7 +838,7 @@ impl Worker {
                 }
             }
             self.metrics.generated(CHUNK as u32);
-            if output.send(Ok(block)).is_err() {
+            if !output(block) {
                 return Ok(());
             }
         }

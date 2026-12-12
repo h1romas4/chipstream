@@ -63,6 +63,7 @@ fn metrics_count_completed_frames_and_separate_underruns() {
     assert_eq!(metrics.snapshot().underruns, 0);
     assert_eq!(decoder.next(), Some(0.0));
     assert_eq!(metrics.snapshot().underruns, 1);
+    assert_eq!(metrics.consumed(), 0);
     metrics.generated(1);
     sender
         .send(Ok(StereoBlock::new(
@@ -76,6 +77,7 @@ fn metrics_count_completed_frames_and_separate_underruns() {
     assert_eq!(decoder.next(), Some(2.0));
     let snapshot = metrics.snapshot();
     assert!(snapshot.started);
+    assert_eq!(metrics.consumed(), 1);
     assert_eq!(
         (snapshot.generated, snapshot.consumed, snapshot.underruns),
         (1, 1, 1)

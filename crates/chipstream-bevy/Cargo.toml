@@ -8,12 +8,23 @@ license = "BSD-3-Clause"
 repository = "https://github.com/h1romas4/chipstream"
 
 [dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_audio"] }
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset"] }
 chipstream = { path = "../chipstream", version = "0.7.0", features = ["mdx", "okim6258"] }
 soundlog = { workspace = true }
+crossbeam-channel = "0.5"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["bevy_audio"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { version = "0.18.2", features = ["audioworklet"] }
+rtrb = "0.4.1"
+wasm_thread = "0.3.3"
+web-time = "1"
 
 [dev-dependencies]
 rodio = { version = "0.22.2", default-features = false }
+rtrb = "0.4.1"
 
 [lints]
 workspace = true

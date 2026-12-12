@@ -1,11 +1,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::audio::AudioSinkPlayback;
 use bevy::prelude::*;
 
 use crate::RATE;
-use crate::output::{OutputStream, StreamMetrics, StreamSnapshot};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::output::OutputStream;
+use crate::output::{StreamMetrics, StreamSnapshot};
 
 /// Compares game elapsed time with PCM delivered to the decoder.
 ///
@@ -39,10 +42,12 @@ pub struct ClockObservation {
 
 /// Experimental proportional correction based on decoder, not device, time.
 #[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
 struct DriftCorrection {
     speed_delta: f32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DriftCorrection {
     pub fn step(&mut self, drift_frames: i32, delta_secs: f32) -> f32 {
         const DEADBAND: i32 = (RATE / 200) as i32;
@@ -101,19 +106,25 @@ impl ClockObserver {
 
 /// Observes the plugin's output against Bevy virtual time.
 ///
-/// Optional experimental correction adjusts the entire output speed by at
-/// most 1%, changing pitch as well. It is disabled by default and cannot
-/// guarantee screen synchronization because the hardware clock is unknown.
-/// Observation and correction require Bevy's `Time<Virtual>` resource.
+/// On native targets, optional experimental correction adjusts the entire
+/// output speed by at most 1%, changing pitch as well. It is disabled by
+/// default and cannot guarantee screen synchronization because the hardware
+/// clock is unknown. Web output supports observation only. Observation and
+/// correction require Bevy's `Time<Virtual>` resource.
 #[derive(Resource)]
 pub struct PlaybackClock {
     metrics: Arc<StreamMetrics>,
     observer: ClockObserver,
+    #[cfg(not(target_arch = "wasm32"))]
     correction: DriftCorrection,
     observation: Option<ClockObservation>,
+    #[cfg(not(target_arch = "wasm32"))]
     sync: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     applied_sync: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     paused_by_sync: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     speed: f32,
 }
 
@@ -122,11 +133,16 @@ impl PlaybackClock {
         Self {
             metrics,
             observer: ClockObserver::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             correction: DriftCorrection::default(),
             observation: None,
+            #[cfg(not(target_arch = "wasm32"))]
             sync: false,
+            #[cfg(not(target_arch = "wasm32"))]
             applied_sync: false,
+            #[cfg(not(target_arch = "wasm32"))]
             paused_by_sync: false,
+            #[cfg(not(target_arch = "wasm32"))]
             speed: 1.0,
         }
     }
@@ -135,11 +151,14 @@ impl PlaybackClock {
     ///
     /// While enabled, pausing virtual time also pauses this plugin's output.
     /// Disabling restores normal speed and releases any pause made by sync.
+    /// This is not available for the browser AudioWorklet output.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_sync_enabled(&mut self, enabled: bool) {
         self.sync = enabled;
     }
 
     /// Whether experimental correction is enabled.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn sync_enabled(&self) -> bool {
         self.sync
     }
@@ -149,11 +168,26 @@ impl PlaybackClock {
         self.observation
     }
 
+    /// Total source frames delivered to the output, including silence rendered
+    /// by the mixer but excluding silence inserted for decoder underruns.
+    ///
+    /// This counter wraps at `u32::MAX` and does not include device latency.
+    pub fn output_frames(&self) -> u32 {
+        self.metrics.consumed()
+    }
+
+    /// Sample rate of the mixer output timeline, in frames per second.
+    pub fn sample_rate(&self) -> u32 {
+        RATE
+    }
+
     /// The latest playback speed requested by correction.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn speed(&self) -> f32 {
         self.speed
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn release_control(&mut self, sink: Option<&AudioSink>) {
         if self.applied_sync
             && let Some(sink) = sink
@@ -170,6 +204,7 @@ impl PlaybackClock {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn update_clock(
     time: Option<Res<Time<Virtual>>>,
     sinks: Query<&AudioSink, With<OutputStream>>,
@@ -239,7 +274,34 @@ pub(crate) fn update_clock(
     }
 }
 
-#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn update_clock(
+    time: Option<Res<Time<Virtual>>>,
+    mut clock: ResMut<PlaybackClock>,
+    mut missing_time_reported: Local<bool>,
+) {
+    let Some(time) = time else {
+        if !*missing_time_reported {
+            eprintln!("chipstream clock unavailable: Bevy Time<Virtual> is missing");
+            *missing_time_reported = true;
+        }
+        clock.observer = ClockObserver::default();
+        clock.observation = None;
+        return;
+    };
+    *missing_time_reported = false;
+    let snapshot = clock.metrics.snapshot();
+    match clock.observer.observe(time.elapsed(), snapshot) {
+        Ok(observation) => clock.observation = observation,
+        Err(error) => {
+            eprintln!("chipstream clock observation failed: {error}");
+            clock.observer = ClockObserver::default();
+            clock.observation = None;
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::output::MixerDecoder;

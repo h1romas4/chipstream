@@ -19,6 +19,7 @@ pub type SequencerOperationResult = Result<(), Box<dyn Error>>;
 pub struct SequencerAccess<'a> {
     pub(crate) sequencer: &'a mut Sequencer,
     pub(crate) started: bool,
+    pub(crate) output_frame: u32,
 }
 
 /// A sequencer operation cannot be performed at the current playback stage.
@@ -34,6 +35,16 @@ impl fmt::Display for SequencerAlreadyStarted {
 impl Error for SequencerAlreadyStarted {}
 
 impl SequencerAccess<'_> {
+    /// Mixer output frame at which this operation is applied.
+    ///
+    /// During `play_configured`, this is the first frame of the song on the
+    /// mixer timeline, provided playback starts successfully. Sequencer event
+    /// frame positions are relative to that frame. The counter wraps at
+    /// `u32::MAX` and describes rendering, not device playback.
+    pub fn output_frame(&self) -> u32 {
+        self.output_frame
+    }
+
     /// Return the song's playable chip instances.
     pub fn chip_instances(&self) -> Vec<(Chip, Instance)> {
         match &*self.sequencer {
