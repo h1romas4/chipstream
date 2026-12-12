@@ -22,3 +22,17 @@ soundlog = { path = "crates/soundlog", version = "0.22.0" }
 
 [workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
+
+[profile.bevy-dev]
+inherits = "dev"
+opt-level = 1
+
+[profile.bevy-dev.package."*"]
+opt-level = 3
+
+[profile.bevy-dist]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -262,6 +262,12 @@ verified.
 Run examples from the repository root with `cargo run -p chipstream-bevy
 --example <name> -- <arguments>`. Each example documents its arguments:
 
+For faster native development playback, use `cargo run --profile bevy-dev
+-p chipstream-bevy --example <name> -- <arguments>`. This optimizes workspace
+code at level 1 and external dependencies at level 3. The opt-in `bevy-dist`
+profile uses full optimization, LTO, one codegen unit and stripped symbols.
+Both profiles take longer to build; regular workspace profiles are unchanged.
+
 | Example | Purpose |
 | --- | --- |
 | `vgm_streaming` | Stream a VGM through the plugin; `--render-only` needs no audio device. |
