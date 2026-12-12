@@ -1,7 +1,7 @@
 # ymfm implementation
 
 The YMFM backends use [ymfm](https://github.com/aaronsgiles/ymfm), revision
-`7c14828549bcfc0fde5347aa32518eb25386d68b`, bundled with `ymfm-sys` 0.5.0.
+`7c14828549bcfc0fde5347aa32518eb25386d68b`, bundled with `ymfm-sys` 0.6.0.
 
 ```text
 BSD 3-Clause License
