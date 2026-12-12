@@ -9,6 +9,7 @@ use bevy::asset::{
 };
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+use chipstream::sequencer::VgmSequencerOptions;
 use soundlog::mdx::compat::normalize_mdx_for_playback;
 use soundlog::mdx::document::MdxDocument;
 use soundlog::mdx::pdx::PdxDocument;
@@ -24,7 +25,10 @@ pub struct ChipSong(pub(crate) SongData);
 
 #[derive(Clone)]
 pub(crate) enum SongData {
-    Vgm(Arc<[u8]>),
+    Vgm {
+        data: Arc<[u8]>,
+        options: VgmSequencerOptions,
+    },
     Mdx {
         mdx: Arc<[u8]>,
         pdx: Option<Arc<[u8]>>,
@@ -136,7 +140,18 @@ impl AssetLoader for MdxLoader {
 impl ChipSong {
     /// Create a song from uncompressed VGM bytes.
     pub fn vgm(bytes: impl Into<Arc<[u8]>>) -> Self {
-        Self(SongData::Vgm(bytes.into()))
+        Self::vgm_with_options(bytes, VgmSequencerOptions::default())
+    }
+
+    /// Create a song from uncompressed VGM bytes with sequencer options.
+    ///
+    /// The options are applied independently to each playback instance.
+    /// Initialization failures are reported through the playback event queue.
+    pub fn vgm_with_options(bytes: impl Into<Arc<[u8]>>, options: VgmSequencerOptions) -> Self {
+        Self(SongData::Vgm {
+            data: bytes.into(),
+            options,
+        })
     }
 
     /// Create an MDX song with optional explicitly supplied PDX bytes.

@@ -68,6 +68,10 @@ confirms success, and `PlaybackEvent::Error` reports failures. `Finished` and
 regularly: the event queue is unbounded. Commands use a bounded queue and can
 return `ControlError::QueueFull`; retry when appropriate.
 
+For VGM playback with custom loop counts or fade-out, construct the song with
+`ChipSong::vgm_with_options` and `chipstream::sequencer::VgmSequencerOptions`.
+The options apply separately to every instance started from that song.
+
 ## Browser setup
 
 On `wasm32-unknown-unknown`, use Bevy without its `audio` or `bevy_audio`

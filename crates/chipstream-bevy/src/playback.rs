@@ -420,8 +420,8 @@ pub(crate) enum Sequencer {
 impl Sequencer {
     fn new(data: SongData) -> Result<Self, String> {
         match data {
-            SongData::Vgm(data) => {
-                VgmSequencer::from_vgm(data.to_vec(), RATE, CHUNK, Default::default())
+            SongData::Vgm { data, options } => {
+                VgmSequencer::from_vgm(data.to_vec(), RATE, CHUNK, options)
                     .map(Self::Vgm)
                     .map_err(|error| error.to_string())
             }

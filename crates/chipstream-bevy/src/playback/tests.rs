@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use chipstream::audio::Gain;
-use chipstream::sequencer::{Chip, Instance};
+use chipstream::sequencer::{Chip, Instance, PlaybackOptions, VgmSequencerOptions};
 use soundlog::chip::state::Ym2151State;
 
 use crate::effect::tests as beep;
@@ -13,6 +13,36 @@ use crate::effect::tests as beep;
 const VGM: &[u8] = include_bytes!("../../../chipstream/assets/vgm/ym2151_a4.vgm");
 const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.mdx");
 const PDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.pdx");
+
+#[test]
+fn vgm_song_options_control_looping_and_fadeout() {
+    let mut data = VGM.to_vec();
+    let loop_offset = 0x34 + u32::from_le_bytes(data[0x34..0x38].try_into().unwrap()) - 0x1c;
+    data[0x1c..0x20].copy_from_slice(&loop_offset.to_le_bytes());
+    data[0x7e] = 0xff;
+    let options = VgmSequencerOptions {
+        playback: PlaybackOptions {
+            loop_count: Some(2),
+            fadeout: Some(Duration::from_secs(2)),
+        },
+        loop_base: Some(0),
+        ..Default::default()
+    };
+    let mut actual = Sequencer::new(ChipSong::vgm_with_options(data.clone(), options).0).unwrap();
+    let mut expected = VgmSequencer::from_vgm(data, RATE, CHUNK, options).unwrap();
+    let mut frames = 0;
+    loop {
+        match (actual.render().unwrap(), expected.render().unwrap()) {
+            (Some(actual), Some(expected)) => {
+                assert_eq!(actual.frames(), expected.frames());
+                frames += actual.frames().len();
+            }
+            (None, None) => break,
+            _ => panic!("configured playback ended at a different time"),
+        }
+    }
+    assert!((RATE as usize * 3..RATE as usize * 31 / 10).contains(&frames));
+}
 
 #[test]
 fn web_worker_delivers_audio_and_exits_when_control_is_dropped() {
