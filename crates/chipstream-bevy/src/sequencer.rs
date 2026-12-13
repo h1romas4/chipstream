@@ -1,10 +1,12 @@
 use chipstream::audio::{NativeEffect, StereoEffect};
 use chipstream::sequencer::{
     Chip, EffectId, Instance, NativeOutput, OutputGroupId, VgmStateTracker, VgmWriteCallbackTarget,
+    channel_mute::ChannelMutePolicy,
 };
 use soundlog::chip::event::StateEvent;
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::playback::Sequencer;
 
@@ -50,6 +52,18 @@ impl SequencerAccess<'_> {
         match &*self.sequencer {
             Sequencer::Vgm(player) => player.chip_instances().collect(),
             Sequencer::Mdx(player) => player.chip_instances().collect(),
+        }
+    }
+
+    /// Install or clear the channel-mute write stage.
+    ///
+    /// Write-based muting affects later writes, not already rendered audio or
+    /// registers already written. Native output-mask chips additionally require
+    /// a muted backend factory configured before the sequencer is created.
+    pub fn set_channel_mute(&mut self, policy: Option<Arc<dyn ChannelMutePolicy>>) {
+        match self.sequencer {
+            Sequencer::Vgm(player) => player.set_channel_mute(policy),
+            Sequencer::Mdx(player) => player.set_channel_mute(policy),
         }
     }
 

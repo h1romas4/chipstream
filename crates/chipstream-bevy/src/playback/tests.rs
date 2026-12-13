@@ -234,6 +234,61 @@ fn runtime_sequencer_operation_changes_chip_gain() {
 }
 
 #[test]
+fn factory_setup_runs_before_sequencer_creation_and_reports_errors() {
+    let mut mixer = Mixer::new().unwrap();
+    let configured = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&configured);
+    let result = mixer.apply(Command::StartWithFactories(
+        SongChannel(0),
+        ChipSong::vgm(VGM).0,
+        1.0,
+        Box::new(move |factories| {
+            factories.register_fallback(Chip::Ym2151, move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                Err(chipstream::chip::ChipError::UnsupportedChip(Chip::Ym2151))
+            });
+        }),
+        Box::new(|_| panic!("configuration must not run after factory failure")),
+    ));
+    assert!(matches!(
+        result,
+        Err((CommandChannel::Song(SongChannel(0)), _))
+    ));
+    assert_eq!(configured.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn configured_channel_mute_filters_future_key_ons() {
+    use chipstream::sequencer::channel_mute::StandardChannelMute;
+    let mut mixer = Mixer::new().unwrap();
+    let policy = Arc::new(StandardChannelMute::default());
+    assert!(policy.set_muted(&Chip::Ym2151, Instance::Primary, 0, true));
+    mixer
+        .apply(Command::StartConfigured(
+            SongChannel(0),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |sequencer| {
+                sequencer.set_channel_mute(Some(policy));
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+}
+
+#[test]
 fn native_output_effects_change_rendered_audio() {
     let mut mixer = Mixer::new().unwrap();
     let song = SongChannel(0);

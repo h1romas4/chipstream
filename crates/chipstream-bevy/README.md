@@ -68,6 +68,13 @@ confirms success, and `PlaybackEvent::Error` reports failures. `Finished` and
 regularly: the event queue is unbounded. Commands use a bounded queue and can
 return `ControlError::QueueFull`; retry when appropriate.
 
+For per-channel muting, install a `ChannelMutePolicy` with
+`SequencerAccess::set_channel_mute` in `play_configured`. Write-based muting
+affects future register writes, not notes already active. For native chips that
+require an output mask, use `play_configured_with_factories` to register
+`MutedChip` backends before the sequencer is constructed. Both setup closures
+run on the render worker; drain asynchronous errors as usual.
+
 For VGM playback with custom loop counts or fade-out, construct the song with
 `ChipSong::vgm_with_options` and `chipstream::sequencer::VgmSequencerOptions`.
 The options apply separately to every instance started from that song.

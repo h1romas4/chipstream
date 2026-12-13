@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::Resource;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::SampleRate;
-use chipstream::sequencer::{MdxSequencer, VgmSequencer};
+use chipstream::sequencer::{ChipFactoryRegistry, MdxSequencer, VgmSequencer};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use soundlog::chip::Ym2151Spec;
 
@@ -117,6 +117,7 @@ pub enum PlaybackEvent {
 enum Command {
     Start(SongChannel, SongData, f32),
     StartConfigured(SongChannel, SongData, f32, SequencerOperation),
+    StartWithFactories(SongChannel, SongData, f32, FactorySetup, SequencerOperation),
     SequencerOperation(SongChannel, SequencerOperationId, SequencerOperation),
     Gain(SongChannel, f32, u32),
     Stop(SongChannel),
@@ -130,6 +131,7 @@ enum Command {
 
 type SequencerOperation =
     Box<dyn FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static>;
+type FactorySetup = Box<dyn FnOnce(&mut ChipFactoryRegistry) + Send + 'static>;
 
 #[derive(Debug, Clone, Copy)]
 enum CommandChannel {
@@ -211,6 +213,41 @@ impl Chipstream {
         F: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
     {
         self.start(song, gain, Some(Box::new(configure)))
+    }
+
+    /// Start a song with chip factories and sequencer configuration on the worker.
+    ///
+    /// Factory setup runs before chip construction; configuration runs before
+    /// the first render. Neither closure may block or panic. Initialization
+    /// errors are reported through [`PlaybackEvent::Error`].
+    pub fn play_configured_with_factories<F, G>(
+        &mut self,
+        song: &ChipSong,
+        gain: f32,
+        factories: F,
+        configure: G,
+    ) -> Result<SongChannel, ControlError>
+    where
+        F: FnOnce(&mut ChipFactoryRegistry) + Send + 'static,
+        G: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
+    {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(ControlError::ChannelIdsExhausted)?;
+        let id = SongChannel(self.next_id);
+        self.send(Command::StartWithFactories(
+            id,
+            song.0.clone(),
+            gain,
+            Box::new(factories),
+            Box::new(configure),
+        ))?;
+        self.next_id = next;
+        Ok(id)
     }
 
     fn start(
@@ -418,19 +455,29 @@ pub(crate) enum Sequencer {
 }
 
 impl Sequencer {
+    #[cfg(test)]
     fn new(data: SongData) -> Result<Self, String> {
+        Self::with_factories(data, ChipFactoryRegistry::new())
+    }
+
+    fn with_factories(data: SongData, factories: ChipFactoryRegistry) -> Result<Self, String> {
         match data {
-            SongData::Vgm { data, options } => {
-                VgmSequencer::from_vgm(data.to_vec(), RATE, CHUNK, options)
-                    .map(Self::Vgm)
-                    .map_err(|error| error.to_string())
-            }
-            SongData::Mdx { mdx, pdx } => MdxSequencer::from_mdx(
+            SongData::Vgm { data, options } => VgmSequencer::from_vgm_with_factories(
+                data.to_vec(),
+                RATE,
+                CHUNK,
+                options,
+                factories,
+            )
+            .map(Self::Vgm)
+            .map_err(|error| error.to_string()),
+            SongData::Mdx { mdx, pdx } => MdxSequencer::from_mdx_with_factories(
                 mdx.to_vec(),
                 pdx.map(|bytes| bytes.to_vec()),
                 RATE,
                 CHUNK,
                 Default::default(),
+                factories,
             )
             .map(Self::Mdx)
             .map_err(|error| error.to_string()),
@@ -485,6 +532,7 @@ impl Mixer {
         let id = match &command {
             Command::Start(id, ..)
             | Command::StartConfigured(id, ..)
+            | Command::StartWithFactories(id, ..)
             | Command::SequencerOperation(id, ..)
             | Command::Gain(id, ..)
             | Command::Stop(id)
@@ -497,9 +545,12 @@ impl Mixer {
         };
         let operation = || -> Result<PlaybackEvent, String> {
             match command {
-                Command::Start(id, data, gain) => self.start(id, data, gain, None),
+                Command::Start(id, data, gain) => self.start(id, data, gain, None, None),
                 Command::StartConfigured(id, data, gain, configure) => {
-                    self.start(id, data, gain, Some(configure))
+                    self.start(id, data, gain, None, Some(configure))
+                }
+                Command::StartWithFactories(id, data, gain, factories, configure) => {
+                    self.start(id, data, gain, Some(factories), Some(configure))
                 }
                 Command::SequencerOperation(id, operation_id, operation) => {
                     let result = match self.tracks.get_mut(&id) {
@@ -623,12 +674,17 @@ impl Mixer {
         id: SongChannel,
         data: SongData,
         gain: f32,
+        factories: Option<FactorySetup>,
         configure: Option<SequencerOperation>,
     ) -> Result<PlaybackEvent, String> {
         if self.tracks.contains_key(&id) {
             return Err("song channel already exists".into());
         }
-        let mut sequencer = Sequencer::new(data)?;
+        let mut registry = ChipFactoryRegistry::new();
+        if let Some(factories) = factories {
+            factories(&mut registry);
+        }
+        let mut sequencer = Sequencer::with_factories(data, registry)?;
         if let Some(configure) = configure {
             configure(&mut SequencerAccess {
                 sequencer: &mut sequencer,
