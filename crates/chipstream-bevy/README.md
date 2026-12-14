@@ -220,7 +220,41 @@ render-block boundary. A scheduled stop is not cancelled by a later gain
 change. See [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for a
 complete application.
 
-### Independent YM2151 effects
+### Independent effect chips
+
+The generic effect API creates an independent chip and schedules typed register
+writes. Currently only YM2151 at 3.072 MHz is supported; other chips and clocks
+are reported asynchronously as `PlaybackEvent::EffectError`. This limit is
+specific to effects, not song playback.
+
+```rust,no_run
+use chipstream_bevy::{
+    Chip, ChipRegisterWrite, Chipstream, ControlError, EffectChannel, Ym2151Spec,
+};
+
+fn schedule_effect(
+    audio: &mut Chipstream,
+    writes: Vec<(u32, Ym2151Spec)>,
+) -> Result<EffectChannel, ControlError> {
+    let channel = audio.create_effect(Chip::Ym2151, 3_072_000, 0.25)?;
+    let writes = writes.into_iter()
+        .map(|(frame, write)| (frame, ChipRegisterWrite::Ym2151(write)))
+        .collect();
+    if let Err(error) = audio.write_effect(channel, writes) {
+        if let Err(stop_error) = audio.stop_effect(channel) {
+            eprintln!("could not stop effect chip: {stop_error}");
+        }
+        return Err(error);
+    }
+    Ok(channel)
+}
+```
+
+`replace_effect_writes` replaces pending writes without resetting the chip.
+A write for a different chip rejects the whole batch via `EffectError`, leaving
+existing pending writes unchanged. ROM / RAM transfers are not yet exposed.
+
+The existing YM2151 convenience methods remain available:
 
 `create_ym2151` creates an `EffectChannel` separate from song channels. The
 chip runs at a fixed 3.072 MHz clock with 48 kHz native output.
@@ -464,6 +498,9 @@ workspace profiles are unchanged.
 | `stop(channel)` | Stop rendering a song. |
 | `crossfade(outgoing, incoming, gain, duration_frames)` | Crossfade without stopping the outgoing song. |
 | `crossfade_and_stop(outgoing, incoming, gain, duration_frames)` | Crossfade, then stop the outgoing song. |
+| `create_effect(chip, clock, gain)` | Create an independent effect chip; currently YM2151 at 3.072 MHz only. |
+| `write_effect(channel, writes)` | Schedule typed register writes for an effect chip. |
+| `replace_effect_writes(channel, writes)` | Atomically replace pending effect writes. |
 | `create_ym2151(gain)` | Create an independent YM2151 effect chip. |
 | `write_ym2151(channel, writes)` | Schedule timed register writes. |
 | `replace_ym2151(channel, writes)` | Replace pending register writes. |
@@ -510,7 +547,7 @@ workspace profiles are unchanged.
 | Type | Description |
 | --- | --- |
 | `SongChannel` | Identifies a song instance for the lifetime of a `Chipstream` resource. |
-| `EffectChannel` | Identifies an independent YM2151 effect chip. |
+| `EffectChannel` | Identifies an independent effect chip. |
 | `SequencerOperationId` | Identifies a queued sequencer operation. |
 | `SequencerOperationResult` | Result type returned from a sequencer operation. |
 | `SequencerAlreadyStarted` | A tracker or callback was configured after rendering began. |
@@ -518,7 +555,7 @@ workspace profiles are unchanged.
 | `PlaybackEvent` | Song events `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | `AudioError`, `Gain`, `NativeEffect`, `StereoBalance`, `StereoBlock`, `StereoEffect`, `SampleRate`. |
 | Sequencer re-exports | `Chip`, `Instance`, `NativeOutput`, `EffectId`, `OutputGroupId`. |
-| Write re-export | `Ym2151Spec`. |
+| Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`. |
 
 ## Cargo Features
 

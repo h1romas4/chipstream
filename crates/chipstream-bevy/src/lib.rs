@@ -28,7 +28,7 @@ use song::{MdxLoader, VgmLoader};
 pub use chipstream::audio::{
     AudioError, Gain, NativeEffect, StereoBalance, StereoBlock, StereoEffect,
 };
-pub use chipstream::chip::SampleRate;
+pub use chipstream::chip::{ChipRegisterWrite, SampleRate};
 pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
 pub use clock::{ClockObservation, PlaybackClock};
 pub use playback::{

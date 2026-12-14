@@ -14,6 +14,13 @@ const VGM: &[u8] = include_bytes!("../../../chipstream/assets/vgm/ym2151_a4.vgm"
 const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.mdx");
 const PDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.pdx");
 
+fn effect_writes(writes: Vec<(u32, Ym2151Spec)>) -> Vec<(u32, ChipRegisterWrite)> {
+    writes
+        .into_iter()
+        .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
+        .collect()
+}
+
 #[test]
 fn vgm_song_options_control_looping_and_fadeout() {
     let mut data = VGM.to_vec();
@@ -841,8 +848,11 @@ fn mixes_music_and_independent_effects_with_timed_writes() {
             .unwrap();
     }
     for (id, mixer) in [(a, &mut first), (b, &mut second)] {
-        all.apply(Command::StartEffect(id, 0.25)).unwrap();
-        mixer.apply(Command::StartEffect(id, 0.25)).unwrap();
+        all.apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
+        mixer
+            .apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
     }
     let delayed: Vec<_> = beep::beep(0x51)
         .into_iter()
@@ -850,12 +860,12 @@ fn mixes_music_and_independent_effects_with_timed_writes() {
         .collect();
     for mixer in [&mut all, &mut first] {
         mixer
-            .apply(Command::EffectWrites(a, beep::beep(0x4a)))
+            .apply(Command::EffectWrites(a, effect_writes(beep::beep(0x4a))))
             .unwrap();
     }
     for mixer in [&mut all, &mut second] {
         mixer
-            .apply(Command::EffectWrites(b, delayed.clone()))
+            .apply(Command::EffectWrites(b, effect_writes(delayed.clone())))
             .unwrap();
     }
     let mut peaks = [0.0_f32; 2];
@@ -940,6 +950,137 @@ fn effect_commands_report_results_and_unknown_channels_without_stopping_worker()
 }
 
 #[test]
+fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
+    use soundlog::chip::PsgSpec;
+
+    let (mut control, worker) = Chipstream::new();
+    let unsupported = control
+        .create_effect(Chip::Sn76489, 3_579_545, 0.25)
+        .unwrap();
+    let bad_clock = control
+        .create_effect(Chip::Ym2151, 3_579_545, 0.25)
+        .unwrap();
+    let effect = control
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    control
+        .write_effect(effect, effect_writes(beep::beep(0x4a)))
+        .unwrap();
+    control
+        .replace_effect_writes(
+            effect,
+            vec![(0, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 }))],
+        )
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(
+        block
+            .frames()
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.001)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == unsupported && message.contains("unsupported"))
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == bad_clock && message.contains("clock"))
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == effect && message.contains("does not match"))
+    );
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn generic_and_ym2151_effect_apis_render_identical_audio() {
+    let (mut generic, generic_worker) = Chipstream::new();
+    let (mut legacy, legacy_worker) = Chipstream::new();
+    let generic_id = generic
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    let legacy_id = legacy.create_ym2151(0.25).unwrap();
+    generic
+        .write_effect(generic_id, effect_writes(beep::beep(0x4a)))
+        .unwrap();
+    legacy.write_ym2151(legacy_id, beep::beep(0x4a)).unwrap();
+    let mut generic_mixer = Mixer::new().unwrap();
+    let mut legacy_mixer = Mixer::new().unwrap();
+    for (worker, mixer) in [
+        (&generic_worker, &mut generic_mixer),
+        (&legacy_worker, &mut legacy_mixer),
+    ] {
+        while let Ok(command) = worker.commands.try_recv() {
+            mixer.apply(command).unwrap();
+        }
+    }
+    assert_eq!(
+        generic_mixer.render().unwrap().0.frames(),
+        legacy_mixer.render().unwrap().0.frames()
+    );
+    generic
+        .replace_effect_writes(generic_id, effect_writes(beep::beep(0x51)))
+        .unwrap();
+    legacy.replace_ym2151(legacy_id, beep::beep(0x51)).unwrap();
+    generic_mixer
+        .apply(generic_worker.commands.try_recv().unwrap())
+        .unwrap();
+    legacy_mixer
+        .apply(legacy_worker.commands.try_recv().unwrap())
+        .unwrap();
+    for _ in 0..20 {
+        assert_eq!(
+            generic_mixer.render().unwrap().0.frames(),
+            legacy_mixer.render().unwrap().0.frames()
+        );
+    }
+}
+
+#[test]
+fn rejected_effect_write_batches_do_not_change_pending_writes() {
+    use soundlog::chip::PsgSpec;
+
+    let mut actual = Mixer::new().unwrap();
+    let mut expected = Mixer::new().unwrap();
+    let id = EffectChannel(0);
+    for mixer in [&mut actual, &mut expected] {
+        mixer
+            .apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
+        mixer
+            .apply(Command::EffectWrites(id, effect_writes(beep::beep(0x4a))))
+            .unwrap();
+    }
+    let mut invalid = effect_writes(beep::beep(0x51));
+    invalid.push((0, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 })));
+    assert!(
+        actual
+            .apply(Command::EffectWrites(id, invalid.clone()))
+            .is_err()
+    );
+    assert!(
+        actual
+            .apply(Command::ReplaceEffectWrites(id, invalid))
+            .is_err()
+    );
+    for _ in 0..20 {
+        assert_eq!(
+            actual.render().unwrap().0.frames(),
+            expected.render().unwrap().0.frames()
+        );
+    }
+}
+
+#[test]
 fn worker_populates_metrics_consumed_by_the_output_decoder() {
     use crate::output::MixerDecoder;
     use std::time::Instant;
@@ -1001,19 +1142,23 @@ fn retrigger_replaces_pending_key_off_without_resetting_chip() {
     let mut expected = Mixer::new().unwrap();
     let id = EffectChannel(0);
     for mixer in [&mut actual, &mut expected] {
-        mixer.apply(Command::StartEffect(id, 0.25)).unwrap();
+        mixer
+            .apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
     }
     let original = beep::beep(0x4a);
     actual
-        .apply(Command::EffectWrites(id, original.clone()))
+        .apply(Command::EffectWrites(id, effect_writes(original.clone())))
         .unwrap();
     expected
         .apply(Command::EffectWrites(
             id,
-            original
-                .into_iter()
-                .filter(|(offset, _)| *offset == 0)
-                .collect(),
+            effect_writes(
+                original
+                    .into_iter()
+                    .filter(|(offset, _)| *offset == 0)
+                    .collect(),
+            ),
         ))
         .unwrap();
     assert_eq!(
@@ -1021,10 +1166,13 @@ fn retrigger_replaces_pending_key_off_without_resetting_chip() {
         expected.render().unwrap().0.frames()
     );
     actual
-        .apply(Command::ReplaceEffectWrites(id, beep::beep(0x51)))
+        .apply(Command::ReplaceEffectWrites(
+            id,
+            effect_writes(beep::beep(0x51)),
+        ))
         .unwrap();
     expected
-        .apply(Command::EffectWrites(id, beep::beep(0x51)))
+        .apply(Command::EffectWrites(id, effect_writes(beep::beep(0x51))))
         .unwrap();
     for _ in 0..20 {
         assert_eq!(

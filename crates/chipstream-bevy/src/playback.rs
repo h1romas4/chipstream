@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use bevy::prelude::Resource;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
-use chipstream::chip::SampleRate;
+use chipstream::chip::{ChipRegisterWrite, SampleRate};
 use chipstream::sequencer::{ChipFactoryRegistry, MdxSequencer, VgmSequencer};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
-use soundlog::chip::Ym2151Spec;
+use soundlog::chip::{Chip, Ym2151Spec};
 
 use crate::effect::EffectVoice;
 use crate::output::StreamMetrics;
@@ -26,7 +26,7 @@ use crate::{CHUNK, RATE};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SongChannel(u32);
 
-/// Identifies an independent YM2151 effect chip.
+/// Identifies an independent effect chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectChannel(u32);
 
@@ -90,7 +90,7 @@ pub enum PlaybackEvent {
         /// Channel fading in.
         incoming: SongChannel,
     },
-    /// An independent YM2151 effect chip was initialized.
+    /// An independent effect chip was initialized.
     EffectStarted(EffectChannel),
     /// Timed writes were accepted for an effect chip.
     EffectWritesScheduled(EffectChannel),
@@ -122,9 +122,9 @@ enum Command {
     Gain(SongChannel, f32, u32),
     Stop(SongChannel),
     Crossfade(SongChannel, SongChannel, f32, u32, bool),
-    StartEffect(EffectChannel, f32),
-    EffectWrites(EffectChannel, Vec<(u32, Ym2151Spec)>),
-    ReplaceEffectWrites(EffectChannel, Vec<(u32, Ym2151Spec)>),
+    StartEffect(EffectChannel, Chip, u32, f32),
+    EffectWrites(EffectChannel, Vec<(u32, ChipRegisterWrite)>),
+    ReplaceEffectWrites(EffectChannel, Vec<(u32, ChipRegisterWrite)>),
     EffectGain(EffectChannel, f32, u32),
     StopEffect(EffectChannel),
 }
@@ -372,11 +372,16 @@ impl Chipstream {
         ))
     }
 
-    /// Create an independent YM2151 effect chip at the given gain.
+    /// Create an independent effect chip with a clock in Hz and the given gain.
     ///
-    /// Its clock is fixed at 3.072 MHz, producing 48 kHz native output.
-    /// Initialization failures arrive as [`PlaybackEvent::EffectError`].
-    pub fn create_ym2151(&mut self, gain: f32) -> Result<EffectChannel, ControlError> {
+    /// Currently only YM2151 at 3.072 MHz is supported. Unsupported chips or
+    /// clocks and initialization failures arrive as [`PlaybackEvent::EffectError`].
+    pub fn create_effect(
+        &mut self,
+        chip: Chip,
+        clock: u32,
+        gain: f32,
+    ) -> Result<EffectChannel, ControlError> {
         if !gain.is_finite() || gain < 0.0 {
             return Err(ControlError::InvalidGain);
         }
@@ -385,9 +390,44 @@ impl Chipstream {
             .checked_add(1)
             .ok_or(ControlError::ChannelIdsExhausted)?;
         let id = EffectChannel(self.next_effect_id);
-        self.send(Command::StartEffect(id, gain))?;
+        self.send(Command::StartEffect(id, chip, clock, gain))?;
         self.next_effect_id = next;
         Ok(id)
+    }
+
+    /// Create an independent YM2151 effect chip at the given gain.
+    ///
+    /// Its clock is fixed at 3.072 MHz, producing 48 kHz native output.
+    /// Initialization failures arrive as [`PlaybackEvent::EffectError`].
+    pub fn create_ym2151(&mut self, gain: f32) -> Result<EffectChannel, ControlError> {
+        self.create_effect(Chip::Ym2151, RATE * 64, gain)
+    }
+
+    /// Schedule typed writes relative to the next unrendered output frame.
+    ///
+    /// Equal offsets preserve insertion order, including across calls handled
+    /// in the same block. Queued PCM cannot be changed and each command's
+    /// origin is the frame at which the worker processes it, not device time.
+    /// A mismatched write rejects the entire batch with an
+    /// [`PlaybackEvent::EffectError`].
+    pub fn write_effect(
+        &self,
+        channel: EffectChannel,
+        writes: Vec<(u32, ChipRegisterWrite)>,
+    ) -> Result<(), ControlError> {
+        self.send(Command::EffectWrites(channel, writes))
+    }
+
+    /// Atomically replace pending writes without resetting the chip.
+    ///
+    /// A mismatched write rejects the entire batch and leaves pending writes
+    /// unchanged. Offsets have the same origin as [`Self::write_effect`].
+    pub fn replace_effect_writes(
+        &self,
+        channel: EffectChannel,
+        writes: Vec<(u32, ChipRegisterWrite)>,
+    ) -> Result<(), ControlError> {
+        self.send(Command::ReplaceEffectWrites(channel, writes))
     }
 
     /// Schedule YM2151 register writes relative to the next unrendered frame.
@@ -401,7 +441,13 @@ impl Chipstream {
         channel: EffectChannel,
         writes: Vec<(u32, Ym2151Spec)>,
     ) -> Result<(), ControlError> {
-        self.send(Command::EffectWrites(channel, writes))
+        self.write_effect(
+            channel,
+            writes
+                .into_iter()
+                .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
+                .collect(),
+        )
     }
 
     /// Atomically replace pending writes, for example when retriggering a chip.
@@ -414,7 +460,13 @@ impl Chipstream {
         channel: EffectChannel,
         writes: Vec<(u32, Ym2151Spec)>,
     ) -> Result<(), ControlError> {
-        self.send(Command::ReplaceEffectWrites(channel, writes))
+        self.replace_effect_writes(
+            channel,
+            writes
+                .into_iter()
+                .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
+                .collect(),
+        )
     }
 
     /// Fade an effect chip to `gain` over `duration_frames`.
@@ -621,11 +673,11 @@ impl Mixer {
                     }
                     Ok(PlaybackEvent::CrossfadeStarted { outgoing, incoming })
                 }
-                Command::StartEffect(id, gain) => {
+                Command::StartEffect(id, chip, clock, gain) => {
                     if self.effects.contains_key(&id) {
                         return Err("effect channel already exists".into());
                     }
-                    let voice = EffectVoice::new().map_err(|e| e.to_string())?;
+                    let voice = EffectVoice::new(chip, clock).map_err(|e| e.to_string())?;
                     let channel = self.mixer.add_channel(gain).map_err(|e| e.to_string())?;
                     self.effects.insert(id, Effect { channel, voice });
                     Ok(PlaybackEvent::EffectStarted(id))
@@ -635,7 +687,10 @@ impl Mixer {
                         .effects
                         .get_mut(&id)
                         .ok_or("effect channel is not active")?;
-                    effect.voice.schedule(writes, false);
+                    effect
+                        .voice
+                        .schedule(writes, false)
+                        .map_err(|e| e.to_string())?;
                     Ok(PlaybackEvent::EffectWritesScheduled(id))
                 }
                 Command::ReplaceEffectWrites(id, writes) => {
@@ -643,7 +698,10 @@ impl Mixer {
                         .effects
                         .get_mut(&id)
                         .ok_or("effect channel is not active")?;
-                    effect.voice.schedule(writes, true);
+                    effect
+                        .voice
+                        .schedule(writes, true)
+                        .map_err(|e| e.to_string())?;
                     Ok(PlaybackEvent::EffectWritesScheduled(id))
                 }
                 Command::EffectGain(id, gain, duration) => {
