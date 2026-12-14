@@ -13,6 +13,8 @@ native output uses Bevy Audio, and browser output uses an AudioWorklet.
 - [Sequencer API](#sequencer-api)
 - [Timing & Limitations](#timing--limitations)
 - [API Reference](#api-reference)
+- [Cargo Features](#cargo-features)
+- [License](#license)
 
 ## Getting Started
 
@@ -517,3 +519,50 @@ workspace profiles are unchanged.
 | Audio re-exports | `AudioError`, `Gain`, `NativeEffect`, `StereoBalance`, `StereoBlock`, `StereoEffect`, `SampleRate`. |
 | Sequencer re-exports | `Chip`, `Instance`, `NativeOutput`, `EffectId`, `OutputGroupId`. |
 | Write re-export | `Ym2151Spec`. |
+
+## Cargo Features
+
+`chipstream-bevy` does not define its own Cargo features. It enables the
+following features on its `chipstream` dependency:
+
+| Feature | Purpose |
+| --- | --- |
+| `mdx` | MDX sequencing and metadata support. |
+| `okim6258` | OKIM6258 backend for MDX/PDX PCM playback. |
+
+VGM support and YMFM chips are available without additional features. Other
+`chipstream` chip backends are optional:
+
+| Features | Chip backends |
+| --- | --- |
+| `ay8910` | AY-3-8910 / 8912 / 8913 |
+| `c140`, `c352` | C140 / ASIC219, C352 |
+| `es5503`, `es550x` | ES5503, ES5505 / ES5506 |
+| `ga20`, `gb_dmg`, `huc6280` | Irem GA20, Game Boy DMG, HuC6280 PSG |
+| `k051649`, `k053260`, `k054539` | Konami SCC / SCC+, K053260, K054539 |
+| `mikey`, `multipcm` | Atari Lynx Mikey, Yamaha MultiPCM |
+| `nes_apu`, `nes_fds` | NES APU, FDS expansion audio (`nes_fds` also enables `nes_apu`) |
+| `okim6295`, `pokey`, `qsound` | OKIM6295, POKEY, QSound |
+| `pwm`, `rf5c` | PWM, RF5C68 / RF5C164 |
+| `saa1099`, `scsp`, `segapcm`, `sn76496` | SAA1099, SCSP, SegaPCM, SN76489 / SN76496 / T6W28 |
+| `upd7759`, `vsu`, `wonderswan` | uPD7759, Virtual Boy VSU, WonderSwan |
+| `x1010`, `ymf271`, `ymz280b` | Seta X1-010, Yamaha YMF271, Yamaha YMZ280B |
+
+Enable the desired features through a direct dependency on `chipstream` from
+the same source as `chipstream-bevy`. For example, with sibling checkouts:
+
+```toml
+[dependencies]
+chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
+chipstream = { path = "../chipstream/crates/chipstream", features = ["sn76496"] }
+```
+
+Cargo unifies these dependency features. `chipstream` also offers `s98` and
+`xgm` format features, but enabling them does not add S98 or XGM playback to
+the `chipstream-bevy` API. See the [chipstream Cargo feature
+reference](../chipstream/README.md#cargo-features) for backend sources,
+licenses, and format details.
+
+## License
+
+[BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html).
