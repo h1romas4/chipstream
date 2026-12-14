@@ -14,7 +14,7 @@ use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::{ChipRegisterWrite, SampleRate};
 use chipstream::sequencer::{ChipFactoryRegistry, MdxSequencer, VgmSequencer};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
-use soundlog::chip::{Chip, Ym2151Spec};
+use soundlog::chip::Chip;
 
 use crate::effect::EffectVoice;
 use crate::output::StreamMetrics;
@@ -374,8 +374,10 @@ impl Chipstream {
 
     /// Create an independent effect chip with a clock in Hz and the given gain.
     ///
-    /// Currently only YM2151 at 3.072 MHz is supported. Unsupported chips or
-    /// clocks and initialization failures arrive as [`PlaybackEvent::EffectError`].
+    /// YM2151 is supported, as is SN76489 with the `sn76496` feature.
+    /// Unsupported chips, invalid clocks and initialization failures arrive as
+    /// [`PlaybackEvent::EffectError`]. Sample-rate conversion favors low
+    /// latency over high-quality filtering.
     pub fn create_effect(
         &mut self,
         chip: Chip,
@@ -395,19 +397,12 @@ impl Chipstream {
         Ok(id)
     }
 
-    /// Create an independent YM2151 effect chip at the given gain.
-    ///
-    /// Its clock is fixed at 3.072 MHz, producing 48 kHz native output.
-    /// Initialization failures arrive as [`PlaybackEvent::EffectError`].
-    pub fn create_ym2151(&mut self, gain: f32) -> Result<EffectChannel, ControlError> {
-        self.create_effect(Chip::Ym2151, RATE * 64, gain)
-    }
-
     /// Schedule typed writes relative to the next unrendered output frame.
     ///
     /// Equal offsets preserve insertion order, including across calls handled
     /// in the same block. Queued PCM cannot be changed and each command's
     /// origin is the frame at which the worker processes it, not device time.
+    /// Pending writes are retained until applied or the effect chip is stopped.
     /// A mismatched write rejects the entire batch with an
     /// [`PlaybackEvent::EffectError`].
     pub fn write_effect(
@@ -428,45 +423,6 @@ impl Chipstream {
         writes: Vec<(u32, ChipRegisterWrite)>,
     ) -> Result<(), ControlError> {
         self.send(Command::ReplaceEffectWrites(channel, writes))
-    }
-
-    /// Schedule YM2151 register writes relative to the next unrendered frame.
-    ///
-    /// Equal offsets preserve insertion order, including across calls handled
-    /// in the same block. Queued PCM cannot be changed and each command's
-    /// origin is the frame at which the worker processes it, not device time.
-    /// Pending writes are retained until applied or the effect chip is stopped.
-    pub fn write_ym2151(
-        &self,
-        channel: EffectChannel,
-        writes: Vec<(u32, Ym2151Spec)>,
-    ) -> Result<(), ControlError> {
-        self.write_effect(
-            channel,
-            writes
-                .into_iter()
-                .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
-                .collect(),
-        )
-    }
-
-    /// Atomically replace pending writes, for example when retriggering a chip.
-    ///
-    /// This does not reset the chip or change audio already rendered. New
-    /// offsets are relative to the next unrendered frame, as in
-    /// [`Self::write_ym2151`].
-    pub fn replace_ym2151(
-        &self,
-        channel: EffectChannel,
-        writes: Vec<(u32, Ym2151Spec)>,
-    ) -> Result<(), ControlError> {
-        self.replace_effect_writes(
-            channel,
-            writes
-                .into_iter()
-                .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
-                .collect(),
-        )
     }
 
     /// Fade an effect chip to `gain` over `duration_frames`.

@@ -10,12 +10,18 @@ use std::{error::Error, fs, time::Duration};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
-    ChipSong, Chipstream, ChipstreamPlugin, EffectChannel, PlaybackClock, SongChannel, Ym2151Spec,
+    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, EffectChannel, PlaybackClock,
+    SongChannel, Ym2151Spec,
 };
 
-fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
+fn beep(key_code: u8) -> Vec<(u32, ChipRegisterWrite)> {
     let mut writes = Vec::new();
-    let mut write = |offset, register, value| writes.push((offset, Ym2151Spec { register, value }));
+    let mut write = |offset, register, value| {
+        writes.push((
+            offset,
+            ChipRegisterWrite::Ym2151(Ym2151Spec { register, value }),
+        ));
+    };
     write(0, 0x08, 0x00);
     write(0, 0x20, 0xc7);
     write(0, 0x28, key_code);
@@ -54,7 +60,7 @@ fn setup(mut audio: ResMut<Chipstream>, mut demo: ResMut<Demo>) {
         Err(error) => eprintln!("could not start first song: {error}"),
     }
     for effect in &mut demo.effects {
-        match audio.create_ym2151(0.25) {
+        match audio.create_effect(Chip::Ym2151, 3_072_000, 0.25) {
             Ok(channel) => *effect = Some(channel),
             Err(error) => eprintln!("could not create effect chip: {error}"),
         }
@@ -93,7 +99,7 @@ fn control_demo(time: Res<Time<Virtual>>, mut audio: ResMut<Chipstream>, mut dem
     for (index, at_ms, key_code) in [(0, 220, 0x4a), (1, 270, 0x51)] {
         if !demo.effects_sent[index] && time.elapsed() >= Duration::from_millis(at_ms) {
             if let Some(channel) = demo.effects[index]
-                && let Err(error) = audio.write_ym2151(channel, beep(key_code))
+                && let Err(error) = audio.write_effect(channel, beep(key_code))
             {
                 eprintln!("could not queue sound effect: {error}");
             }

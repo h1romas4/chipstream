@@ -1,7 +1,7 @@
 # chipstream-bevy
 
 `chipstream-bevy` integrates chipstream playback with Bevy. It loads VGM and
-MDX songs, mixes multiple song instances and independent YM2151 effect chips,
+MDX songs, mixes multiple song instances and independent effect chips,
 and produces one audio stream. Sequencing and mixing run on a render worker;
 native output uses Bevy Audio, and browser output uses an AudioWorklet.
 
@@ -223,7 +223,8 @@ complete application.
 ### Independent effect chips
 
 The generic effect API creates an independent chip and schedules typed register
-writes. Currently only YM2151 at 3.072 MHz is supported; other chips and clocks
+writes. YM2151 is supported at configurable clocks; SN76489 is also supported
+when the `sn76496` feature is enabled. Other effect chips and invalid clocks
 are reported asynchronously as `PlaybackEvent::EffectError`. This limit is
 specific to effects, not song playback.
 
@@ -254,32 +255,41 @@ fn schedule_effect(
 A write for a different chip rejects the whole batch via `EffectError`, leaving
 existing pending writes unchanged. ROM / RAM transfers are not yet exposed.
 
-The existing YM2151 convenience methods remain available:
-
-`create_ym2151` creates an `EffectChannel` separate from song channels. The
-chip runs at a fixed 3.072 MHz clock with 48 kHz native output.
+For example, with `chipstream-bevy`'s `sn76496` feature enabled:
 
 ```rust,no_run
-use chipstream_bevy::{Chipstream, ControlError, EffectChannel, Ym2151Spec};
+# #[cfg(feature = "sn76496")]
+# fn example(audio: &mut chipstream_bevy::Chipstream) -> Result<(), chipstream_bevy::ControlError> {
+use chipstream_bevy::{Chip, ChipRegisterWrite, PsgSpec};
 
-fn schedule_effect(
-    audio: &mut Chipstream,
-    writes: Vec<(u32, Ym2151Spec)>,
-) -> Result<EffectChannel, ControlError> {
-    let channel = audio.create_ym2151(0.25)?;
-    if let Err(error) = audio.write_ym2151(channel, writes) {
-        if let Err(stop_error) = audio.stop_effect(channel) {
-            eprintln!("could not stop effect chip: {stop_error}");
-        }
-        return Err(error);
+let chip = audio.create_effect(Chip::Sn76489, 3_579_545, 0.25)?;
+let writes = vec![
+    (0, ChipRegisterWrite::Psg(PsgSpec { value: 0x80 })),
+    (0, ChipRegisterWrite::Psg(PsgSpec { value: 0x10 })),
+    (0, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 })),
+    (12_000, ChipRegisterWrite::Psg(PsgSpec { value: 0x9f })),
+];
+if let Err(error) = audio.write_effect(chip, writes) {
+    if let Err(stop_error) = audio.stop_effect(chip) {
+        eprintln!("could not stop effect chip: {stop_error}");
     }
-    Ok(channel)
+    return Err(error);
 }
+# Ok(())
+# }
 ```
+
+Effect sample-rate conversion favors low latency: it averages native samples
+within each output frame when downsampling and holds the last sample when
+upsampling. It does not use a high-quality anti-aliasing filter, so aliasing
+and other artifacts can occur. Writes apply before generating the output frame
+at their scheduled offset, without reading ahead; chips below the output rate
+may not produce another native sample until a later output frame. A YM2151
+running at 3.072 MHz produces one native sample per output frame.
 
 Write offsets are relative to the next unrendered frame when the Worker
 processes the command, not device time. Equal offsets preserve insertion order,
-including across calls handled in the same block. `replace_ym2151` replaces
+including across calls handled in the same block. `replace_effect_writes` replaces
 pending writes without resetting the chip; `set_effect_gain` changes gain and
 `stop_effect` removes the chip and its pending writes. The complete
 [`vgm_ym2151_effects`](examples/vgm_ym2151_effects.rs) example constructs
@@ -498,12 +508,9 @@ workspace profiles are unchanged.
 | `stop(channel)` | Stop rendering a song. |
 | `crossfade(outgoing, incoming, gain, duration_frames)` | Crossfade without stopping the outgoing song. |
 | `crossfade_and_stop(outgoing, incoming, gain, duration_frames)` | Crossfade, then stop the outgoing song. |
-| `create_effect(chip, clock, gain)` | Create an independent effect chip; currently YM2151 at 3.072 MHz only. |
+| `create_effect(chip, clock, gain)` | Create an independent YM2151 or feature-enabled SN76489 effect chip. |
 | `write_effect(channel, writes)` | Schedule typed register writes for an effect chip. |
 | `replace_effect_writes(channel, writes)` | Atomically replace pending effect writes. |
-| `create_ym2151(gain)` | Create an independent YM2151 effect chip. |
-| `write_ym2151(channel, writes)` | Schedule timed register writes. |
-| `replace_ym2151(channel, writes)` | Replace pending register writes. |
 | `set_effect_gain(channel, gain, duration_frames)` | Fade an effect chip to the target gain. |
 | `stop_effect(channel)` | Remove an effect chip and its pending writes. |
 | `try_event()` | Receive one Worker event without blocking. |
@@ -555,12 +562,22 @@ workspace profiles are unchanged.
 | `PlaybackEvent` | Song events `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | `AudioError`, `Gain`, `NativeEffect`, `StereoBalance`, `StereoBlock`, `StereoEffect`, `SampleRate`. |
 | Sequencer re-exports | `Chip`, `Instance`, `NativeOutput`, `EffectId`, `OutputGroupId`. |
-| Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`. |
+| Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`, `PsgSpec`. |
 
 ## Cargo Features
 
-`chipstream-bevy` does not define its own Cargo features. It enables the
-following features on its `chipstream` dependency:
+`chipstream-bevy` provides the following optional feature:
+
+| Feature | Purpose |
+| --- | --- |
+| `sn76496` | Enable the SN76489 effect chip and its `chipstream` backend. |
+
+```toml
+[dependencies]
+chipstream-bevy = { version = "0.1.0", features = ["sn76496"] }
+```
+
+It also enables the following features on its `chipstream` dependency:
 
 | Feature | Purpose |
 | --- | --- |
@@ -594,7 +611,9 @@ chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
 chipstream = { path = "../chipstream/crates/chipstream", features = ["sn76496"] }
 ```
 
-Cargo unifies these dependency features. `chipstream` also offers `s98` and
+Cargo unifies these dependency features for song playback. To use SN76489 as
+an effect chip, enable `sn76496` on `chipstream-bevy` itself.
+`chipstream` also offers `s98` and
 `xgm` format features, but enabling them does not add S98 or XGM playback to
 the `chipstream-bevy` API. See the [chipstream Cargo feature
 reference](../chipstream/README.md#cargo-features) for backend sources,

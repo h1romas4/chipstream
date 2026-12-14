@@ -36,7 +36,7 @@ pub use playback::{
 };
 pub use sequencer::{SequencerAccess, SequencerAlreadyStarted, SequencerOperationResult};
 pub use song::ChipSong;
-pub use soundlog::chip::Ym2151Spec;
+pub use soundlog::chip::{PsgSpec, Ym2151Spec};
 #[cfg(target_arch = "wasm32")]
 pub use web::WebAudio;
 
@@ -56,8 +56,8 @@ const CHUNK: usize = 256;
 /// the MDX asset load. PDX is tracked as a loader dependency; existing song
 /// instances retain the bytes they started with. Processed asset deployments
 /// must include the referenced PDX files alongside their MDX files.
-/// YM2151 effects use a fixed 3.072 MHz clock (48 kHz native
-/// output). Optional experimental speed correction changes pitch and does not
+/// Effect chips support YM2151 and, with the `sn76496` feature, SN76489.
+/// Optional experimental speed correction changes pitch and does not
 /// guarantee device synchronization. Native output uses standard channels
 /// and is not real-time safe; the Web AudioWorklet uses a bounded PCM queue.
 pub struct ChipstreamPlugin;

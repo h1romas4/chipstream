@@ -7,6 +7,9 @@ readme = "README.md"
 license = "BSD-3-Clause"
 repository = "https://github.com/h1romas4/chipstream"
 
+[features]
+sn76496 = ["chipstream/sn76496"]
+
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset"] }
 chipstream = { path = "../chipstream", version = "0.7.0", features = ["mdx", "okim6258"] }

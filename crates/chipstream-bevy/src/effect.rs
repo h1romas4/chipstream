@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::error::Error;
 
 use chipstream::audio::{ChipCapture, StereoBlock, StereoMatrix};
+#[cfg(feature = "sn76496")]
+use chipstream::chip::Sn76496;
 use chipstream::chip::{ChipRegisterWrite, SampleRate, SoundChip, YmfmChip};
 use soundlog::chip::Chip;
 
@@ -13,24 +15,39 @@ pub struct EffectVoice {
     capture: ChipCapture<Box<dyn SoundChip>>,
     matrix: StereoMatrix,
     writes: VecDeque<(u32, ChipRegisterWrite)>,
+    rate: SampleRate,
+    phase: u64,
+    last_frame: [f32; 2],
 }
 
 impl EffectVoice {
     pub fn new(chip: Chip, clock: u32) -> ResultAny<Self> {
-        if chip != Chip::Ym2151 || clock != RATE * 64 {
-            return Err(format!("unsupported effect chip or clock: {chip:?} at {clock} Hz").into());
-        }
-        Self::from_chip(Box::new(YmfmChip::new(chip, clock)?))
+        let backend: Box<dyn SoundChip> = match chip {
+            Chip::Ym2151 => Box::new(YmfmChip::new(chip, clock)?),
+            #[cfg(feature = "sn76496")]
+            Chip::Sn76489 => Box::new(Sn76496::new(clock)?),
+            _ => return Err(format!("unsupported effect chip: {chip:?}").into()),
+        };
+        Self::from_chip(backend)
     }
 
     fn from_chip(chip: Box<dyn SoundChip>) -> ResultAny<Self> {
-        if chip.sample_rate_ratio() != SampleRate::from_hz(RATE) || chip.channels() != 2 {
-            return Err("unexpected effect chip output format".into());
+        let rate = chip.sample_rate_ratio();
+        if rate.numerator() == 0 {
+            return Err("effect chip reported a zero sample rate".into());
         }
+        let matrix = match chip.channels() {
+            1 => vec![[1.0 / 32768.0, 1.0 / 32768.0]],
+            2 => vec![[1.0 / 32768.0, 0.0], [0.0, 1.0 / 32768.0]],
+            channels => return Err(format!("unsupported effect output count: {channels}").into()),
+        };
         Ok(Self {
             capture: ChipCapture::new(chip),
-            matrix: StereoMatrix::new(vec![[1.0 / 32768.0, 0.0], [0.0, 1.0 / 32768.0]])?,
+            matrix: StereoMatrix::new(matrix)?,
             writes: VecDeque::new(),
+            rate,
+            phase: 0,
+            last_frame: [0.0; 2],
         })
     }
 
@@ -76,17 +93,58 @@ impl EffectVoice {
                 .writes
                 .front()
                 .map_or(frame_count, |(offset, _)| (*offset).min(frame_count));
-            let count = usize::try_from(end - cursor)?;
-            let samples = count.checked_mul(2).ok_or("effect block is too large")?;
-            let mut raw = vec![0; samples];
-            let native = self.capture.capture(&mut raw)?;
-            output.extend_from_slice(self.matrix.convert(&native)?.frames());
+            self.render_span(usize::try_from(end - cursor)?, &mut output)?;
             cursor = end;
         }
         for (offset, _) in &mut self.writes {
             *offset -= frame_count;
         }
         Ok(StereoBlock::new(SampleRate::from_hz(RATE), output)?)
+    }
+
+    fn render_span(&mut self, frames: usize, output: &mut Vec<[f32; 2]>) -> ResultAny<()> {
+        let chip = self.capture.chip();
+        if chip.sample_rate_ratio() != self.rate {
+            return Err("effect chip sample rate changed during playback".into());
+        }
+        let channels = chip.channels();
+        let numerator = u64::from(self.rate.numerator());
+        let denominator = u64::from(RATE) * u64::from(self.rate.denominator().get());
+        let mut counts = Vec::with_capacity(frames);
+        let mut phase = self.phase;
+        let mut native_frames = 0_usize;
+        for _ in 0..frames {
+            // Count native sample instants before the end of this output frame.
+            let previous_fraction = u64::from(phase != 0);
+            let sum = phase + numerator;
+            phase = sum % denominator;
+            let count = sum / denominator + u64::from(phase != 0) - previous_fraction;
+            let count = usize::try_from(count)?;
+            native_frames = native_frames
+                .checked_add(count)
+                .ok_or("effect block is too large")?;
+            counts.push(count);
+        }
+        let samples = native_frames
+            .checked_mul(channels)
+            .ok_or("effect block is too large")?;
+        let mut raw = vec![0; samples];
+        let native = self.capture.capture(&mut raw)?;
+        let stereo = self.matrix.convert(&native)?;
+        let mut input = stereo.frames().iter();
+        for count in counts {
+            if count != 0 {
+                let mut sum = [0.0; 2];
+                for frame in input.by_ref().take(count) {
+                    sum[0] += frame[0];
+                    sum[1] += frame[1];
+                }
+                self.last_frame = [sum[0] / count as f32, sum[1] / count as f32];
+            }
+            output.push(self.last_frame);
+        }
+        self.phase = phase;
+        Ok(())
     }
 }
 
@@ -99,6 +157,8 @@ pub(crate) mod tests {
     struct TestChip {
         chip: Chip,
         value: i32,
+        rate: u32,
+        channels: usize,
     }
 
     impl SoundChip for TestChip {
@@ -111,11 +171,11 @@ pub(crate) mod tests {
         }
 
         fn sample_rate(&self) -> u32 {
-            RATE
+            self.rate
         }
 
         fn channels(&self) -> usize {
-            2
+            self.channels
         }
 
         fn apply_register_write(&mut self, write: ChipRegisterWrite) -> Result<(), ChipError> {
@@ -174,6 +234,8 @@ pub(crate) mod tests {
         let mut voice = EffectVoice::from_chip(Box::new(TestChip {
             chip: Chip::Sn76489,
             value: 0,
+            rate: RATE,
+            channels: 2,
         }))
         .unwrap();
         voice
@@ -217,6 +279,109 @@ pub(crate) mod tests {
                 [30.0 / 32768.0; 2],
             ]
         );
+    }
+
+    #[test]
+    fn mono_low_rate_writes_apply_on_next_native_sample_without_lookahead() {
+        let mut voice = EffectVoice::from_chip(Box::new(TestChip {
+            chip: Chip::Sn76489,
+            value: 0,
+            rate: 32_000,
+            channels: 1,
+        }))
+        .unwrap();
+        voice
+            .schedule(
+                vec![
+                    (0, ChipRegisterWrite::Psg(PsgSpec { value: 10 })),
+                    (1, ChipRegisterWrite::Psg(PsgSpec { value: 20 })),
+                    (2, ChipRegisterWrite::Psg(PsgSpec { value: 30 })),
+                ],
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            voice.render(4).unwrap().frames(),
+            &[
+                [10.0 / 32768.0; 2],
+                [20.0 / 32768.0; 2],
+                [20.0 / 32768.0; 2],
+                [30.0 / 32768.0; 2],
+            ]
+        );
+    }
+
+    #[test]
+    fn ym2151_non_native_clock_matches_causal_native_sample_average() {
+        let clock = 4_000_000;
+        let mut voice = EffectVoice::new(Chip::Ym2151, clock).unwrap();
+        voice
+            .schedule(
+                typed_writes(
+                    beep(0x4a)
+                        .into_iter()
+                        .map(|(offset, spec)| (offset + 13, spec))
+                        .collect(),
+                ),
+                false,
+            )
+            .unwrap();
+        let actual = voice.render(1_000).unwrap();
+        let mut chip = YmfmChip::new(Chip::Ym2151, clock).unwrap();
+        let mut expected = Vec::new();
+        let mut previous = 0_u64;
+        for frame in 0..1_000_u64 {
+            if frame == 13 {
+                for (_, write) in beep(0x4a).into_iter().filter(|(offset, _)| *offset == 0) {
+                    chip.write(write).unwrap();
+                }
+            }
+            let end = ((frame + 1) * u64::from(chip.sample_rate())).div_ceil(u64::from(RATE));
+            let count = end - previous;
+            let mut raw = vec![0; usize::try_from(count).unwrap() * 2];
+            chip.generate(&mut raw).unwrap();
+            let mut sum = [0.0_f32; 2];
+            for native in raw.chunks_exact(2) {
+                sum[0] += native[0] as f32 / 32768.0;
+                sum[1] += native[1] as f32 / 32768.0;
+            }
+            expected.push([sum[0] / count as f32, sum[1] / count as f32]);
+            previous = end;
+        }
+        assert_eq!(actual.frames(), expected);
+    }
+
+    #[cfg(feature = "sn76496")]
+    #[test]
+    fn psg_fractional_rate_is_chunk_independent_and_does_not_read_ahead() {
+        let mut scheduled = EffectVoice::new(Chip::Sn76489, 3_579_545).unwrap();
+        let mut live = EffectVoice::new(Chip::Sn76489, 3_579_545).unwrap();
+        let writes = [
+            ChipRegisterWrite::Psg(PsgSpec { value: 0x80 }),
+            ChipRegisterWrite::Psg(PsgSpec { value: 0x10 }),
+            ChipRegisterWrite::Psg(PsgSpec { value: 0x90 }),
+        ];
+        scheduled
+            .schedule(
+                writes.iter().cloned().map(|write| (257, write)).collect(),
+                false,
+            )
+            .unwrap();
+        let expected = scheduled.render(RATE as usize).unwrap();
+        let mut actual = live.render(257).unwrap().frames().to_vec();
+        live.schedule(writes.into_iter().map(|write| (0, write)).collect(), false)
+            .unwrap();
+        for count in [1, 255, 17, 7_000, 13_000, 27_470] {
+            actual.extend_from_slice(live.render(count).unwrap().frames());
+        }
+        assert_eq!(actual, expected.frames());
+        assert!(actual[..257].iter().all(|frame| *frame == [0.0; 2]));
+        assert!(actual[257..].iter().all(|frame| frame[0] == frame[1]));
+        let crossings = actual[257..]
+            .windows(2)
+            .filter(|pair| pair[0][0] > -0.125 && pair[1][0] <= -0.125)
+            .count();
+        assert!((433..=437).contains(&crossings), "crossings: {crossings}");
     }
 
     #[test]

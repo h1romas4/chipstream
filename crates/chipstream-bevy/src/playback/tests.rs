@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chipstream::audio::Gain;
 use chipstream::sequencer::{Chip, Instance, PlaybackOptions, VgmSequencerOptions};
-use soundlog::chip::state::Ym2151State;
+use soundlog::chip::{Ym2151Spec, state::Ym2151State};
 
 use crate::effect::tests as beep;
 
@@ -908,15 +908,23 @@ fn mixes_music_and_independent_effects_with_timed_writes() {
 fn effect_commands_report_results_and_unknown_channels_without_stopping_worker() {
     let (mut control, worker) = Chipstream::new();
     assert_eq!(
-        control.create_ym2151(f32::NAN),
+        control.create_effect(Chip::Ym2151, RATE * 64, f32::NAN),
         Err(ControlError::InvalidGain)
     );
-    let effect = control.create_ym2151(0.25).unwrap();
-    control.write_ym2151(effect, beep::beep(0x4a)).unwrap();
+    let effect = control
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    control
+        .write_effect(effect, effect_writes(beep::beep(0x4a)))
+        .unwrap();
     control.stop_effect(effect).unwrap();
-    control.write_ym2151(effect, Vec::new()).unwrap();
-    let other = control.create_ym2151(0.25).unwrap();
-    control.replace_ym2151(other, beep::beep(0x51)).unwrap();
+    control.write_effect(effect, Vec::new()).unwrap();
+    let other = control
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    control
+        .replace_effect_writes(other, effect_writes(beep::beep(0x51)))
+        .unwrap();
     let (tx, rx) = mpsc::sync_channel(1);
     let handle = thread::spawn(move || worker.run(tx));
     let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
@@ -955,11 +963,9 @@ fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
 
     let (mut control, worker) = Chipstream::new();
     let unsupported = control
-        .create_effect(Chip::Sn76489, 3_579_545, 0.25)
+        .create_effect(Chip::Ym2612, 3_579_545, 0.25)
         .unwrap();
-    let bad_clock = control
-        .create_effect(Chip::Ym2151, 3_579_545, 0.25)
-        .unwrap();
+    let bad_clock = control.create_effect(Chip::Ym2151, 0, 0.25).unwrap();
     let effect = control
         .create_effect(Chip::Ym2151, RATE * 64, 0.25)
         .unwrap();
@@ -1001,48 +1007,60 @@ fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
     handle.join().unwrap();
 }
 
+#[cfg(not(feature = "sn76496"))]
 #[test]
-fn generic_and_ym2151_effect_apis_render_identical_audio() {
-    let (mut generic, generic_worker) = Chipstream::new();
-    let (mut legacy, legacy_worker) = Chipstream::new();
-    let generic_id = generic
-        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+fn psg_effect_requires_its_feature() {
+    let mut mixer = Mixer::new().unwrap();
+    let error = mixer
+        .apply(Command::StartEffect(
+            EffectChannel(0),
+            Chip::Sn76489,
+            3_579_545,
+            0.25,
+        ))
+        .unwrap_err();
+    assert!(error.1.contains("unsupported effect chip"));
+}
+
+#[cfg(feature = "sn76496")]
+#[test]
+fn worker_plays_scheduled_psg_effect() {
+    use soundlog::chip::PsgSpec;
+
+    let (mut control, worker) = Chipstream::new();
+    let channel = control
+        .create_effect(Chip::Sn76489, 3_579_545, 0.25)
         .unwrap();
-    let legacy_id = legacy.create_ym2151(0.25).unwrap();
-    generic
-        .write_effect(generic_id, effect_writes(beep::beep(0x4a)))
+    control
+        .write_effect(
+            channel,
+            vec![
+                (19, ChipRegisterWrite::Psg(PsgSpec { value: 0x80 })),
+                (19, ChipRegisterWrite::Psg(PsgSpec { value: 0x10 })),
+                (19, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 })),
+                (120, ChipRegisterWrite::Psg(PsgSpec { value: 0x9f })),
+            ],
+        )
         .unwrap();
-    legacy.write_ym2151(legacy_id, beep::beep(0x4a)).unwrap();
-    let mut generic_mixer = Mixer::new().unwrap();
-    let mut legacy_mixer = Mixer::new().unwrap();
-    for (worker, mixer) in [
-        (&generic_worker, &mut generic_mixer),
-        (&legacy_worker, &mut legacy_mixer),
-    ] {
-        while let Ok(command) = worker.commands.try_recv() {
-            mixer.apply(command).unwrap();
-        }
-    }
-    assert_eq!(
-        generic_mixer.render().unwrap().0.frames(),
-        legacy_mixer.render().unwrap().0.frames()
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(block.frames()[..19].iter().all(|frame| *frame == [0.0; 2]));
+    assert!(
+        block.frames()[19..120]
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.001)
     );
-    generic
-        .replace_effect_writes(generic_id, effect_writes(beep::beep(0x51)))
-        .unwrap();
-    legacy.replace_ym2151(legacy_id, beep::beep(0x51)).unwrap();
-    generic_mixer
-        .apply(generic_worker.commands.try_recv().unwrap())
-        .unwrap();
-    legacy_mixer
-        .apply(legacy_worker.commands.try_recv().unwrap())
-        .unwrap();
-    for _ in 0..20 {
-        assert_eq!(
-            generic_mixer.render().unwrap().0.frames(),
-            legacy_mixer.render().unwrap().0.frames()
-        );
-    }
+    assert!(block.frames()[120..].iter().all(|frame| *frame == [0.0; 2]));
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == channel)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == channel)
+    );
+    drop(rx);
+    handle.join().unwrap();
 }
 
 #[test]

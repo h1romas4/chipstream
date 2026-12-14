@@ -7,11 +7,18 @@ use std::{error::Error, fs};
 
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, Ym2151Spec};
+use chipstream_bevy::{
+    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, Ym2151Spec,
+};
 
-fn beep(key_code: u8) -> Vec<(u32, Ym2151Spec)> {
+fn beep(key_code: u8) -> Vec<(u32, ChipRegisterWrite)> {
     let mut writes = Vec::new();
-    let mut write = |offset, register, value| writes.push((offset, Ym2151Spec { register, value }));
+    let mut write = |offset, register, value| {
+        writes.push((
+            offset,
+            ChipRegisterWrite::Ym2151(Ym2151Spec { register, value }),
+        ));
+    };
     write(0, 0x08, 0x00);
     write(0, 0x20, 0xc7);
     write(0, 0x28, key_code);
@@ -44,13 +51,13 @@ fn start(
         Err(error) => eprintln!("could not queue song: {error}"),
     }
     for (key, delay) in [(0x4a, 0), (0x51, 2_400)] {
-        match audio.create_ym2151(0.25) {
+        match audio.create_effect(Chip::Ym2151, 3_072_000, 0.25) {
             Ok(channel) => {
                 let writes = beep(key)
                     .into_iter()
                     .map(|(offset, write)| (offset + delay, write))
                     .collect();
-                if let Err(error) = audio.write_ym2151(channel, writes) {
+                if let Err(error) = audio.write_effect(channel, writes) {
                     eprintln!("could not queue effect writes: {error}");
                 }
             }
