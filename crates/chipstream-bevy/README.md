@@ -1,7 +1,8 @@
 # chipstream-bevy
 
 `chipstream-bevy` integrates chipstream playback with Bevy. It loads VGM and
-MDX songs, mixes multiple song instances and independent effect chips,
+MDX songs, plus feature-enabled XGM v1 and S98 songs, mixes multiple song
+instances and independent effect chips,
 and produces one audio stream. Sequencing and mixing run on a render worker;
 native output uses Bevy Audio, and browser output uses an AudioWorklet.
 
@@ -115,6 +116,8 @@ for build and deployment requirements.
 
 `ChipstreamPlugin` registers `ChipSong` and its loaders with Bevy's
 `AssetServer`. The supported extensions are `.vgm`, `.mdx`, and `.MDX`.
+With the `xgm` feature, `.xgm` and `.XGM` are also supported; with `s98`,
+`.s98` and `.S98` are supported.
 Loading is asynchronous; wait for the asset and handle `LoadState::Failed`.
 
 The following is the loading and playback portion of
@@ -179,9 +182,19 @@ it alongside the MDX. Already playing instances retain their original bytes.
 For application-supplied bytes, use `ChipSong::vgm(bytes)`,
 `ChipSong::vgm_with_options(bytes, options)`, or
 `ChipSong::mdx(mdx_bytes, Some(pdx_bytes.into()))`. Passing `None` for PDX
-disables PCM even when the MDX names a PDX. VGM options apply separately to
-each playback instance. VGZ decompression is the caller's responsibility;
-S98 and XGM are not currently exposed by this plugin.
+disables PCM even when the MDX names a PDX. With the corresponding feature,
+`ChipSong::xgm(bytes)` and `ChipSong::s98(bytes)` are also available, along
+with `xgm_with_options` and `s98_with_options`. Options apply separately to
+each playback instance. Asset-loaded songs use default options; construct a
+song from bytes to select other options. VGM, XGM and S98 data are parsed on
+the render Worker, and invalid data is reported as `PlaybackEvent::Error`.
+VGZ decompression is the caller's responsibility.
+
+XGM support is for v1; the `xgm` feature also enables the SN76496 backend
+needed for XGM PSG playback. S98 support covers v1–v3 and depends on the
+backends and device types supported by `chipstream`. AY-family S98 playback
+requires an explicitly registered chip factory; enabling `ay8910` alone does
+not register one. Configure factories using `play_configured_with_factories`.
 
 YMFM chips are available by default. This plugin enables `mdx` and `okim6258`;
 other optional backends require enabling the corresponding `chipstream`
@@ -522,10 +535,13 @@ workspace profiles are unchanged.
 | Type / method | Description |
 | --- | --- |
 | `ChipstreamPlugin` | Registers song assets, the render Worker, output, `Chipstream`, and `PlaybackClock`. |
-| `ChipSong` | VGM or MDX song asset. |
+| `ChipSong` | VGM, MDX, or feature-enabled XGM / S98 song asset. |
 | `ChipSong::vgm(bytes)` | Construct from uncompressed VGM bytes. |
 | `ChipSong::vgm_with_options(bytes, options)` | Construct a VGM song with sequencer options. |
 | `ChipSong::mdx(mdx, pdx)` | Construct an MDX song with optional PDX bytes. |
+| `ChipSong::xgm(bytes)` / `xgm_with_options(bytes, options)` | Construct an XGM v1 song; requires `xgm`. |
+| `ChipSong::s98(bytes)` / `s98_with_options(bytes, options)` | Construct an S98 song; requires `s98`. |
+| `PlaybackOptions`, `VgmSequencerOptions`, `XgmSequencerOptions`, `S98SequencerOptions` | Playback options; XGM and S98 types require their respective features. |
 
 ### `Chipstream`
 
@@ -596,6 +612,18 @@ workspace profiles are unchanged.
 | Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`, `PsgSpec`, and all chip specs in `chip_specs`. |
 
 ## Cargo Features
+
+Optional format features:
+
+| Feature | Purpose |
+| --- | --- |
+| `s98` | Enable S98 v1–v3 song loading and playback. |
+| `xgm` | Enable XGM v1 song loading and playback, including the SN76496 backend for PSG. |
+
+```toml
+[dependencies]
+chipstream-bevy = { version = "0.1.0", features = ["xgm", "s98"] }
+```
 
 `chipstream-bevy` provides the following optional effect chip features. Each
 also enables its corresponding `chipstream` backend:
@@ -673,10 +701,9 @@ chipstream = { path = "../chipstream/crates/chipstream", features = ["sn76496"] 
 ```
 
 Cargo unifies these dependency features for song playback. To use an optional
-chip as an effect, enable its feature on `chipstream-bevy` itself.
-`chipstream` also offers `s98` and
-`xgm` format features, but enabling them does not add S98 or XGM playback to
-the `chipstream-bevy` API. See the [chipstream Cargo feature
+chip as an effect, enable its feature on `chipstream-bevy` itself. For example,
+the `xgm` format feature enables the SN76496 backend for songs but does not
+enable `chipstream-bevy`'s `sn76496` effect feature. See the [chipstream Cargo feature
 reference](../chipstream/README.md#cargo-features) for backend sources,
 licenses, and format details.
 

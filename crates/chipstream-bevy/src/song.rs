@@ -9,14 +9,19 @@ use bevy::asset::{
 };
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+#[cfg(feature = "s98")]
+use chipstream::sequencer::S98SequencerOptions;
 use chipstream::sequencer::VgmSequencerOptions;
+#[cfg(feature = "xgm")]
+use chipstream::sequencer::XgmSequencerOptions;
 use soundlog::mdx::compat::normalize_mdx_for_playback;
 use soundlog::mdx::document::MdxDocument;
 use soundlog::mdx::pdx::PdxDocument;
 
 /// Song data loaded by Bevy or supplied by the application.
 ///
-/// VGM and MDX files can be loaded by Bevy's asset server. An MDX loader
+/// VGM and MDX files, and feature-enabled XGM and S98 files, can be loaded by
+/// Bevy's asset server. An MDX loader
 /// resolves a named PDX next to the MDX in the same asset source. See
 /// [`ChipstreamPlugin`](crate::ChipstreamPlugin) for the lookup rules.
 /// Alternatively, use [`Self::mdx`] to supply PDX bytes explicitly.
@@ -32,6 +37,16 @@ pub(crate) enum SongData {
     Mdx {
         mdx: Arc<[u8]>,
         pdx: Option<Arc<[u8]>>,
+    },
+    #[cfg(feature = "xgm")]
+    Xgm {
+        data: Arc<[u8]>,
+        options: XgmSequencerOptions,
+    },
+    #[cfg(feature = "s98")]
+    S98 {
+        data: Arc<[u8]>,
+        options: S98SequencerOptions,
     },
 }
 
@@ -163,6 +178,36 @@ impl ChipSong {
             pdx,
         })
     }
+
+    /// Create an XGM v1 song with default sequencer options.
+    #[cfg(feature = "xgm")]
+    pub fn xgm(bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self::xgm_with_options(bytes, XgmSequencerOptions::default())
+    }
+
+    /// Create an XGM v1 song with options applied to each playback instance.
+    #[cfg(feature = "xgm")]
+    pub fn xgm_with_options(bytes: impl Into<Arc<[u8]>>, options: XgmSequencerOptions) -> Self {
+        Self(SongData::Xgm {
+            data: bytes.into(),
+            options,
+        })
+    }
+
+    /// Create an S98 song with default sequencer options.
+    #[cfg(feature = "s98")]
+    pub fn s98(bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self::s98_with_options(bytes, S98SequencerOptions::default())
+    }
+
+    /// Create an S98 song with options applied to each playback instance.
+    #[cfg(feature = "s98")]
+    pub fn s98_with_options(bytes: impl Into<Arc<[u8]>>, options: S98SequencerOptions) -> Self {
+        Self(SongData::S98 {
+            data: bytes.into(),
+            options,
+        })
+    }
 }
 
 #[derive(Default, TypePath)]
@@ -189,8 +234,60 @@ impl AssetLoader for VgmLoader {
     }
 }
 
+#[cfg(feature = "xgm")]
+#[derive(Default, TypePath)]
+pub(crate) struct XgmLoader;
+
+#[cfg(feature = "xgm")]
+impl AssetLoader for XgmLoader {
+    type Asset = ChipSong;
+    type Settings = ();
+    type Error = std::io::Error;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _: &(),
+        _: &mut LoadContext<'_>,
+    ) -> Result<ChipSong, Self::Error> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        Ok(ChipSong::xgm(bytes))
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["xgm", "XGM"]
+    }
+}
+
+#[cfg(feature = "s98")]
+#[derive(Default, TypePath)]
+pub(crate) struct S98Loader;
+
+#[cfg(feature = "s98")]
+impl AssetLoader for S98Loader {
+    type Asset = ChipSong;
+    type Settings = ();
+    type Error = std::io::Error;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _: &(),
+        _: &mut LoadContext<'_>,
+    ) -> Result<ChipSong, Self::Error> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        Ok(ChipSong::s98(bytes))
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["s98", "S98"]
+    }
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod processed_tests;

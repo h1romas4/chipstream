@@ -23,13 +23,22 @@ use bevy::prelude::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 use output::{MixerSource, PendingOutput, setup_output};
+#[cfg(feature = "s98")]
+use song::S98Loader;
+#[cfg(feature = "xgm")]
+use song::XgmLoader;
 use song::{MdxLoader, VgmLoader};
 
 pub use chipstream::audio::{
     AudioError, Gain, NativeEffect, StereoBalance, StereoBlock, StereoEffect,
 };
 pub use chipstream::chip::{ChipRegisterWrite, SampleRate};
+#[cfg(feature = "s98")]
+pub use chipstream::sequencer::S98SequencerOptions;
+#[cfg(feature = "xgm")]
+pub use chipstream::sequencer::XgmSequencerOptions;
 pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
+pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
 pub use clock::{ClockObservation, PlaybackClock};
 pub use playback::{
     Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
@@ -48,7 +57,8 @@ const CHUNK: usize = 256;
 /// On native targets, add Bevy's asset and audio plugins before this plugin.
 /// On WebAssembly, add the asset plugin and insert a `WebAudio` non-send
 /// resource first; Bevy Audio must not be enabled. This first version
-/// supports VGM and MDX playback and gain control. MDX PDX references use the
+/// supports VGM and MDX playback and gain control, with optional XGM v1 and
+/// S98 playback. MDX PDX references use the
 /// final path component, in the same directory and asset source. The exact
 /// spelling is tried first; when no extension is present, `.pdx` then `.PDX`
 /// are tried. Case matching depends on the asset source; no directory-wide
@@ -77,6 +87,10 @@ impl Plugin for ChipstreamPlugin {
         app.init_asset::<ChipSong>()
             .init_asset_loader::<VgmLoader>()
             .init_asset_loader::<MdxLoader>();
+        #[cfg(feature = "s98")]
+        app.init_asset_loader::<S98Loader>();
+        #[cfg(feature = "xgm")]
+        app.init_asset_loader::<XgmLoader>();
         let (control, worker) = Chipstream::new();
         let metrics = worker.metrics();
         #[cfg(not(target_arch = "wasm32"))]

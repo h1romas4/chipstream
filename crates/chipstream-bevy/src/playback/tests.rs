@@ -21,6 +21,187 @@ fn effect_writes(writes: Vec<(u32, Ym2151Spec)>) -> Vec<(u32, ChipRegisterWrite)
         .collect()
 }
 
+#[cfg(any(feature = "xgm", feature = "s98"))]
+fn assert_format_song_plays(song: ChipSong, expected_chip: Chip) {
+    let mut mixer = Mixer::new().unwrap();
+    let channel = SongChannel(0);
+    let configured = Arc::new(AtomicUsize::new(0));
+    let invoked = configured.clone();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let observed = writes.clone();
+    mixer
+        .apply(Command::StartWithFactories(
+            channel,
+            song.0,
+            1.0,
+            Box::new(move |_| {
+                invoked.fetch_add(1, Ordering::Relaxed);
+            }),
+            Box::new(move |sequencer| {
+                assert!(
+                    sequencer
+                        .chip_instances()
+                        .contains(&(expected_chip.clone(), Instance::Primary))
+                );
+                match expected_chip {
+                    Chip::Sn76489 => {
+                        sequencer.on_write(move |_, _: soundlog::chip::PsgSpec, _, _| {
+                            observed.fetch_add(1, Ordering::Relaxed);
+                        })?
+                    }
+                    Chip::Ym2151 => sequencer.on_write(move |_, _: Ym2151Spec, _, _| {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    })?,
+                    _ => {}
+                }
+                sequencer.set_chip_gain(expected_chip, Instance::Primary, 1.0)?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert_eq!(configured.load(Ordering::Relaxed), 1);
+    let mut peak = 0.0_f32;
+    for _ in 0..4 {
+        for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001, "song did not produce audio");
+    assert!(writes.load(Ordering::Relaxed) > 0);
+    let result = mixer
+        .apply(Command::SequencerOperation(
+            channel,
+            SequencerOperationId(0),
+            Box::new(|sequencer| {
+                assert!(sequencer.position_frames() > 0);
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert!(matches!(
+        result,
+        PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. }
+    ));
+}
+
+#[cfg(any(feature = "xgm", feature = "s98"))]
+fn assert_format_uses_factories(song: ChipSong, chip: Chip) {
+    let mut mixer = Mixer::new().unwrap();
+    let called = Arc::new(AtomicUsize::new(0));
+    let seen = called.clone();
+    let error = mixer.apply(Command::StartWithFactories(
+        SongChannel(0),
+        song.0,
+        1.0,
+        Box::new(move |factories| {
+            factories.register(chip.clone(), move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                Err(chipstream::chip::ChipError::UnsupportedChip(chip.clone()))
+            });
+        }),
+        Box::new(|_| panic!("configuration must not run after factory failure")),
+    ));
+    assert!(matches!(
+        error,
+        Err((CommandChannel::Song(SongChannel(0)), _))
+    ));
+    assert_eq!(called.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "xgm")]
+#[test]
+fn xgm_pcm_sample_plays() {
+    use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
+
+    let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+    builder.set_sample(1, &[0x40; 512]).unwrap();
+    builder.add_track(XgmTrack {
+        commands: vec![
+            XgmCommand::Pcm {
+                channel: 0,
+                priority: 0,
+                sample_id: 1,
+            },
+            XgmCommand::Frame,
+            XgmCommand::Frame,
+            XgmCommand::End,
+        ],
+        gd3: None,
+    });
+    let bytes = builder.finalize().unwrap().to_bytes().unwrap();
+    let mut sequencer = Sequencer::new(ChipSong::xgm(bytes).0).unwrap();
+    let mut peak = 0.0_f32;
+    for _ in 0..4 {
+        for sample in sequencer
+            .render()
+            .unwrap()
+            .unwrap()
+            .frames()
+            .iter()
+            .flatten()
+        {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001, "XGM PCM did not produce audio");
+}
+
+#[cfg(feature = "xgm")]
+#[test]
+fn xgm_song_plays_and_honors_track_option() {
+    use chipstream::sequencer::XgmSequencerOptions;
+
+    let bytes = crate::song::tests::xgm_fixture();
+    assert_format_song_plays(ChipSong::xgm(bytes.clone()), Chip::Sn76489);
+    assert_format_uses_factories(ChipSong::xgm(bytes.clone()), Chip::Sn76489);
+    let options = XgmSequencerOptions {
+        track: 1,
+        ..Default::default()
+    };
+    assert!(Sequencer::new(ChipSong::xgm_with_options(bytes, options).0).is_err());
+}
+
+#[cfg(feature = "s98")]
+#[test]
+fn s98_song_plays_and_honors_command_limit() {
+    use chipstream::sequencer::S98SequencerOptions;
+
+    let bytes = crate::song::tests::s98_fixture();
+    assert_format_song_plays(ChipSong::s98(bytes.clone()), Chip::Ym2151);
+    assert_format_uses_factories(ChipSong::s98(bytes.clone()), Chip::Ym2151);
+    let options = S98SequencerOptions {
+        max_commands_without_wait: Some(0),
+        ..Default::default()
+    };
+    let mut sequencer = Sequencer::new(ChipSong::s98_with_options(bytes, options).0).unwrap();
+    assert!(sequencer.render().is_err());
+}
+
+#[cfg(any(feature = "xgm", feature = "s98"))]
+#[test]
+fn malformed_format_songs_report_worker_errors() {
+    let (mut control, worker) = Chipstream::new();
+    #[cfg(feature = "xgm")]
+    let xgm = control.play(&ChipSong::xgm(&b"bad"[..]), 1.0).unwrap();
+    #[cfg(feature = "s98")]
+    let s98 = control.play(&ChipSong::s98(&b"bad"[..]), 1.0).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    #[cfg(feature = "xgm")]
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), .. }) if id == xgm
+    ));
+    #[cfg(feature = "s98")]
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), .. }) if id == s98
+    ));
+    drop(rx);
+    handle.join().unwrap();
+}
+
 #[test]
 fn vgm_song_options_control_looping_and_fadeout() {
     let mut data = VGM.to_vec();

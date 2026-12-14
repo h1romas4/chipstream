@@ -52,6 +52,10 @@ impl SequencerAccess<'_> {
         match &*self.sequencer {
             Sequencer::Vgm(player) => player.chip_instances().collect(),
             Sequencer::Mdx(player) => player.chip_instances().collect(),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.chip_instances().collect(),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.chip_instances().collect(),
         }
     }
 
@@ -64,6 +68,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.set_channel_mute(policy),
             Sequencer::Mdx(player) => player.set_channel_mute(policy),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.set_channel_mute(policy),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.set_channel_mute(policy),
         }
     }
 
@@ -77,6 +85,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.set_chip_gain(chip, instance, gain)?,
             Sequencer::Mdx(player) => player.set_chip_gain(chip, instance, gain)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.set_chip_gain(chip, instance, gain)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.set_chip_gain(chip, instance, gain)?,
         }
         Ok(())
     }
@@ -90,6 +102,10 @@ impl SequencerAccess<'_> {
         Ok(match &*self.sequencer {
             Sequencer::Vgm(player) => player.output_layout(chip, instance)?,
             Sequencer::Mdx(player) => player.output_layout(chip, instance)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.output_layout(chip, instance)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.output_layout(chip, instance)?,
         })
     }
 
@@ -103,6 +119,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.set_output_gains(chip, instance, gains)?,
             Sequencer::Mdx(player) => player.set_output_gains(chip, instance, gains)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.set_output_gains(chip, instance, gains)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.set_output_gains(chip, instance, gains)?,
         }
         Ok(())
     }
@@ -118,6 +138,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.set_output_pan(chip, instance, output, pan)?,
             Sequencer::Mdx(player) => player.set_output_pan(chip, instance, output, pan)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.set_output_pan(chip, instance, output, pan)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.set_output_pan(chip, instance, output, pan)?,
         }
         Ok(())
     }
@@ -137,6 +161,10 @@ impl SequencerAccess<'_> {
         Ok(match self.sequencer {
             Sequencer::Vgm(player) => player.add_output_effect(chip, instance, output, effect)?,
             Sequencer::Mdx(player) => player.add_output_effect(chip, instance, output, effect)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.add_output_effect(chip, instance, output, effect)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.add_output_effect(chip, instance, output, effect)?,
         })
     }
 
@@ -150,6 +178,10 @@ impl SequencerAccess<'_> {
         Ok(match self.sequencer {
             Sequencer::Vgm(player) => player.create_output_group(chip, instance, outputs)?,
             Sequencer::Mdx(player) => player.create_output_group(chip, instance, outputs)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.create_output_group(chip, instance, outputs)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.create_output_group(chip, instance, outputs)?,
         })
     }
 
@@ -158,6 +190,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.remove_output_group(group)?,
             Sequencer::Mdx(player) => player.remove_output_group(group)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.remove_output_group(group)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.remove_output_group(group)?,
         }
         Ok(())
     }
@@ -175,6 +211,10 @@ impl SequencerAccess<'_> {
         Ok(match self.sequencer {
             Sequencer::Vgm(player) => player.add_group_effect(group, effect)?,
             Sequencer::Mdx(player) => player.add_group_effect(group, effect)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.add_group_effect(group, effect)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.add_group_effect(group, effect)?,
         })
     }
 
@@ -185,6 +225,10 @@ impl SequencerAccess<'_> {
         Ok(match self.sequencer {
             Sequencer::Vgm(player) => player.effect_mut(id)?,
             Sequencer::Mdx(player) => player.effect_mut(id)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.effect_mut(id)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.effect_mut(id)?,
         })
     }
 
@@ -193,6 +237,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.remove_effect(id)?,
             Sequencer::Mdx(player) => player.remove_effect(id)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.remove_effect(id)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.remove_effect(id)?,
         }
         Ok(())
     }
@@ -206,6 +254,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.move_effect(id, position)?,
             Sequencer::Mdx(player) => player.move_effect(id, position)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.move_effect(id, position)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.move_effect(id, position)?,
         }
         Ok(())
     }
@@ -224,6 +276,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.filter_write(filter),
             Sequencer::Mdx(player) => player.filter_write(filter),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.filter_write(filter),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.filter_write(filter),
         }
     }
 
@@ -241,6 +297,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.on_write(callback),
             Sequencer::Mdx(player) => player.on_write(callback),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.on_write(callback),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.on_write(callback),
         }
         Ok(())
     }
@@ -257,6 +317,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.on_state_change::<C, F>(callback),
             Sequencer::Mdx(player) => player.on_state_change::<C, F>(callback),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.on_state_change::<C, F>(callback),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.on_state_change::<C, F>(callback),
         }
         Ok(())
     }
@@ -273,6 +337,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.track_state::<S>(instance, clock)?,
             Sequencer::Mdx(player) => player.track_state::<S>(instance, clock)?,
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.track_state::<S>(instance, clock)?,
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.track_state::<S>(instance, clock)?,
         }
         Ok(())
     }
@@ -287,6 +355,10 @@ impl SequencerAccess<'_> {
         Ok(match self.sequencer {
             Sequencer::Vgm(player) => player.track_state_with_voice_clocks::<S>(),
             Sequencer::Mdx(player) => player.track_state_with_voice_clocks::<S>(),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.track_state_with_voice_clocks::<S>(),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.track_state_with_voice_clocks::<S>(),
         })
     }
 
@@ -295,6 +367,10 @@ impl SequencerAccess<'_> {
         match self.sequencer {
             Sequencer::Vgm(player) => player.take_state_event_overflow(),
             Sequencer::Mdx(player) => player.take_state_event_overflow(),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.take_state_event_overflow(),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.take_state_event_overflow(),
         }
     }
 
@@ -303,6 +379,10 @@ impl SequencerAccess<'_> {
         match &*self.sequencer {
             Sequencer::Vgm(player) => player.position_frames(),
             Sequencer::Mdx(player) => player.position_frames(),
+            #[cfg(feature = "xgm")]
+            Sequencer::Xgm(player) => player.position_frames(),
+            #[cfg(feature = "s98")]
+            Sequencer::S98(player) => player.position_frames(),
         }
     }
 }

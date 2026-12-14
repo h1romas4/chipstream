@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::Resource;
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::{ChipRegisterWrite, SampleRate};
+#[cfg(feature = "s98")]
+use chipstream::sequencer::S98Sequencer;
+#[cfg(feature = "xgm")]
+use chipstream::sequencer::XgmSequencer;
 use chipstream::sequencer::{ChipFactoryRegistry, MdxSequencer, VgmSequencer};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use soundlog::chip::Chip;
@@ -462,6 +466,10 @@ impl Chipstream {
 pub(crate) enum Sequencer {
     Vgm(VgmSequencer<'static>),
     Mdx(MdxSequencer<'static>),
+    #[cfg(feature = "xgm")]
+    Xgm(XgmSequencer<'static>),
+    #[cfg(feature = "s98")]
+    S98(S98Sequencer<'static>),
 }
 
 impl Sequencer {
@@ -491,6 +499,26 @@ impl Sequencer {
             )
             .map(Self::Mdx)
             .map_err(|error| error.to_string()),
+            #[cfg(feature = "xgm")]
+            SongData::Xgm { data, options } => XgmSequencer::from_xgm_with_factories(
+                data.to_vec(),
+                RATE,
+                CHUNK,
+                options,
+                factories,
+            )
+            .map(Self::Xgm)
+            .map_err(|error| error.to_string()),
+            #[cfg(feature = "s98")]
+            SongData::S98 { data, options } => S98Sequencer::from_s98_with_factories(
+                data.to_vec(),
+                RATE,
+                CHUNK,
+                options,
+                factories,
+            )
+            .map(Self::S98)
+            .map_err(|error| error.to_string()),
         }
     }
 
@@ -498,6 +526,10 @@ impl Sequencer {
         match self {
             Self::Vgm(player) => player.render().map_err(|error| error.to_string()),
             Self::Mdx(player) => player.render().map_err(|error| error.to_string()),
+            #[cfg(feature = "xgm")]
+            Self::Xgm(player) => player.render().map_err(|error| error.to_string()),
+            #[cfg(feature = "s98")]
+            Self::S98(player) => player.render().map_err(|error| error.to_string()),
         }
     }
 }

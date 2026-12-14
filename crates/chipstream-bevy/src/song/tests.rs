@@ -15,6 +15,48 @@ use std::time::{Duration, Instant};
 const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.mdx");
 const PDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.pdx");
 
+#[cfg(feature = "xgm")]
+pub(crate) fn xgm_fixture() -> Vec<u8> {
+    use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
+
+    let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+    builder.add_track(XgmTrack {
+        commands: vec![
+            XgmCommand::Psg(vec![0x84, 0x10, 0x90]),
+            XgmCommand::Frame,
+            XgmCommand::Frame,
+            XgmCommand::End,
+        ],
+        gd3: None,
+    });
+    builder.finalize().unwrap().to_bytes().unwrap()
+}
+
+#[cfg(feature = "s98")]
+pub(crate) fn s98_fixture() -> Vec<u8> {
+    use soundlog::s98::{
+        S98Builder, S98Command, S98Device, S98DeviceType, S98Header, S98Port, S98Version,
+    };
+
+    let mut header = S98Header::new(S98Version::V3);
+    header
+        .devices
+        .push(S98Device::new(S98DeviceType::Ym2151, 3_579_545));
+    let mut builder = S98Builder::new(header);
+    for (offset, write) in crate::effect::tests::beep(0x4a) {
+        if offset == 0 {
+            builder.push(S98Command::Write {
+                device: 0,
+                port: S98Port::Normal,
+                register: write.register,
+                value: write.value,
+            });
+        }
+    }
+    builder.push(S98Command::Wait(100));
+    builder.finalize().unwrap().to_bytes().unwrap()
+}
+
 struct TestReader(MemoryAssetReader);
 
 impl AssetReader for TestReader {
@@ -106,6 +148,38 @@ pub(super) fn load(app: &mut App, path: &'static str) -> Result<ChipSong, String
         }
         assert!(Instant::now() < deadline, "asset did not load: {path}");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(feature = "xgm")]
+#[test]
+fn loads_xgm_assets_from_named_sources() {
+    let (mut app, _, named) = app_with_sources();
+    let bytes = xgm_fixture();
+    for path in ["music/song.xgm", "music/song.XGM"] {
+        named.insert_asset(Path::new(path), bytes.clone());
+    }
+    for path in ["named://music/song.xgm", "named://music/song.XGM"] {
+        match load(&mut app, path).unwrap().0 {
+            SongData::Xgm { data, .. } => assert_eq!(&*data, bytes),
+            _ => panic!("wrong song format"),
+        }
+    }
+}
+
+#[cfg(feature = "s98")]
+#[test]
+fn loads_s98_assets_from_named_sources() {
+    let (mut app, _, named) = app_with_sources();
+    let bytes = s98_fixture();
+    for path in ["music/song.s98", "music/song.S98"] {
+        named.insert_asset(Path::new(path), bytes.clone());
+    }
+    for path in ["named://music/song.s98", "named://music/song.S98"] {
+        match load(&mut app, path).unwrap().0 {
+            SongData::S98 { data, .. } => assert_eq!(&*data, bytes),
+            _ => panic!("wrong song format"),
+        }
     }
 }
 
