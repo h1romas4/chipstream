@@ -233,6 +233,13 @@ render-block boundary. A scheduled stop is not cancelled by a later gain
 change. See [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for a
 complete application.
 
+`schedule_configured_with_factories` prepares a song for an absolute wrapping
+mixer frame. The worker reports `Scheduled` after preparation and `Started`
+when rendering reaches that frame. The scheduled frame must still be in the
+future when the worker processes the command and at most `i32::MAX` frames
+ahead; otherwise the worker reports an error. See
+[Render and output timing](#render-and-output-timing) for timeline details.
+
 ### Independent effect chips
 
 The generic effect API creates an independent chip and schedules typed register
@@ -342,8 +349,9 @@ register writes for two effects.
 ### Events and errors
 
 Drain `try_event()` regularly, as in [Getting Started](#native): the event
-queue is unbounded. `PlaybackEvent::Started` confirms song initialization;
-`Error` reports song or Worker failures. Effect operations use the
+queue is unbounded. `PlaybackEvent::Started` confirms an immediate song was
+initialized or a scheduled song began rendering; `Scheduled` confirms
+preparation of a scheduled song. `Error` reports song or Worker failures. Effect operations use the
 `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`,
 and `EffectError` variants. Events describe rendering, not when sound reaches
 the device.
@@ -550,6 +558,7 @@ workspace profiles are unchanged.
 | `play(song, gain)` | Queue another song instance. |
 | `play_configured(song, gain, configure)` | Configure its sequencer before rendering. |
 | `play_configured_with_factories(song, gain, factories, configure)` | Configure chip factories and the sequencer before rendering. |
+| `schedule_configured_with_factories(song, gain, frame, factories, configure)` | Prepare a song for a future mixer frame. |
 | `with_sequencer(channel, operation)` | Queue a sequencer operation and return its ID. |
 | `set_gain(channel, gain, duration_frames)` | Fade a song to the target gain. |
 | `stop(channel)` | Stop rendering a song. |

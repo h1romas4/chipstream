@@ -300,6 +300,135 @@ fn configured_song_reports_wrapping_mixer_origin() {
 }
 
 #[test]
+fn scheduled_song_starts_on_exact_frame_and_retains_its_first_samples() {
+    let mut baseline = Mixer::new().unwrap();
+    baseline
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..4 {
+        expected.extend_from_slice(baseline.render().unwrap().0.frames());
+    }
+
+    let mut mixer = Mixer::new().unwrap();
+    mixer.output_frame = u32::MAX - 100;
+    let frame = mixer.output_frame.wrapping_add(CHUNK as u32 + 37);
+    let (sender, receiver) = mpsc::channel();
+    let result = mixer
+        .apply(Command::ScheduleWithFactories(
+            SongChannel(1),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            frame,
+            Box::new(|_| {}),
+            Box::new(move |sequencer| {
+                sender.send(sequencer.output_frame())?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert!(matches!(result, PlaybackEvent::Scheduled(SongChannel(1))));
+    assert_eq!(receiver.recv().unwrap(), frame);
+    let mut actual = Vec::new();
+    let mut starts = 0;
+    for _ in 0..5 {
+        let (block, events) = mixer.render().unwrap();
+        actual.extend_from_slice(block.frames());
+        starts += events
+            .iter()
+            .filter(|event| matches!(event, PlaybackEvent::Started(SongChannel(1))))
+            .count();
+    }
+    let delay = CHUNK + 37;
+    assert!(actual[..delay].iter().all(|frame| *frame == [0.0; 2]));
+    assert_eq!(&actual[delay..], &expected[..actual.len() - delay]);
+    assert_eq!(starts, 1);
+}
+
+#[test]
+fn scheduled_song_can_be_cancelled_and_rejects_missed_deadline() {
+    let mut mixer = Mixer::new().unwrap();
+    assert!(
+        mixer
+            .apply(Command::ScheduleWithFactories(
+                SongChannel(0),
+                ChipSong::vgm(VGM).0,
+                1.0,
+                0,
+                Box::new(|_| {}),
+                Box::new(|_| Ok(())),
+            ))
+            .is_err()
+    );
+    mixer
+        .apply(Command::ScheduleWithFactories(
+            SongChannel(0),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            1000,
+            Box::new(|_| {}),
+            Box::new(|_| Ok(())),
+        ))
+        .unwrap();
+    assert!(matches!(
+        mixer.apply(Command::Stop(SongChannel(0))).unwrap(),
+        PlaybackEvent::Stopped(SongChannel(0))
+    ));
+    assert!(
+        mixer
+            .render()
+            .unwrap()
+            .0
+            .frames()
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+}
+
+#[test]
+fn scheduled_song_follows_current_song_after_exact_gap() {
+    let mut baseline = Mixer::new().unwrap();
+    baseline
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut expected = Vec::new();
+    while baseline.tracks.contains_key(&SongChannel(0)) {
+        expected.extend_from_slice(baseline.render().unwrap().0.frames());
+    }
+    let options = chipstream::sequencer::VgmSequencerOptions::default();
+    let duration = chipstream::sequencer::measure_vgm_duration_frames(VGM, RATE, options)
+        .unwrap()
+        .finite_frames()
+        .unwrap() as usize;
+    let start = duration + RATE as usize;
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    mixer
+        .apply(Command::ScheduleWithFactories(
+            SongChannel(1),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            start as u32,
+            Box::new(|_| {}),
+            Box::new(|_| Ok(())),
+        ))
+        .unwrap();
+    let mut actual = Vec::new();
+    while actual.len() < start + CHUNK * 2 {
+        actual.extend_from_slice(mixer.render().unwrap().0.frames());
+    }
+    assert_eq!(&actual[..duration], &expected[..duration]);
+    assert!(
+        actual[duration..start]
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+    assert_eq!(&actual[start..start + CHUNK * 2], &expected[..CHUNK * 2]);
+}
+
+#[test]
 fn renders_vgm_and_mdx_and_controls_independent_channels() {
     let mut mixer = Mixer::new().unwrap();
     let vgm = SongChannel(0);

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -70,8 +70,10 @@ impl Error for ControlError {}
 /// Events describe rendering, not the time at which audio reaches a device.
 #[derive(Debug)]
 pub enum PlaybackEvent {
-    /// A song was successfully initialized.
+    /// An immediate song was initialized, or a scheduled song began rendering.
     Started(SongChannel),
+    /// A song was initialized and is waiting for its scheduled output frame.
+    Scheduled(SongChannel),
     /// A song reached its end.
     Finished(SongChannel),
     /// A requested stop was applied.
@@ -122,6 +124,14 @@ enum Command {
     Start(SongChannel, SongData, f32),
     StartConfigured(SongChannel, SongData, f32, SequencerOperation),
     StartWithFactories(SongChannel, SongData, f32, FactorySetup, SequencerOperation),
+    ScheduleWithFactories(
+        SongChannel,
+        SongData,
+        f32,
+        u32,
+        FactorySetup,
+        SequencerOperation,
+    ),
     SequencerOperation(SongChannel, SequencerOperationId, SequencerOperation),
     Gain(SongChannel, f32, u32),
     Stop(SongChannel),
@@ -247,6 +257,48 @@ impl Chipstream {
             id,
             song.0.clone(),
             gain,
+            Box::new(factories),
+            Box::new(configure),
+        ))?;
+        self.next_id = next;
+        Ok(id)
+    }
+
+    /// Prepare a song and start rendering it at an absolute mixer output frame.
+    ///
+    /// The frame uses the wrapping timeline returned by
+    /// [`SequencerAccess::output_frame`]. It must still be in the future when
+    /// the worker processes this command and at most `i32::MAX` frames ahead.
+    /// Factory setup and configuration run when the command is processed;
+    /// configuration receives the scheduled first frame as its output frame.
+    /// A successful preparation emits [`PlaybackEvent::Scheduled`], followed
+    /// by [`PlaybackEvent::Started`] when rendering begins. Initialization and
+    /// missed-deadline errors arrive as [`PlaybackEvent::Error`].
+    pub fn schedule_configured_with_factories<F, G>(
+        &mut self,
+        song: &ChipSong,
+        gain: f32,
+        frame: u32,
+        factories: F,
+        configure: G,
+    ) -> Result<SongChannel, ControlError>
+    where
+        F: FnOnce(&mut ChipFactoryRegistry) + Send + 'static,
+        G: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
+    {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(ControlError::ChannelIdsExhausted)?;
+        let id = SongChannel(self.next_id);
+        self.send(Command::ScheduleWithFactories(
+            id,
+            song.0.clone(),
+            gain,
+            frame,
             Box::new(factories),
             Box::new(configure),
         ))?;
@@ -539,6 +591,9 @@ struct Track {
     sequencer: Sequencer,
     stop_after: Option<u32>,
     started: bool,
+    scheduled: Option<u32>,
+    pending: VecDeque<[f32; 2]>,
+    source_ended: bool,
 }
 
 struct Effect {
@@ -575,6 +630,7 @@ impl Mixer {
             Command::Start(id, ..)
             | Command::StartConfigured(id, ..)
             | Command::StartWithFactories(id, ..)
+            | Command::ScheduleWithFactories(id, ..)
             | Command::SequencerOperation(id, ..)
             | Command::Gain(id, ..)
             | Command::Stop(id)
@@ -593,6 +649,20 @@ impl Mixer {
                 }
                 Command::StartWithFactories(id, data, gain, factories, configure) => {
                     self.start(id, data, gain, Some(factories), Some(configure))
+                }
+                Command::ScheduleWithFactories(id, data, gain, frame, factories, configure) => {
+                    if frame.wrapping_sub(self.output_frame) as i32 <= 0 {
+                        return Err("scheduled start frame has already passed".into());
+                    }
+                    self.prepare(
+                        id,
+                        data,
+                        gain,
+                        Some(factories),
+                        Some(configure),
+                        Some(frame),
+                    )?;
+                    Ok(PlaybackEvent::Scheduled(id))
                 }
                 Command::SequencerOperation(id, operation_id, operation) => {
                     let result = match self.tracks.get_mut(&id) {
@@ -725,6 +795,19 @@ impl Mixer {
         factories: Option<FactorySetup>,
         configure: Option<SequencerOperation>,
     ) -> Result<PlaybackEvent, String> {
+        self.prepare(id, data, gain, factories, configure, None)?;
+        Ok(PlaybackEvent::Started(id))
+    }
+
+    fn prepare(
+        &mut self,
+        id: SongChannel,
+        data: SongData,
+        gain: f32,
+        factories: Option<FactorySetup>,
+        configure: Option<SequencerOperation>,
+        scheduled: Option<u32>,
+    ) -> Result<(), String> {
         if self.tracks.contains_key(&id) {
             return Err("song channel already exists".into());
         }
@@ -737,7 +820,7 @@ impl Mixer {
             configure(&mut SequencerAccess {
                 sequencer: &mut sequencer,
                 started: false,
-                output_frame: self.output_frame,
+                output_frame: scheduled.unwrap_or(self.output_frame),
             })
             .map_err(|error| error.to_string())?;
         }
@@ -752,9 +835,12 @@ impl Mixer {
                 sequencer,
                 stop_after: None,
                 started: false,
+                scheduled,
+                pending: VecDeque::new(),
+                source_ended: false,
             },
         );
-        Ok(PlaybackEvent::Started(id))
+        Ok(())
     }
 
     fn gain(
@@ -780,35 +866,115 @@ impl Mixer {
         }
         let mut blocks = Vec::new();
         let mut ended = Vec::new();
+        let mut started = Vec::new();
         for (&id, track) in &mut self.tracks {
+            let offset = if let Some(frame) = track.scheduled {
+                let offset = frame.wrapping_sub(self.output_frame);
+                if offset >= CHUNK as u32 {
+                    continue;
+                }
+                track.scheduled = None;
+                started.push(PlaybackEvent::Started(id));
+                offset as usize
+            } else {
+                0
+            };
             let mut did_end = false;
             track.started = true;
-            match track.sequencer.render() {
-                Ok(Some(block)) => {
-                    let block = if block.frames().len() == CHUNK {
-                        block
-                    } else {
+            if offset == 0 && track.pending.is_empty() && !track.source_ended {
+                match track.sequencer.render() {
+                    Ok(Some(block)) if block.frames().len() == CHUNK => {
+                        blocks.push((track.channel, block));
+                    }
+                    Ok(Some(block))
+                        if !block.frames().is_empty() && block.frames().len() < CHUNK =>
+                    {
                         let mut frames = block.frames().to_vec();
                         frames.resize(CHUNK, [0.0; 2]);
-                        StereoBlock::new(SampleRate::from_hz(RATE), frames)
-                            .map_err(|e| e.to_string())?
-                    };
-                    blocks.push((track.channel, block));
+                        blocks.push((
+                            track.channel,
+                            StereoBlock::new(SampleRate::from_hz(RATE), frames)
+                                .map_err(|e| e.to_string())?,
+                        ));
+                    }
+                    Ok(Some(_)) => {
+                        did_end = true;
+                        ended.push((
+                            id,
+                            PlaybackEvent::Error {
+                                channel: Some(id),
+                                message: "sequencer returned an invalid audio block".into(),
+                            },
+                        ));
+                    }
+                    Ok(None) => {
+                        did_end = true;
+                        ended.push((id, PlaybackEvent::Finished(id)));
+                    }
+                    Err(message) => {
+                        did_end = true;
+                        ended.push((
+                            id,
+                            PlaybackEvent::Error {
+                                channel: Some(id),
+                                message,
+                            },
+                        ));
+                    }
                 }
-                Ok(None) => {
-                    did_end = true;
-                    ended.push((id, PlaybackEvent::Finished(id)));
+            } else {
+                let mut frames = vec![[0.0; 2]; CHUNK];
+                let mut cursor = offset;
+                while cursor < CHUNK {
+                    while cursor < CHUNK {
+                        let Some(frame) = track.pending.pop_front() else {
+                            break;
+                        };
+                        frames[cursor] = frame;
+                        cursor += 1;
+                    }
+                    if cursor == CHUNK {
+                        break;
+                    }
+                    if track.source_ended {
+                        did_end = true;
+                        ended.push((id, PlaybackEvent::Finished(id)));
+                        break;
+                    }
+                    match track.sequencer.render() {
+                        Ok(Some(block)) if !block.frames().is_empty() => {
+                            track.pending.extend(block.frames().iter().copied());
+                        }
+                        Ok(Some(_)) => {
+                            did_end = true;
+                            ended.push((
+                                id,
+                                PlaybackEvent::Error {
+                                    channel: Some(id),
+                                    message: "sequencer returned an empty audio block".into(),
+                                },
+                            ));
+                            break;
+                        }
+                        Ok(None) => track.source_ended = true,
+                        Err(message) => {
+                            did_end = true;
+                            ended.push((
+                                id,
+                                PlaybackEvent::Error {
+                                    channel: Some(id),
+                                    message,
+                                },
+                            ));
+                            break;
+                        }
+                    }
                 }
-                Err(message) => {
-                    did_end = true;
-                    ended.push((
-                        id,
-                        PlaybackEvent::Error {
-                            channel: Some(id),
-                            message,
-                        },
-                    ));
-                }
+                blocks.push((
+                    track.channel,
+                    StereoBlock::new(SampleRate::from_hz(RATE), frames)
+                        .map_err(|e| e.to_string())?,
+                ));
             }
             if let Some(remaining) = &mut track.stop_after {
                 *remaining = remaining.saturating_sub(CHUNK as u32);
@@ -829,7 +995,7 @@ impl Mixer {
             .mixer
             .render(CHUNK, &inputs)
             .map_err(|e| e.to_string())?;
-        let mut events = Vec::with_capacity(ended.len());
+        let mut events = started;
         for (id, event) in ended {
             let track = self
                 .tracks
