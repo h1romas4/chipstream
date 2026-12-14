@@ -374,7 +374,9 @@ impl Chipstream {
 
     /// Create an independent effect chip with a clock in Hz and the given gain.
     ///
-    /// YM2151 is supported, as is SN76489 with the `sn76496` feature.
+    /// YMFM FM chips are available by default; other supported chips require
+    /// their corresponding `chipstream-bevy` features. External ROM/RAM
+    /// transfers and PCM-only chips are not supported by the effect API.
     /// Unsupported chips, invalid clocks and initialization failures arrive as
     /// [`PlaybackEvent::EffectError`]. Sample-rate conversion favors low
     /// latency over high-quality filtering.

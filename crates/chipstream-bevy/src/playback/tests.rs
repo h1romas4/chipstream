@@ -963,7 +963,7 @@ fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
 
     let (mut control, worker) = Chipstream::new();
     let unsupported = control
-        .create_effect(Chip::Ym2612, 3_579_545, 0.25)
+        .create_effect(Chip::SegaPcm, 3_579_545, 0.25)
         .unwrap();
     let bad_clock = control.create_effect(Chip::Ym2151, 0, 0.25).unwrap();
     let effect = control
@@ -1016,6 +1016,21 @@ fn psg_effect_requires_its_feature() {
             EffectChannel(0),
             Chip::Sn76489,
             3_579_545,
+            0.25,
+        ))
+        .unwrap_err();
+    assert!(error.1.contains("unsupported effect chip"));
+}
+
+#[cfg(not(feature = "ay8910"))]
+#[test]
+fn ay_effect_requires_its_feature() {
+    let mut mixer = Mixer::new().unwrap();
+    let error = mixer
+        .apply(Command::StartEffect(
+            EffectChannel(0),
+            Chip::Ay8910,
+            1_764_000,
             0.25,
         ))
         .unwrap_err();

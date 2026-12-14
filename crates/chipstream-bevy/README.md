@@ -223,10 +223,10 @@ complete application.
 ### Independent effect chips
 
 The generic effect API creates an independent chip and schedules typed register
-writes. YM2151 is supported at configurable clocks; SN76489 is also supported
-when the `sn76496` feature is enabled. Other effect chips and invalid clocks
-are reported asynchronously as `PlaybackEvent::EffectError`. This limit is
-specific to effects, not song playback.
+writes. Supported chips and their features are listed below. Unsupported or
+disabled chips, invalid clocks, and initialization failures are reported
+asynchronously as `PlaybackEvent::EffectError`. These restrictions are specific
+to effects, not song playback.
 
 ```rust,no_run
 use chipstream_bevy::{
@@ -254,6 +254,9 @@ fn schedule_effect(
 `replace_effect_writes` replaces pending writes without resetting the chip.
 A write for a different chip rejects the whole batch via `EffectError`, leaving
 existing pending writes unchanged. ROM / RAM transfers are not yet exposed.
+All write specifications are available through `chipstream_bevy::chip_specs`,
+for example `chip_specs::Ay8910Spec`; construct the corresponding
+`ChipRegisterWrite` variant for the chosen chip.
 
 For example, with `chipstream-bevy`'s `sn76496` feature enabled:
 
@@ -278,6 +281,34 @@ if let Err(error) = audio.write_effect(chip, writes) {
 # Ok(())
 # }
 ```
+
+#### Effect chip support
+
+| Chip | `Chip` variant | `chipstream-bevy` feature | Notes |
+| --- | --- | --- | --- |
+| YM2151, YM2413, YM2612, YM2203 | `Ym2151`, `Ym2413`, `Ym2612`, `Ym2203` | None | YM2612 register-driven DAC is available. |
+| YM2608, YM2610B | `Ym2608`, `Ym2610b` | None | External-memory ADPCM cannot be loaded. |
+| YM3526, YM3812, Y8950 | `Ym3526`, `Ym3812`, `Y8950` | None | Y8950 external-memory ADPCM cannot be loaded. |
+| YMF262, YMF278B | `Ymf262`, `Ymf278b` | None | YMF262 auxiliary outputs are mixed into stereo; YMF278B uses its final stereo mix and has no external sample memory. |
+| AY-3-8910 | `Ay8910` | `ay8910` | Three outputs are mixed centrally at one-third level each. |
+| Game Boy DMG | `GbDmg` | `gb_dmg` | |
+| HuC6280 | `Huc6280` | `huc6280` | Internal waveform and direct data writes are available. |
+| Konami SCC | `K051649` | `k051649` | Internal waveform writes are available. |
+| Atari Lynx Mikey | `Mikey` | `mikey` | |
+| NES APU | `NesApu` | `nes_apu` | Register-driven DAC is available; DMC sample RAM is not loaded, and FDS expansion is not supported. |
+| POKEY | `Pokey` | `pokey` | Initialize SKCTL (register 15) as required, e.g. value 3 for normal operation. |
+| SAA1099 | `Saa1099` | `saa1099` | |
+| SN76489 | `Sn76489` | `sn76496` | Default mono routing: Game Gear stereo mask writes do not enable stereo. |
+| Virtual Boy VSU | `Vsu` | `vsu` | Internal waveform writes are available. |
+| WonderSwan | `WonderSwan` | `wonderswan` | Internal waveform writes are available. |
+| YMF271 | `Ymf271` | `ymf271` | FM is available; external PCM memory is not loaded. Only the first stereo output pair is mixed. |
+
+PCM-only chips and bulk ROM/RAM transfers are not supported by the effect API.
+This does not prevent internal wave RAM or register-driven DAC writes listed
+above. Output levels vary by chip; use effect gain to balance them. Some chips
+generate samples at several MHz, so effect voices can use substantial CPU and
+temporary memory. A chip whose native sample rate changes during playback
+reports an `EffectError`.
 
 Effect sample-rate conversion favors low latency: it averages native samples
 within each output frame when downsampling and holds the last sample when
@@ -508,7 +539,7 @@ workspace profiles are unchanged.
 | `stop(channel)` | Stop rendering a song. |
 | `crossfade(outgoing, incoming, gain, duration_frames)` | Crossfade without stopping the outgoing song. |
 | `crossfade_and_stop(outgoing, incoming, gain, duration_frames)` | Crossfade, then stop the outgoing song. |
-| `create_effect(chip, clock, gain)` | Create an independent YM2151 or feature-enabled SN76489 effect chip. |
+| `create_effect(chip, clock, gain)` | Create a supported independent effect chip. |
 | `write_effect(channel, writes)` | Schedule typed register writes for an effect chip. |
 | `replace_effect_writes(channel, writes)` | Atomically replace pending effect writes. |
 | `set_effect_gain(channel, gain, duration_frames)` | Fade an effect chip to the target gain. |
@@ -562,15 +593,27 @@ workspace profiles are unchanged.
 | `PlaybackEvent` | Song events `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | `AudioError`, `Gain`, `NativeEffect`, `StereoBalance`, `StereoBlock`, `StereoEffect`, `SampleRate`. |
 | Sequencer re-exports | `Chip`, `Instance`, `NativeOutput`, `EffectId`, `OutputGroupId`. |
-| Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`, `PsgSpec`. |
+| Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`, `PsgSpec`, and all chip specs in `chip_specs`. |
 
 ## Cargo Features
 
-`chipstream-bevy` provides the following optional feature:
+`chipstream-bevy` provides the following optional effect chip features. Each
+also enables its corresponding `chipstream` backend:
 
 | Feature | Purpose |
 | --- | --- |
-| `sn76496` | Enable the SN76489 effect chip and its `chipstream` backend. |
+| `ay8910` | AY-3-8910. |
+| `gb_dmg` | Game Boy DMG. |
+| `huc6280` | HuC6280. |
+| `k051649` | Konami SCC. |
+| `mikey` | Atari Lynx Mikey. |
+| `nes_apu` | NES APU. |
+| `pokey` | POKEY. |
+| `saa1099` | SAA1099. |
+| `sn76496` | SN76489. |
+| `vsu` | Virtual Boy VSU. |
+| `wonderswan` | WonderSwan. |
+| `ymf271` | YMF271. |
 
 ```toml
 [dependencies]
@@ -590,17 +633,35 @@ VGM support and YMFM chips are available without additional features. Other
 | Features | Chip backends |
 | --- | --- |
 | `ay8910` | AY-3-8910 / 8912 / 8913 |
-| `c140`, `c352` | C140 / ASIC219, C352 |
-| `es5503`, `es550x` | ES5503, ES5505 / ES5506 |
-| `ga20`, `gb_dmg`, `huc6280` | Irem GA20, Game Boy DMG, HuC6280 PSG |
-| `k051649`, `k053260`, `k054539` | Konami SCC / SCC+, K053260, K054539 |
-| `mikey`, `multipcm` | Atari Lynx Mikey, Yamaha MultiPCM |
-| `nes_apu`, `nes_fds` | NES APU, FDS expansion audio (`nes_fds` also enables `nes_apu`) |
-| `okim6295`, `pokey`, `qsound` | OKIM6295, POKEY, QSound |
-| `pwm`, `rf5c` | PWM, RF5C68 / RF5C164 |
-| `saa1099`, `scsp`, `segapcm`, `sn76496` | SAA1099, SCSP, SegaPCM, SN76489 / SN76496 / T6W28 |
-| `upd7759`, `vsu`, `wonderswan` | uPD7759, Virtual Boy VSU, WonderSwan |
-| `x1010`, `ymf271`, `ymz280b` | Seta X1-010, Yamaha YMF271, Yamaha YMZ280B |
+| `c140` | C140 / ASIC219 |
+| `c352` | C352 |
+| `es5503` | ES5503 |
+| `es550x` | ES5505 / ES5506 |
+| `ga20` | Irem GA20 |
+| `gb_dmg` | Game Boy DMG |
+| `huc6280` | HuC6280 PSG |
+| `k051649` | Konami SCC / SCC+ |
+| `k053260` | K053260 |
+| `k054539` | K054539 |
+| `mikey` | Atari Lynx Mikey |
+| `multipcm` | Yamaha MultiPCM |
+| `nes_apu` | NES APU |
+| `nes_fds` | FDS expansion audio (also enables `nes_apu`) |
+| `okim6295` | OKIM6295 |
+| `pokey` | POKEY |
+| `qsound` | QSound |
+| `pwm` | PWM |
+| `rf5c` | RF5C68 / RF5C164 |
+| `saa1099` | SAA1099 |
+| `scsp` | SCSP |
+| `segapcm` | SegaPCM |
+| `sn76496` | SN76489 / SN76496 / T6W28 |
+| `upd7759` | uPD7759 |
+| `vsu` | Virtual Boy VSU |
+| `wonderswan` | WonderSwan |
+| `x1010` | Seta X1-010 |
+| `ymf271` | Yamaha YMF271 |
+| `ymz280b` | Yamaha YMZ280B |
 
 Enable the desired features through a direct dependency on `chipstream` from
 the same source as `chipstream-bevy`. For example, with sibling checkouts:
@@ -611,8 +672,8 @@ chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
 chipstream = { path = "../chipstream/crates/chipstream", features = ["sn76496"] }
 ```
 
-Cargo unifies these dependency features for song playback. To use SN76489 as
-an effect chip, enable `sn76496` on `chipstream-bevy` itself.
+Cargo unifies these dependency features for song playback. To use an optional
+chip as an effect, enable its feature on `chipstream-bevy` itself.
 `chipstream` also offers `s98` and
 `xgm` format features, but enabling them does not add S98 or XGM playback to
 the `chipstream-bevy` API. See the [chipstream Cargo feature
