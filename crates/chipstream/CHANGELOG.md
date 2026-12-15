@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `TimelineMixer` for mixing aligned PCM channels with scheduled gain
+  automation, plus `GainRamp` and ramped mixing methods on `StereoMixer`.
 - Update `ymfm-sys` to v0.6.0.
 
 ## v0.7.0
