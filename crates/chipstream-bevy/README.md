@@ -1,10 +1,10 @@
 # chipstream-bevy
 
 `chipstream-bevy` integrates chipstream playback with Bevy. It loads VGM and
-MDX songs, plus feature-enabled XGM v1 and S98 songs, mixes multiple song
-instances and independent effect chips,
-and produces one audio stream. Sequencing and mixing run on a render worker;
-native output uses Bevy Audio, and browser output uses an AudioWorklet.
+MDX songs, plus feature-enabled XGM v1 and S98 songs, and mixes multiple song
+instances and independent effect chips into one audio stream. Sequencing and
+mixing run on a render worker; native output uses Bevy Audio, and browser
+output uses an AudioWorklet.
 
 ## Contents
 
@@ -29,8 +29,8 @@ bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_
 chipstream-bevy = { path = "crates/chipstream-bevy" }
 ```
 
-Add `ChipstreamPlugin` after Bevy's asset and audio plugins. This example reads
-an uncompressed VGM, starts playback, and reports asynchronous events:
+Add [`ChipstreamPlugin`] after Bevy's asset and audio plugins. This example
+reads an uncompressed VGM, starts playback, and reports asynchronous events:
 
 ```rust,no_run
 use std::{error::Error, fs};
@@ -88,7 +88,8 @@ bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
 chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
 ```
 
-Insert a `WebAudio` non-send resource before the plugin:
+Insert a [`WebAudio`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
+non-send resource before the plugin:
 
 ```rust,ignore
 let audio = WebAudio::new();
@@ -104,21 +105,23 @@ Call `audio.start()` directly from a browser user-gesture handler, not from a
 later Bevy update. `start()` starts or resumes output; `pause()` preserves
 queued audio. `shutdown()` permanently stops this handle and its worker
 without blocking. Create a new application and handle to restart after
-shutdown. Dropping the `Chipstream` resource also stops the worker.
+shutdown. Dropping the [`Chipstream`] resource also stops the worker.
 
 Initialization is asynchronous: successful `start()` only means initialization
-was requested. Poll both `WebAudio::try_error()` and `Chipstream::try_event()`.
+was requested. Poll both
+[`WebAudio::try_error()`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
+and [`Chipstream::try_event`].
 An initialization error after the worklet has taken the PCM queue requires a
 new application and handle. See [Timing & Limitations](#timing--limitations)
 for build and deployment requirements.
 
 ## Asset Loading
 
-`ChipstreamPlugin` registers `ChipSong` and its loaders with Bevy's
+[`ChipstreamPlugin`] registers [`ChipSong`] and its loaders with Bevy's
 `AssetServer`. The supported extensions are `.vgm`, `.mdx`, and `.MDX`.
 With the `xgm` feature, `.xgm` and `.XGM` are also supported; with `s98`,
-`.s98` and `.S98` are supported.
-Loading is asynchronous; wait for the asset and handle `LoadState::Failed`.
+`.s98` and `.S98` are supported. Loading is asynchronous; wait for the asset
+and handle `LoadState::Failed`.
 
 The following is the loading and playback portion of
 [`mdx_asset_loading`](examples/mdx_asset_loading.rs):
@@ -179,34 +182,39 @@ asset source. Missing, unreadable, or invalid referenced PDX data fails the MDX
 load. PDX is tracked as a loader dependency; processed deployments must include
 it alongside the MDX. Already playing instances retain their original bytes.
 
-For application-supplied bytes, use `ChipSong::vgm(bytes)`,
-`ChipSong::vgm_with_options(bytes, options)`, or
-`ChipSong::mdx(mdx_bytes, Some(pdx_bytes.into()))`. Passing `None` for PDX
+For application-supplied bytes, use [`ChipSong::vgm`],
+[`ChipSong::vgm_with_options`], or [`ChipSong::mdx`]. Passing `None` for PDX
 disables PCM even when the MDX names a PDX. With the corresponding feature,
-`ChipSong::xgm(bytes)` and `ChipSong::s98(bytes)` are also available, along
-with `xgm_with_options` and `s98_with_options`. Options apply separately to
+[`ChipSong::xgm`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm)
+and [`ChipSong::s98`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.s98)
+are also available, along with
+[`xgm_with_options`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm_with_options)
+and [`s98_with_options`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.s98_with_options).
+Options apply separately to
 each playback instance. Asset-loaded songs use default options; construct a
 song from bytes to select other options. VGM, XGM and S98 data are parsed on
-the render Worker, and invalid data is reported as `PlaybackEvent::Error`.
+the render Worker, and invalid data is reported as [`PlaybackEvent::Error`].
 VGZ decompression is the caller's responsibility.
 
 XGM support is for v1; the `xgm` feature also enables the SN76496 backend
 needed for XGM PSG playback. S98 support covers v1–v3 and depends on the
 backends and device types supported by `chipstream`. AY-family S98 playback
 requires an explicitly registered chip factory; enabling `ay8910` alone does
-not register one. Configure factories using `play_configured_with_factories`.
+not register one. Configure factories using
+[`play_configured_with_factories`](Chipstream::play_configured_with_factories).
 
-YMFM chips are available by default. This plugin enables `mdx` and `okim6258`;
-other optional backends require enabling the corresponding `chipstream`
-feature through a direct dependency from the same source, for example
-`sn76496`. Disabled or unsupported backends have the limitations described in
-the chipstream documentation.
+YMFM chips are available by default. This plugin enables `mdx` and `okim6258`.
+Other backends can be enabled through `chipstream-bevy` features or a direct
+`chipstream` dependency, as described in [Cargo Features](#cargo-features).
+Disabled or unsupported backends have the limitations described in the
+chipstream documentation.
 
 ## Playback API
 
-The plugin inserts a `Chipstream` resource. `play` returns a `SongChannel` for
-one song instance, not a sound-chip channel. Each operation queues a command;
-successful queueing does not mean the Worker has completed it.
+The plugin inserts a [`Chipstream`] resource. [`play`](Chipstream::play)
+returns a [`SongChannel`] for one song instance, not a sound-chip channel.
+Each operation queues a command; successful queueing does not mean the Worker
+has completed it.
 
 ```rust,no_run
 use chipstream_bevy::{ChipSong, Chipstream, ControlError, SongChannel};
@@ -227,11 +235,12 @@ fn transition(
 }
 ```
 
-At 48 kHz, 4,800 output frames represent 100 ms. `crossfade` does not stop the
-outgoing song; `crossfade_and_stop` stops it after the fade, rounded up to a
-render-block boundary. A scheduled stop is not cancelled by a later gain
-change. See [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for a
-complete application.
+At 48 kHz, 4,800 output frames represent 100 ms.
+[`crossfade`](Chipstream::crossfade) does not stop the outgoing song;
+[`crossfade_and_stop`](Chipstream::crossfade_and_stop) stops it after the fade,
+rounded up to a render-block boundary. A scheduled stop is not cancelled by a
+later gain change. See
+[`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for a complete application.
 
 ### Consecutive playback
 
@@ -288,15 +297,16 @@ fn schedule_next(
 In the application, poll the returned receiver with `try_recv()` in a Bevy
 system. Once the first frame arrives, call `schedule_next` with a preloaded
 song. Use `gap_frames = 0` for no added silence, or `48_000` for one second.
-Handle a disconnected receiver and drain `try_event()` for asynchronous
+Handle a disconnected receiver and drain [`try_event`](Chipstream::try_event) for asynchronous
 initialization and scheduling errors. A queued command is not confirmation:
-`Scheduled` reports successful preparation, `Started` reports that rendering
-has reached the start, and `Finished` reports that rendering ended. If the
-first song fails to initialize, it may never send its origin.
+[`Scheduled`](PlaybackEvent::Scheduled) reports successful preparation,
+[`Started`](PlaybackEvent::Started) reports that rendering has reached the
+start, and [`Finished`](PlaybackEvent::Finished) reports that rendering ended.
+If the first song fails to initialize, it may never send its origin.
 
 The target must still be in the future when the Worker processes the command,
 and no more than `i32::MAX` frames ahead on the wrapping timeline; otherwise
-`PlaybackEvent::Error` reports the missed or invalid deadline. Schedule early
+[`PlaybackEvent::Error`] reports the missed or invalid deadline. Schedule early
 enough for command processing and song initialization. Waiting for `Finished`
 before scheduling cannot guarantee gapless playback. For an unknown or
 unbounded duration, choose an explicit stop or transition policy instead of
@@ -307,14 +317,15 @@ This schedules rendering, not the instant audio reaches a device. Queued audio,
 underruns, and device latency affect audible timing; see
 [Render and output timing](#render-and-output-timing). Gain and crossfade
 commands on a waiting song take effect on the mixer timeline when processed,
-not automatically at its scheduled start. `stop` cancels a waiting song.
+not automatically at its scheduled start. [`stop`](Chipstream::stop) cancels
+a waiting song.
 
 ### Independent effect chips
 
 The generic effect API creates an independent chip and schedules typed register
 writes. Supported chips and their features are listed below. Unsupported or
 disabled chips, invalid clocks, and initialization failures are reported
-asynchronously as `PlaybackEvent::EffectError`. These restrictions are specific
+asynchronously as [`PlaybackEvent::EffectError`]. These restrictions are specific
 to effects, not song playback.
 
 ```rust,no_run
@@ -340,12 +351,11 @@ fn schedule_effect(
 }
 ```
 
-`replace_effect_writes` replaces pending writes without resetting the chip.
-A write for a different chip rejects the whole batch via `EffectError`, leaving
-existing pending writes unchanged. ROM / RAM transfers are not yet exposed.
-All write specifications are available through `chipstream_bevy::chip_specs`,
-for example `chip_specs::Ay8910Spec`; construct the corresponding
-`ChipRegisterWrite` variant for the chosen chip.
+A write for a different chip rejects the whole batch via
+[`EffectError`](PlaybackEvent::EffectError), leaving
+existing pending writes unchanged. All write specifications are available
+through `chipstream_bevy::chip_specs`, for example `chip_specs::Ay8910Spec`;
+construct the corresponding [`ChipRegisterWrite`] variant for the chosen chip.
 
 For example, with `chipstream-bevy`'s `sn76496` feature enabled:
 
@@ -397,7 +407,7 @@ This does not prevent internal wave RAM or register-driven DAC writes listed
 above. Output levels vary by chip; use effect gain to balance them. Some chips
 generate samples at several MHz, so effect voices can use substantial CPU and
 temporary memory. A chip whose native sample rate changes during playback
-reports an `EffectError`.
+reports an [`EffectError`](PlaybackEvent::EffectError).
 
 Effect sample-rate conversion favors low latency: it averages native samples
 within each output frame when downsampling and holds the last sample when
@@ -409,40 +419,45 @@ running at 3.072 MHz produces one native sample per output frame.
 
 Write offsets are relative to the next unrendered frame when the Worker
 processes the command, not device time. Equal offsets preserve insertion order,
-including across calls handled in the same block. `replace_effect_writes` replaces
-pending writes without resetting the chip; `set_effect_gain` changes gain and
-`stop_effect` removes the chip and its pending writes. The complete
+including across calls handled in the same block.
+[`replace_effect_writes`](Chipstream::replace_effect_writes) replaces pending
+writes without resetting the chip; [`set_effect_gain`](Chipstream::set_effect_gain)
+changes gain and [`stop_effect`](Chipstream::stop_effect) removes the chip and
+its pending writes. The complete
 [`vgm_ym2151_effects`](examples/vgm_ym2151_effects.rs) example constructs
 register writes for two effects.
 
 ### Events and errors
 
-Drain `try_event()` regularly, as in [Getting Started](#native): the event
-queue is unbounded. `PlaybackEvent::Started` confirms an immediate song was
-initialized or a scheduled song began rendering; `Scheduled` confirms
-preparation of a scheduled song. `Error` reports song or Worker failures. Effect operations use the
-`EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`,
-and `EffectError` variants. Events describe rendering, not when sound reaches
-the device.
+Drain [`try_event`](Chipstream::try_event) regularly, as in
+[Getting Started](#native): the event queue is unbounded.
+[`PlaybackEvent::Started`] confirms an immediate song was initialized or a
+scheduled song began rendering; [`Scheduled`](PlaybackEvent::Scheduled)
+confirms its preparation. [`Error`](PlaybackEvent::Error) reports song or
+Worker failures. Effect operations use
+the `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`,
+`EffectStopped`, and `EffectError` variants. Events describe rendering, not
+when sound reaches the device.
 
-The command queue is bounded. An immediate `ControlError::QueueFull` means the
+The command queue is bounded. An immediate [`ControlError::QueueFull`] means the
 command was not queued; retry when appropriate. Other immediate errors include
 invalid gains and a disconnected Worker. Worker-side failures are reported
 asynchronously through events.
 
 ## Sequencer API
 
-`play_configured` runs a closure before the song's first render.
-`play_configured_with_factories` additionally configures chip factories before
-the sequencer constructs its chips. `with_sequencer` queues a later operation
-and returns a `SequencerOperationId`; check
-`PlaybackEvent::SequencerOperationFinished` for its result. An operation that
+[`play_configured`](Chipstream::play_configured) runs a closure before the
+song's first render. [`play_configured_with_factories`](Chipstream::play_configured_with_factories)
+additionally configures chip factories before the sequencer constructs its
+chips. [`with_sequencer`](Chipstream::with_sequencer) queues a later operation
+and returns a [`SequencerOperationId`]; check
+[`PlaybackEvent::SequencerOperationFinished`] for its result. An operation that
 returns an error does not roll back earlier changes. Initial configuration
-failures prevent playback and arrive as `PlaybackEvent::Error`.
+failures prevent playback and arrive as [`PlaybackEvent::Error`].
 
 ### Channel mute and write filters
 
-The closure receives `SequencerAccess`. For example, filter YM2151 channel 1
+The closure receives [`SequencerAccess`]. For example, filter YM2151 channel 1
 key-on writes:
 
 ```rust,no_run
@@ -467,16 +482,21 @@ observers and state trackers receive the original writes. The complete
 [`vgm_channel_mute`](examples/vgm_channel_mute.rs) example changes the filter
 during playback.
 
-Alternatively, install a `ChannelMutePolicy` with `set_channel_mute`. For chips
+Alternatively, install a
+[`ChannelMutePolicy`](chipstream::sequencer::channel_mute::ChannelMutePolicy)
+with [`set_channel_mute`](SequencerAccess::set_channel_mute). For chips
 that require a native output mask, register `MutedChip` backends with
-`play_configured_with_factories` before constructing the sequencer. There is no
-general per-channel mute/solo state API yet.
+[`play_configured_with_factories`](Chipstream::play_configured_with_factories)
+before constructing the sequencer. There is no general per-channel mute/solo
+state API yet.
 
 ### Native outputs and effects
 
-`output_layout` describes a chip's native outputs. `set_output_gains` and
-`set_output_pan` adjust their mix. An output effect runs before gain and stereo
-routing; a group effect runs after grouped outputs are routed.
+[`output_layout`](SequencerAccess::output_layout) describes a chip's native
+outputs. [`set_output_gains`](SequencerAccess::set_output_gains) and
+[`set_output_pan`](SequencerAccess::set_output_pan) adjust their mix. An
+output effect runs before gain and stereo routing; a group effect runs after
+grouped outputs are routed.
 
 ```rust,no_run
 use chipstream_bevy::{Chip, ChipSong, Chipstream, ControlError, Gain, Instance, SongChannel, StereoBalance};
@@ -495,24 +515,32 @@ fn play_with_effects(audio: &mut Chipstream, song: &ChipSong) -> Result<SongChan
 ```
 
 This example expects a primary YM2151 with two native outputs. Use
-`effect_mut`, `move_effect`, `remove_effect`, and `remove_output_group` to
-manage installed effects. `EffectId<T>` and `OutputGroupId` belong to the
-sequencer that created them. The complete
+[`effect_mut`](SequencerAccess::effect_mut),
+[`move_effect`](SequencerAccess::move_effect),
+[`remove_effect`](SequencerAccess::remove_effect), and
+[`remove_output_group`](SequencerAccess::remove_output_group) to manage
+installed effects. [`EffectId`] and [`OutputGroupId`] belong to the sequencer
+that created them. The complete
 [`vgm_native_effects`](examples/vgm_native_effects.rs) example hands an effect
 ID back to the application and changes it later.
 
-Custom `NativeEffect` and `StereoEffect` implementations must clone processing
+Custom [`NativeEffect`] and [`StereoEffect`] implementations must clone processing
 state independently. Effects run at the native chip rate; tails are truncated
 at the source's end. Changes affect newly captured PCM, not queued audio or
 resampler history.
 
 ### Callbacks and state tracking
 
-Register `on_write`, `on_state_change`, `track_state`, and
-`track_state_with_voice_clocks` before rendering, via `play_configured`.
-Otherwise they return `SequencerAlreadyStarted`. State-only callbacks may drop
-events on overflow; check `take_state_event_overflow`. Add `soundlog` from the
-same source as a direct dependency for tracker types and other typed writes.
+Register [`on_write`](SequencerAccess::on_write),
+[`on_state_change`](SequencerAccess::on_state_change),
+[`track_state`](SequencerAccess::track_state), and
+[`track_state_with_voice_clocks`](SequencerAccess::track_state_with_voice_clocks)
+before rendering, via [`play_configured`](Chipstream::play_configured).
+Otherwise they return [`SequencerAlreadyStarted`]. State-only callbacks may
+drop events on overflow; check
+[`take_state_event_overflow`](SequencerAccess::take_state_event_overflow). Add
+`soundlog` from the same source as a direct dependency for tracker types and
+other typed writes.
 
 Closures sent to the Worker must be `Send + 'static`. Operations, filters,
 callbacks, and effects run on the shared render Worker and must not block or
@@ -527,7 +555,7 @@ PCM queue. Commands apply to audio not yet rendered; already queued PCM cannot
 be changed. Queue depth is not a device-latency guarantee. Underruns insert
 silence.
 
-`PlaybackClock` compares frames delivered to the output decoder against Bevy
+[`PlaybackClock`] compares frames delivered to the output decoder against Bevy
 `Time<Virtual>`; it does not observe the hardware playback clock. For example:
 
 ```rust,no_run
@@ -546,21 +574,25 @@ fn report_clock(clock: Res<PlaybackClock>) {
 }
 ```
 
-On native targets, optional `set_sync_enabled(true)` adjusts the entire output
-speed by at most 1%, changing pitch; it cannot guarantee screen or device
-synchronization. Pausing virtual time also pauses output while sync is enabled;
-disabling sync releases a pause made by the plugin. Web supports observation,
-not speed correction. See [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs)
-for an example with `--sync`.
+On native targets, optional
+[`set_sync_enabled(true)`](PlaybackClock::set_sync_enabled) adjusts the entire
+output speed by at most 1%, changing pitch; it cannot guarantee screen or
+device synchronization. Pausing virtual time also pauses output while sync is
+enabled; disabling sync releases a pause made by the plugin. Web supports
+observation, not speed correction. See
+[`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for an example with
+`--sync`.
 
-During successful `play_configured`, `SequencerAccess::output_frame()` is the
+During successful [`play_configured`](Chipstream::play_configured),
+[`SequencerAccess::output_frame`] is the
 song's first frame on the shared mixer timeline. Add an event's sequencer frame
 to that origin with wrapping arithmetic and compare it with
-`PlaybackClock::output_frames()`. The latter excludes underrun silence and
+[`PlaybackClock::output_frames`]. The latter excludes underrun silence and
 device latency. These 32-bit counters wrap; compare differences only within
 half the counter range. State and write events can arrive before audible output.
 
-Song-level pause and seek are not exposed by this plugin. `WebAudio::pause`
+Song-level pause and seek are not exposed by this plugin.
+[`WebAudio::pause`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
 pauses the entire browser output, not an individual song. The native output
 path allocates and uses standard channels, so it is not real-time safe. A
 device-free Rodio player test showed an initial stereo channel mismatch; its
@@ -570,8 +602,19 @@ effect on real devices has not been verified.
 
 The browser build requires WebAssembly atomics and shared memory, a rebuilt
 standard library, and an atomics-compatible C++ sysroot. Serve the page in a
-secure, cross-origin-isolated context with COOP/COEP headers. The browser must
-support Web Workers, shared WebAssembly memory, and AudioWorklet.
+secure, cross-origin-isolated context (HTTPS or localhost). For example, set
+these HTTP response headers on the page:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+With `require-corp`, cross-origin resources must permit loading through CORS
+or an appropriate `Cross-Origin-Resource-Policy` response header. Verify
+`window.crossOriginIsolated` is `true` in the browser.
+
+The browser must support Web Workers, shared WebAssembly memory, and AudioWorklet.
 `wasm_thread` starts a blob-backed module Worker and resolves the wasm-bindgen
 shim URL from the JavaScript stack; the deployment's CSP and bundler must
 permit this.
@@ -599,10 +642,10 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 | [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) | `cargo run -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm` | Crossfade, schedule effects, and observe the clock; optional `--sync`. |
 | [`vgm_offline_crossfade`](examples/vgm_offline_crossfade.rs) | `cargo run -p chipstream-bevy --example vgm_offline_crossfade -- first.vgm second.vgm` | Offline mixing with the underlying chipstream mixer, not the plugin; optional `--render-only`. |
 
-For faster native development playback, add `--profile bevy-dev` to `cargo
-run`. This optimizes workspace code at level 1 and external dependencies at
-level 3. The opt-in `bevy-dist` profile uses full optimization, LTO, one codegen
-unit, and stripped symbols. Both profiles take longer to build; regular
+For faster native development playback, add `--profile bevy-dev` to
+`cargo run`. This optimizes workspace code at level 1 and external dependencies
+at level 3. The opt-in `bevy-dist` profile uses full optimization, LTO, one
+codegen unit, and stripped symbols. Both profiles take longer to build; regular
 workspace profiles are unchanged.
 
 ## API Reference
@@ -611,83 +654,83 @@ workspace profiles are unchanged.
 
 | Type / method | Description |
 | --- | --- |
-| `ChipstreamPlugin` | Registers song assets, the render Worker, output, `Chipstream`, and `PlaybackClock`. |
-| `ChipSong` | VGM, MDX, or feature-enabled XGM / S98 song asset. |
-| `ChipSong::vgm(bytes)` | Construct from uncompressed VGM bytes. |
-| `ChipSong::vgm_with_options(bytes, options)` | Construct a VGM song with sequencer options. |
-| `ChipSong::mdx(mdx, pdx)` | Construct an MDX song with optional PDX bytes. |
-| `ChipSong::xgm(bytes)` / `xgm_with_options(bytes, options)` | Construct an XGM v1 song; requires `xgm`. |
-| `ChipSong::s98(bytes)` / `s98_with_options(bytes, options)` | Construct an S98 song; requires `s98`. |
-| `PlaybackOptions`, `VgmSequencerOptions`, `XgmSequencerOptions`, `S98SequencerOptions` | Playback options; XGM and S98 types require their respective features. |
+| [`ChipstreamPlugin`] | Registers song assets, the render Worker, output, [`Chipstream`], and [`PlaybackClock`]. |
+| [`ChipSong`] | VGM, MDX, or feature-enabled XGM / S98 song asset. |
+| [`ChipSong::vgm(bytes)`](ChipSong::vgm) | Construct from uncompressed VGM bytes. |
+| [`ChipSong::vgm_with_options(bytes, options)`](ChipSong::vgm_with_options) | Construct a VGM song with sequencer options. |
+| [`ChipSong::mdx(mdx, pdx)`](ChipSong::mdx) | Construct an MDX song with optional PDX bytes. |
+| [`ChipSong::xgm(bytes)`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm) / [`xgm_with_options(bytes, options)`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm_with_options) | Construct an XGM v1 song; requires `xgm`. |
+| [`ChipSong::s98(bytes)`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.s98) / [`s98_with_options(bytes, options)`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.s98_with_options) | Construct an S98 song; requires `s98`. |
+| [`PlaybackOptions`], [`VgmSequencerOptions`], [`XgmSequencerOptions`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.XgmSequencerOptions.html), [`S98SequencerOptions`](https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.S98SequencerOptions.html) | Playback options; XGM and S98 types require their respective features. |
 
 ### `Chipstream`
 
 | Method | Description |
 | --- | --- |
-| `play(song, gain)` | Queue another song instance. |
-| `play_configured(song, gain, configure)` | Configure its sequencer before rendering. |
-| `play_configured_with_factories(song, gain, factories, configure)` | Configure chip factories and the sequencer before rendering. |
-| `schedule_configured_with_factories(song, gain, frame, factories, configure)` | Prepare a song for a future mixer frame. |
-| `with_sequencer(channel, operation)` | Queue a sequencer operation and return its ID. |
-| `set_gain(channel, gain, duration_frames)` | Fade a song to the target gain. |
-| `stop(channel)` | Stop rendering a song. |
-| `crossfade(outgoing, incoming, gain, duration_frames)` | Crossfade without stopping the outgoing song. |
-| `crossfade_and_stop(outgoing, incoming, gain, duration_frames)` | Crossfade, then stop the outgoing song. |
-| `create_effect(chip, clock, gain)` | Create a supported independent effect chip. |
-| `write_effect(channel, writes)` | Schedule typed register writes for an effect chip. |
-| `replace_effect_writes(channel, writes)` | Atomically replace pending effect writes. |
-| `set_effect_gain(channel, gain, duration_frames)` | Fade an effect chip to the target gain. |
-| `stop_effect(channel)` | Remove an effect chip and its pending writes. |
-| `try_event()` | Receive one Worker event without blocking. |
+| [`play(song, gain)`](Chipstream::play) | Queue another song instance. |
+| [`play_configured(song, gain, configure)`](Chipstream::play_configured) | Configure its sequencer before rendering. |
+| [`play_configured_with_factories(song, gain, factories, configure)`](Chipstream::play_configured_with_factories) | Configure chip factories and the sequencer before rendering. |
+| [`schedule_configured_with_factories(song, gain, frame, factories, configure)`](Chipstream::schedule_configured_with_factories) | Prepare a song for a future mixer frame. |
+| [`with_sequencer(channel, operation)`](Chipstream::with_sequencer) | Queue a sequencer operation and return its ID. |
+| [`set_gain(channel, gain, duration_frames)`](Chipstream::set_gain) | Fade a song to the target gain. |
+| [`stop(channel)`](Chipstream::stop) | Stop rendering a song. |
+| [`crossfade(outgoing, incoming, gain, duration_frames)`](Chipstream::crossfade) | Crossfade without stopping the outgoing song. |
+| [`crossfade_and_stop(outgoing, incoming, gain, duration_frames)`](Chipstream::crossfade_and_stop) | Crossfade, then stop the outgoing song. |
+| [`create_effect(chip, clock, gain)`](Chipstream::create_effect) | Create a supported independent effect chip. |
+| [`write_effect(channel, writes)`](Chipstream::write_effect) | Schedule typed register writes for an effect chip. |
+| [`replace_effect_writes(channel, writes)`](Chipstream::replace_effect_writes) | Atomically replace pending effect writes. |
+| [`set_effect_gain(channel, gain, duration_frames)`](Chipstream::set_effect_gain) | Fade an effect chip to the target gain. |
+| [`stop_effect(channel)`](Chipstream::stop_effect) | Remove an effect chip and its pending writes. |
+| [`try_event()`](Chipstream::try_event) | Receive one Worker event without blocking. |
 
 ### `SequencerAccess`
 
 | Method | Description |
 | --- | --- |
-| `output_frame()` / `position_frames()` | Mixer operation position / sequencer output position. |
-| `chip_instances()` | List playable chip instances. |
-| `set_channel_mute(policy)` | Install or clear a mute policy. |
-| `set_chip_gain(chip, instance, gain)` | Set a chip instance's post-resampling gain. |
-| `output_layout(chip, instance)` | Get a chip's native output layout. |
-| `set_output_gains(chip, instance, gains)` | Set native output gains in layout order. |
-| `set_output_pan(chip, instance, output, pan)` | Set or clear an output pan. |
-| `add_output_effect(chip, instance, output, effect)` | Append an effect to a native output. |
-| `create_output_group(chip, instance, outputs)` | Group outputs for stereo effects. |
-| `remove_output_group(group)` | Remove a group and its effects. |
-| `add_group_effect(group, effect)` | Append a stereo group effect. |
-| `effect_mut(id)` / `remove_effect(id)` / `move_effect(id, position)` | Modify, remove, or reorder an effect. |
-| `filter_write(filter)` | Install a typed write filter. |
-| `on_write(callback)` / `on_state_change(callback)` | Install a write or state callback before rendering. |
-| `track_state(instance, clock)` | Enable a chip state tracker before rendering. |
-| `track_state_with_voice_clocks()` | Enable matching trackers using effective chip clocks before rendering. |
-| `take_state_event_overflow()` | Report and clear state-only callback overflow. |
+| [`output_frame()`](SequencerAccess::output_frame) / [`position_frames()`](SequencerAccess::position_frames) | Mixer operation position / sequencer output position. |
+| [`chip_instances()`](SequencerAccess::chip_instances) | List playable chip instances. |
+| [`set_channel_mute(policy)`](SequencerAccess::set_channel_mute) | Install or clear a mute policy. |
+| [`set_chip_gain(chip, instance, gain)`](SequencerAccess::set_chip_gain) | Set a chip instance's post-resampling gain. |
+| [`output_layout(chip, instance)`](SequencerAccess::output_layout) | Get a chip's native output layout. |
+| [`set_output_gains(chip, instance, gains)`](SequencerAccess::set_output_gains) | Set native output gains in layout order. |
+| [`set_output_pan(chip, instance, output, pan)`](SequencerAccess::set_output_pan) | Set or clear an output pan. |
+| [`add_output_effect(chip, instance, output, effect)`](SequencerAccess::add_output_effect) | Append an effect to a native output. |
+| [`create_output_group(chip, instance, outputs)`](SequencerAccess::create_output_group) | Group outputs for stereo effects. |
+| [`remove_output_group(group)`](SequencerAccess::remove_output_group) | Remove a group and its effects. |
+| [`add_group_effect(group, effect)`](SequencerAccess::add_group_effect) | Append a stereo group effect. |
+| [`effect_mut(id)`](SequencerAccess::effect_mut) / [`remove_effect(id)`](SequencerAccess::remove_effect) / [`move_effect(id, position)`](SequencerAccess::move_effect) | Modify, remove, or reorder an effect. |
+| [`filter_write(filter)`](SequencerAccess::filter_write) | Install a typed write filter. |
+| [`on_write(callback)`](SequencerAccess::on_write) / [`on_state_change(callback)`](SequencerAccess::on_state_change) | Install a write or state callback before rendering. |
+| [`track_state(instance, clock)`](SequencerAccess::track_state) | Enable a chip state tracker before rendering. |
+| [`track_state_with_voice_clocks()`](SequencerAccess::track_state_with_voice_clocks) | Enable matching trackers using effective chip clocks before rendering. |
+| [`take_state_event_overflow()`](SequencerAccess::take_state_event_overflow) | Report and clear state-only callback overflow. |
 
 ### Clock and Web output
 
 | Type / method | Description |
 | --- | --- |
-| `PlaybackClock::observation()` | Most recent `ClockObservation`, if available. |
-| `PlaybackClock::output_frames()` / `sample_rate()` | Frames delivered to output / mixer sample rate. |
-| `PlaybackClock::set_sync_enabled(enabled)` / `sync_enabled()` / `speed()` | Experimental correction control and state; native only. |
-| `ClockObservation` | `game_frames`, `source_frames`, `drift_frames`, `rendered_ahead`, and `underrun_frames`. |
-| `WebAudio::new()` | Create a Web output handle; Wasm only. |
-| `WebAudio::start()` / `pause()` | Start or resume / pause browser output. |
-| `WebAudio::shutdown()` / `try_error()` | Permanently stop output / retrieve an asynchronous failure. |
+| [`PlaybackClock::observation()`](PlaybackClock::observation) | Most recent [`ClockObservation`], if available. |
+| [`PlaybackClock::output_frames()`](PlaybackClock::output_frames) / [`sample_rate()`](PlaybackClock::sample_rate) | Frames delivered to output / mixer sample rate. |
+| [`PlaybackClock::set_sync_enabled(enabled)`](PlaybackClock::set_sync_enabled) / [`sync_enabled()`](PlaybackClock::sync_enabled) / [`speed()`](PlaybackClock::speed) | Experimental correction control and state; native only. |
+| [`ClockObservation`] | `game_frames`, `source_frames`, `drift_frames`, `rendered_ahead`, and `underrun_frames`. |
+| [`WebAudio::new()`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs) | Create a Web output handle; Wasm only. |
+| [`WebAudio::start()` / `pause()`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs) | Start or resume / pause browser output. |
+| [`WebAudio::shutdown()` / `try_error()`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs) | Permanently stop output / retrieve an asynchronous failure. |
 
 ### Identifiers, events, and re-exports
 
 | Type | Description |
 | --- | --- |
-| `SongChannel` | Identifies a song instance for the lifetime of a `Chipstream` resource. |
-| `EffectChannel` | Identifies an independent effect chip. |
-| `SequencerOperationId` | Identifies a queued sequencer operation. |
-| `SequencerOperationResult` | Result type returned from a sequencer operation. |
-| `SequencerAlreadyStarted` | A tracker or callback was configured after rendering began. |
-| `ControlError` | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, `OperationIdsExhausted`, or `EventQueuePoisoned`. |
-| `PlaybackEvent` | Song events `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
-| Audio re-exports | `AudioError`, `Gain`, `NativeEffect`, `StereoBalance`, `StereoBlock`, `StereoEffect`, `SampleRate`. |
-| Sequencer re-exports | `Chip`, `Instance`, `NativeOutput`, `EffectId`, `OutputGroupId`. |
-| Write re-exports | `ChipRegisterWrite`, `Ym2151Spec`, `PsgSpec`, and all chip specs in `chip_specs`. |
+| [`SongChannel`] | Identifies a song instance for the lifetime of a [`Chipstream`] resource. |
+| [`EffectChannel`] | Identifies an independent effect chip. |
+| [`SequencerOperationId`] | Identifies a queued sequencer operation. |
+| [`SequencerOperationResult`] | Result type returned from a sequencer operation. |
+| [`SequencerAlreadyStarted`] | A tracker or callback was configured after rendering began. |
+| [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, `OperationIdsExhausted`, or `EventQueuePoisoned`. |
+| [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
+| Audio re-exports | [`AudioError`], [`Gain`], [`NativeEffect`], [`StereoBalance`], [`StereoBlock`], [`StereoEffect`], [`SampleRate`]. |
+| Sequencer re-exports | [`Chip`], [`Instance`], [`NativeOutput`], [`EffectId`], [`OutputGroupId`]. |
+| Write re-exports | [`ChipRegisterWrite`], [`Ym2151Spec`], [`PsgSpec`], and all chip specs in [`chip_specs`]. |
 
 ## Cargo Features
 
@@ -736,7 +779,7 @@ It also enables the following features on its `chipstream` dependency:
 VGM support and YMFM chips are available without additional features. Other
 `chipstream` chip backends are optional:
 
-| Features | Chip backends |
+| Feature | Chip backends |
 | --- | --- |
 | `ay8910` | AY-3-8910 / 8912 / 8913 |
 | `c140` | C140 / ASIC219 |
@@ -781,9 +824,9 @@ chipstream = { path = "../chipstream/crates/chipstream", features = ["sn76496"] 
 Cargo unifies these dependency features for song playback. To use an optional
 chip as an effect, enable its feature on `chipstream-bevy` itself. For example,
 the `xgm` format feature enables the SN76496 backend for songs but does not
-enable `chipstream-bevy`'s `sn76496` effect feature. See the [chipstream Cargo feature
-reference](../chipstream/README.md#cargo-features) for backend sources,
-licenses, and format details.
+enable `chipstream-bevy`'s `sn76496` effect feature. See the
+[chipstream Cargo feature reference](../chipstream/README.md#cargo-features)
+for backend sources, licenses, and format details.
 
 ## License
 

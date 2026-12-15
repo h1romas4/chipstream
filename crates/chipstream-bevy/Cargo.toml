@@ -7,6 +7,9 @@ readme = "README.md"
 license = "BSD-3-Clause"
 repository = "https://github.com/h1romas4/chipstream"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 ay8910 = ["chipstream/ay8910"]
 gb_dmg = ["chipstream/gb_dmg"]
