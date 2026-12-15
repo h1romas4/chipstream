@@ -731,6 +731,7 @@ All rights reserved.
 
 The YMZ280B implementation is based on MAME's YMZ280B implementation, revision
 `367a7f677a86d4806b5f808978590de5463eb90a`.
+Sample-memory gating follows revision `3746a4a5772a35fbb07c616fc63a09a7f8344099`.
 Original MAME sources: `src/devices/sound/ymz280b.cpp` and `ymz280b.h`.
 
 ```text

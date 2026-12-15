@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Respect the YMZ280B external-memory enable bit during sample playback.
 - Add `TimelineMixer` for mixing aligned PCM channels with scheduled gain
   automation, plus `GainRamp` and ramped mixing methods on `StereoMixer`.
 - Update `ymfm-sys` to v0.6.0.

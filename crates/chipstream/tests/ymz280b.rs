@@ -19,7 +19,7 @@ fn setup(chip: &mut Ymz280b, mode: u8, stop: u8) {
         (0, 0xff),
         (2, 0xff),
         (3, 1),
-        (0xff, 0x90),
+        (0xff, 0xd0),
         (1, 0x81 | (mode << 5)),
     ] {
         write(chip, reg, value);
@@ -75,7 +75,7 @@ fn adpcm_loop_restores_decoder_state_across_chunks() {
         (0, 0xff),
         (2, 0xff),
         (3, 1),
-        (0xff, 0x80),
+        (0xff, 0xc0),
         (1, 0xb0),
     ] {
         write(&mut chip, reg, value);
@@ -102,7 +102,7 @@ fn pcm_loop_keyoff_and_global_enable() {
         (0, 0xff),
         (2, 0xff),
         (3, 8),
-        (0xff, 0x80),
+        (0xff, 0xc0),
         (1, 0xd1),
     ] {
         write(&mut chip, reg, value);
@@ -115,11 +115,43 @@ fn pcm_loop_keyoff_and_global_enable() {
     write(&mut chip, 0xff, 0);
     samples(&mut chip, 3);
     assert_eq!(samples(&mut chip, 1), [0, 0]);
-    write(&mut chip, 0xff, 0x80);
+    write(&mut chip, 0xff, 0xc0);
     assert_eq!(samples(&mut chip, 2), [0, 0, 4080, 4080]);
     write(&mut chip, 1, 0x51);
     samples(&mut chip, 3);
     assert_eq!(samples(&mut chip, 1), [0, 0]);
+}
+
+#[test]
+fn disabled_memory_reads_zero_and_decoder_keeps_advancing() {
+    for mode in [1, 2, 3] {
+        let rom = [0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0].repeat(4);
+        let zeros = vec![0; rom.len()];
+        let mut chip = Ymz280b::new(16_934_400).unwrap();
+        let mut reference = Ymz280b::new(16_934_400).unwrap();
+        chip.write_rom(0, &rom).unwrap();
+        reference.write_rom(0, &zeros).unwrap();
+        setup(&mut chip, mode, 24);
+        setup(&mut reference, mode, 24);
+        write(&mut chip, 0xff, 0x90);
+
+        assert_eq!(samples(&mut chip, 4), samples(&mut reference, 4));
+        let snapshot = chip.save_state().unwrap();
+        let disabled = samples(&mut chip, 4);
+        assert_eq!(disabled, samples(&mut reference, 4));
+        chip.restore_state(snapshot.as_ref()).unwrap();
+        assert_eq!(samples(&mut chip, 4), disabled);
+
+        write(&mut chip, 0xff, 0xd0);
+        reference.write_rom(0, &rom).unwrap();
+        assert_eq!(samples(&mut chip, 6), samples(&mut reference, 6));
+
+        write(&mut chip, 0xff, 0x90);
+        reference.write_rom(0, &zeros).unwrap();
+        assert_eq!(samples(&mut chip, 100), samples(&mut reference, 100));
+        assert_eq!(chip.read_status(), 1);
+        assert_eq!(reference.read_status(), 1);
+    }
 }
 
 #[test]
@@ -177,45 +209,45 @@ fn external_read_and_explicit_unsupported_operations() {
 
 #[test]
 fn vgm_dsp_bypass_writes_allow_pcm_playback() {
-    let mut builder = VgmBuilder::new();
-    builder.register_chip(Chip::Ymz280b, Instance::Primary, 16_934_400);
-    let mut data = Vec::new();
-    data.extend_from_slice(&512_u32.to_le_bytes());
-    data.extend_from_slice(&0_u32.to_le_bytes());
-    data.extend_from_slice(&[0x40; 512]);
-    builder.add_vgm_command(DataBlock {
-        marker: 0x66,
-        chip_instance: 0,
-        data_type: 0x86,
-        size: data.len() as u32,
-        data,
-    });
-    for (register, value) in [
-        (0x80, 0x88),
-        (0x81, 1),
-        (0x61, 1),
-        (0x62, 0xff),
-        (0x63, 0xff),
-        (0, 0xff),
-        (2, 0xff),
-        (3, 8),
-        (0xff, 0x80),
-        (1, 0xd1),
-    ] {
-        builder.add_chip_write(Instance::Primary, Ymz280bSpec { register, value });
-    }
-    builder.add_vgm_command(WaitSamples(500));
-    let document = builder.finalize();
-    let bytes: Vec<u8> = document.clone().try_into().unwrap();
-    for mut player in [
-        VgmSequencer::new(document, 44_100, 128, Default::default()).unwrap(),
-        VgmSequencer::from_vgm(bytes, 44_100, 128, Default::default()).unwrap(),
-    ] {
-        let first = player.render().unwrap().unwrap();
-        assert!(first.frames().iter().any(|frame| frame[0].abs() > 0.01));
-        let expected = 16320.0 / 32768.0;
-        assert!((first.frames()[80][0] - expected).abs() < 0.0001);
-        assert!((first.frames()[80][1] - expected).abs() < 0.0001);
+    for (control, expected) in [(0x80, 0.0), (0xc0, 16320.0 / 32768.0)] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymz280b, Instance::Primary, 16_934_400);
+        let mut data = Vec::new();
+        data.extend_from_slice(&512_u32.to_le_bytes());
+        data.extend_from_slice(&0_u32.to_le_bytes());
+        data.extend_from_slice(&[0x40; 512]);
+        builder.add_vgm_command(DataBlock {
+            marker: 0x66,
+            chip_instance: 0,
+            data_type: 0x86,
+            size: data.len() as u32,
+            data,
+        });
+        for (register, value) in [
+            (0x80, 0x88),
+            (0x81, 1),
+            (0x61, 1),
+            (0x62, 0xff),
+            (0x63, 0xff),
+            (0, 0xff),
+            (2, 0xff),
+            (3, 8),
+            (0xff, control),
+            (1, 0xd1),
+        ] {
+            builder.add_chip_write(Instance::Primary, Ymz280bSpec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(500));
+        let document = builder.finalize();
+        let bytes: Vec<u8> = document.clone().try_into().unwrap();
+        for mut player in [
+            VgmSequencer::new(document, 44_100, 128, Default::default()).unwrap(),
+            VgmSequencer::from_vgm(bytes, 44_100, 128, Default::default()).unwrap(),
+        ] {
+            let first = player.render().unwrap().unwrap();
+            assert!((first.frames()[80][0] - expected).abs() < 0.0001);
+            assert!((first.frames()[80][1] - expected).abs() < 0.0001);
+        }
     }
 }
 
@@ -242,7 +274,7 @@ fn vgm_secondary_rom_callbacks_and_checkpoint() {
         (0, 0xff),
         (2, 0xff),
         (3, 15),
-        (0xff, 0x80),
+        (0xff, 0xc0),
         (1, 0xd1),
     ] {
         builder.add_chip_write(Instance::Secondary, Ymz280bSpec { register, value });

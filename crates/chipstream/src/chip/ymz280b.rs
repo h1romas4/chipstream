@@ -1,5 +1,6 @@
 //! Based on MAME's YMZ280B implementation, revision
 //! `367a7f677a86d4806b5f808978590de5463eb90a`.
+//! Sample-memory gating follows revision `3746a4a5772a35fbb07c616fc63a09a7f8344099`.
 //! Copyright (c) Aaron Giles.
 //! See `THIRD_PARTY_NOTICES.md` for the license terms.
 
@@ -84,7 +85,7 @@ impl Voice {
         }
     }
 
-    fn next_sample(&mut self, rom: &[u8]) -> (i16, bool) {
+    fn next_sample(&mut self, rom: &[u8], external_enable: bool) -> (i16, bool) {
         if !self.playing {
             if self.ramp {
                 let value = i32::from(self.current);
@@ -99,9 +100,13 @@ impl Voice {
             return (0, false);
         }
         let read = |address: u32| -> u8 {
-            rom.get((address & 0xff_ffff) as usize)
-                .copied()
-                .unwrap_or(0)
+            if external_enable {
+                rom.get((address & 0xff_ffff) as usize)
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            }
         };
         let sample = match self.mode {
             1 => {
@@ -157,9 +162,10 @@ impl Voice {
 /// Yamaha YMZ280B eight-voice PCM/ADPCM generator.
 ///
 /// Sample memory is supplied via [`SoundChip::write_rom`]; unloaded addresses
-/// read as zero. DSP bypass settings are accepted, but DSP effects and external
-/// RAM writes are not emulated. End status is reported when the decoder reaches
-/// the end, without emulating an IRQ pin.
+/// read as zero. Disabling external memory also makes sample fetches read zero
+/// without stopping the decoder. DSP bypass settings are accepted, but DSP
+/// effects and external RAM writes are not emulated. End status is reported
+/// when the decoder reaches the end, without emulating an IRQ pin.
 /// The post-end decay is generated continuously across output blocks.
 #[derive(Clone)]
 pub struct Ymz280b {
@@ -337,7 +343,7 @@ impl Ymz280b {
             if voice.fraction >= 512 {
                 voice.fraction -= 512;
                 voice.previous = voice.current;
-                let (sample, ended) = voice.next_sample(&self.rom);
+                let (sample, ended) = voice.next_sample(&self.rom, self.external_enable);
                 voice.current = sample;
                 if ended {
                     self.status |= 1 << index;
@@ -354,7 +360,7 @@ impl Ymz280b {
             if voice.fraction >= 512 {
                 voice.fraction -= 512;
                 voice.previous = voice.current;
-                let (sample, ended) = voice.next_sample(&self.rom);
+                let (sample, ended) = voice.next_sample(&self.rom, self.external_enable);
                 voice.current = sample;
                 if ended {
                     self.status |= 1 << index;
