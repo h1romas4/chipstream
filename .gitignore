@@ -17,3 +17,4 @@
 !crates/chipstream/assets/vgm/*.vgm
 !crates/chipstream/assets/mdx/*.mdx
 !crates/chipstream/assets/mdx/*.pdx
+!crates/chipstream-bevy/assets/vgm/a-little-prelude.vgm
