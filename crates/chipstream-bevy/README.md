@@ -233,12 +233,81 @@ render-block boundary. A scheduled stop is not cancelled by a later gain
 change. See [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for a
 complete application.
 
-`schedule_configured_with_factories` prepares a song for an absolute wrapping
-mixer frame. The worker reports `Scheduled` after preparation and `Started`
-when rendering reaches that frame. The scheduled frame must still be in the
-future when the worker processes the command and at most `i32::MAX` frames
-ahead; otherwise the worker reports an error. See
-[Render and output timing](#render-and-output-timing) for timeline details.
+### Consecutive playback
+
+Prepare the next song before the current song ends and schedule it on the
+shared mixer timeline. For a finite current song, its start frame plus its
+duration is the next song's start frame for gapless rendering. Add a gap in
+48 kHz frames if desired.
+
+The following VGM example uses `chipstream` directly to measure the current
+song; add it as a direct dependency from the same source as
+`chipstream-bevy`. Run the duration scan before starting playback, not on the
+render Worker. The same bytes and options must be used for both measurement
+and playback.
+
+```rust,no_run
+use std::error::Error;
+use std::sync::mpsc::{self, Receiver};
+use chipstream::sequencer::{measure_vgm_duration_frames, PlaybackDuration};
+use chipstream_bevy::{ChipSong, Chipstream, ControlError, SongChannel, VgmSequencerOptions};
+
+const RATE: u32 = 48_000;
+
+fn start_first(
+    audio: &mut Chipstream,
+    vgm: &[u8],
+    options: VgmSequencerOptions,
+) -> Result<(SongChannel, u32, Receiver<u32>), Box<dyn Error>> {
+    let duration = match measure_vgm_duration_frames(vgm, RATE, options)? {
+        PlaybackDuration::Finite(frames) => frames,
+        PlaybackDuration::Unbounded => return Err("song loops indefinitely".into()),
+        PlaybackDuration::Unknown => return Err("song duration could not be determined".into()),
+    };
+    let song = ChipSong::vgm_with_options(vgm, options);
+    let (sender, origin) = mpsc::channel();
+    let channel = audio.play_configured(&song, 0.25, move |sequencer| {
+        sender.send(sequencer.output_frame())?;
+        Ok(())
+    })?;
+    Ok((channel, duration, origin))
+}
+
+fn schedule_next(
+    audio: &mut Chipstream,
+    next: &ChipSong,
+    first_frame: u32,
+    duration: u32,
+    gap_frames: u32,
+) -> Result<SongChannel, ControlError> {
+    let frame = first_frame.wrapping_add(duration).wrapping_add(gap_frames);
+    audio.schedule_configured_with_factories(next, 0.25, frame, |_| {}, |_| Ok(()))
+}
+```
+
+In the application, poll the returned receiver with `try_recv()` in a Bevy
+system. Once the first frame arrives, call `schedule_next` with a preloaded
+song. Use `gap_frames = 0` for no added silence, or `48_000` for one second.
+Handle a disconnected receiver and drain `try_event()` for asynchronous
+initialization and scheduling errors. A queued command is not confirmation:
+`Scheduled` reports successful preparation, `Started` reports that rendering
+has reached the start, and `Finished` reports that rendering ended. If the
+first song fails to initialize, it may never send its origin.
+
+The target must still be in the future when the Worker processes the command,
+and no more than `i32::MAX` frames ahead on the wrapping timeline; otherwise
+`PlaybackEvent::Error` reports the missed or invalid deadline. Schedule early
+enough for command processing and song initialization. Waiting for `Finished`
+before scheduling cannot guarantee gapless playback. For an unknown or
+unbounded duration, choose an explicit stop or transition policy instead of
+assuming an end frame. `chipstream` also provides duration scanners for MDX,
+XGM, and S98; use the corresponding playback options and input.
+
+This schedules rendering, not the instant audio reaches a device. Queued audio,
+underruns, and device latency affect audible timing; see
+[Render and output timing](#render-and-output-timing). Gain and crossfade
+commands on a waiting song take effect on the mixer timeline when processed,
+not automatically at its scheduled start. `stop` cancels a waiting song.
 
 ### Independent effect chips
 
