@@ -23,8 +23,10 @@ use bevy::{
         view::screenshot::{Screenshot, ScreenshotCaptured},
     },
 };
+use chipstream::sequencer::measure_vgm_duration_frames;
 use chipstream_bevy::{
     ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackClock, PlaybackEvent,
+    SongChannel, VgmSequencerOptions,
 };
 use soundlog::{
     chip::{Ym2151Spec, event::StateEvent},
@@ -36,6 +38,7 @@ const SAMPLE_RATE: f32 = 44_100.0;
 const WINDOW: f32 = 8.0;
 const SPEED: f32 = 1.8;
 const KEY_WIDTH: f32 = 0.48;
+const REPEAT_GAP_SECONDS: u32 = 20;
 const COLORS: [[f32; 3]; 8] = [
     [0.22, 0.95, 0.85],
     [0.26, 0.61, 1.0],
@@ -122,6 +125,20 @@ fn analyze_song() -> Result<Vec<Note>, Box<dyn Error>> {
 struct SongOrigin {
     frame: Arc<AtomicU32>,
     ready: Arc<AtomicBool>,
+}
+
+#[derive(Resource, Default)]
+struct RepeatPlayback {
+    period: Option<u32>,
+    current: Option<SongChannel>,
+    next: Option<(SongChannel, u32)>,
+    failed: bool,
+}
+
+fn repeat_period(duration: u32, rate: u32) -> Option<u32> {
+    rate.checked_mul(REPEAT_GAP_SECONDS)
+        .and_then(|gap| duration.checked_add(gap))
+        .filter(|&period| period <= i32::MAX as u32)
 }
 
 #[derive(Resource, Default)]
@@ -307,6 +324,8 @@ fn start_playback(
     mut audio: ResMut<Chipstream>,
     origin: Res<SongOrigin>,
     mut initial: ResMut<InitialRender>,
+    mut repeat: ResMut<RepeatPlayback>,
+    clock: Res<PlaybackClock>,
     time: Res<Time<Real>>,
     mut warned: Local<bool>,
 ) {
@@ -329,15 +348,95 @@ fn start_playback(
         return;
     }
     initial.song_queued = true;
+    let period = match measure_vgm_duration_frames(
+        SONG,
+        clock.sample_rate(),
+        VgmSequencerOptions::default(),
+    ) {
+        Ok(duration) => duration
+            .finite_frames()
+            .and_then(|frames| repeat_period(frames, clock.sample_rate())),
+        Err(error) => {
+            error!("could not measure song duration: {error}");
+            return;
+        }
+    };
+    let Some(period) = period else {
+        error!("song duration or repeat interval is outside the supported timeline");
+        return;
+    };
     let origin = origin.clone();
-    if let Err(error) = audio.play_configured(&ChipSong::vgm(SONG), 0.5, move |sequencer| {
+    match audio.play_configured(&ChipSong::vgm(SONG), 0.5, move |sequencer| {
         origin
             .frame
             .store(sequencer.output_frame(), Ordering::Relaxed);
         origin.ready.store(true, Ordering::Release);
         Ok(())
     }) {
-        error!("could not start song: {error}");
+        Ok(channel) => {
+            repeat.period = Some(period);
+            repeat.current = Some(channel);
+        }
+        Err(error) => error!("could not start song: {error}"),
+    }
+}
+
+fn repeat_playback(
+    mut audio: ResMut<Chipstream>,
+    origin: Res<SongOrigin>,
+    clock: Res<PlaybackClock>,
+    mut repeat: ResMut<RepeatPlayback>,
+) {
+    loop {
+        match audio.try_event() {
+            Ok(Some(PlaybackEvent::Error { channel, message })) => {
+                error!("playback failed: {message}");
+                if channel.is_none()
+                    || channel == repeat.current
+                    || repeat.next.is_some_and(|(next, _)| Some(next) == channel)
+                {
+                    repeat.failed = true;
+                    repeat.next = None;
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                error!("audio worker unavailable: {error}");
+                repeat.failed = true;
+                repeat.next = None;
+                break;
+            }
+        }
+    }
+    if repeat.failed || !origin.ready.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(period) = repeat.period else {
+        return;
+    };
+    if let Some((channel, frame)) = repeat.next
+        && clock.output_frames().wrapping_sub(frame) as i32 >= 0
+    {
+        origin.frame.store(frame, Ordering::Relaxed);
+        repeat.current = Some(channel);
+        repeat.next = None;
+    }
+    if repeat.next.is_none() {
+        let frame = origin.frame.load(Ordering::Relaxed).wrapping_add(period);
+        match audio.schedule_configured_with_factories(
+            &ChipSong::vgm(SONG),
+            0.5,
+            frame,
+            |_| {},
+            |_| Ok(()),
+        ) {
+            Ok(channel) => repeat.next = Some((channel, frame)),
+            Err(error) => {
+                error!("could not schedule song repeat: {error}");
+                repeat.failed = true;
+            }
+        }
     }
 }
 
@@ -346,6 +445,22 @@ struct SongNotes(Vec<Note>);
 
 fn note_is_active(note: &Note, now: f32, started: bool) -> bool {
     started && note.start as f32 / SAMPLE_RATE <= now && now < note.end as f32 / SAMPLE_RATE
+}
+
+fn note_offsets(note: &Note, now: f32) -> Option<(f32, f32)> {
+    let start = note.start as f32 / SAMPLE_RATE - now;
+    let end = note.end as f32 / SAMPLE_RATE - now;
+    (end > 0.0 && start < WINDOW && end > start).then_some((start.max(0.0), end.min(WINDOW)))
+}
+
+fn relative_seconds(frame: u32, origin: u32, rate: u32) -> f32 {
+    frame.wrapping_sub(origin) as i32 as f32 / rate as f32
+}
+
+fn visible_note(note: &Note, now: f32, next: Option<f32>) -> Option<((f32, f32), f32)> {
+    note_offsets(note, now)
+        .map(|offsets| (offsets, now))
+        .or_else(|| next.and_then(|next| note_offsets(note, next).map(|offsets| (offsets, next))))
 }
 
 fn pitch_x(pitch: u8) -> f32 {
@@ -359,7 +474,10 @@ fn pitch_x(pitch: u8) -> f32 {
 fn animate(
     clock: Res<PlaybackClock>,
     origin: Res<SongOrigin>,
+    repeat: Res<RepeatPlayback>,
     materials: Res<NoteMaterials>,
+    time: Res<Time<Real>>,
+    mut camera_start: Local<Option<f64>>,
     mut notes: Query<
         (
             &RollNote,
@@ -380,15 +498,14 @@ fn animate(
         0
     };
     let now = frames.max(0) as f32 / clock.sample_rate() as f32;
+    let next_now = repeat
+        .next
+        .map(|(_, frame)| relative_seconds(clock.output_frames(), frame, clock.sample_rate()));
     for (RollNote(note), mut transform, mut visibility, mut material) in &mut notes {
-        let start = note.start as f32 / SAMPLE_RATE - now;
-        let end = note.end as f32 / SAMPLE_RATE - now;
-        if end <= 0.0 || start >= WINDOW || end <= start {
+        let Some(((start, end), note_now)) = visible_note(note, now, next_now) else {
             *visibility = Visibility::Hidden;
             continue;
-        }
-        let start = start.max(0.0);
-        let end = end.min(WINDOW);
+        };
         *visibility = Visibility::Visible;
         transform.translation = Vec3::new(
             pitch_x(note.pitch),
@@ -396,7 +513,7 @@ fn animate(
             -(start + end) * SPEED / 2.0,
         );
         transform.scale = Vec3::new(KEY_WIDTH * 0.78, 0.34, (end - start) * SPEED);
-        let is_active = note_is_active(note, now, origin_ready && frames >= 0);
+        let is_active = note_is_active(note, note_now, origin_ready && frames >= 0);
         let desired = if is_active {
             &materials.active[usize::from(note.channel)]
         } else {
@@ -406,8 +523,12 @@ fn animate(
             material.0 = desired.clone();
         }
     }
+    if origin_ready && camera_start.is_none() {
+        *camera_start = Some(time.elapsed_secs_f64());
+    }
     for mut transform in &mut camera {
-        let angle = now * 0.12;
+        let elapsed = camera_start.map_or(0.0, |start| (time.elapsed_secs_f64() - start) as f32);
+        let angle = elapsed * 0.12;
         *transform = Transform::from_xyz(
             angle.sin() * 15.0,
             12.0 + (angle * 0.7).sin() * 3.0,
@@ -417,26 +538,13 @@ fn animate(
     }
 }
 
-fn events(audio: Res<Chipstream>) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(PlaybackEvent::Error { message, .. })) => error!("playback failed: {message}"),
-            Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(error) => {
-                error!("audio worker unavailable: {error}");
-                break;
-            }
-        }
-    }
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
     let notes = analyze_song()?;
     let mut app = App::new();
     app.insert_resource(ClearColor(Color::srgb(0.008, 0.016, 0.037)))
         .insert_resource(SongNotes(notes))
         .init_resource::<SongOrigin>()
+        .init_resource::<RepeatPlayback>()
         .init_resource::<InitialRender>()
         .add_plugins(DefaultPlugins)
         .insert_resource(NativeOutputConfig {
@@ -444,7 +552,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .add_plugins(ChipstreamPlugin)
         .add_systems(Startup, setup)
-        .add_systems(Update, (animate, events, start_playback));
+        .add_systems(Update, (start_playback, repeat_playback, animate).chain());
     app.sub_app_mut(RenderApp)
         .add_systems(ExtractSchedule, observe_render);
     app.run();
@@ -484,6 +592,35 @@ mod tests {
         assert!(note_is_active(&note, 1.0, true));
         assert!(note_is_active(&note, 1.99, true));
         assert!(!note_is_active(&note, 2.0, true));
+    }
+
+    #[test]
+    fn repeat_preview_connects_to_the_scheduled_timeline() {
+        let note = Note {
+            pitch: 60,
+            channel: 0,
+            start: 44_100,
+            end: 88_200,
+        };
+        let rate = 48_000;
+        let origin = u32::MAX - rate;
+        let duration = 10 * rate;
+        let period = repeat_period(duration, rate).unwrap();
+        assert_eq!(period - duration, 20 * rate);
+        assert_eq!(repeat_period(u32::MAX, rate), None);
+        let next = origin.wrapping_add(period);
+        let now = origin.wrapping_add(24 * rate);
+        let current_time = relative_seconds(now, origin, rate);
+        let next_time = relative_seconds(now, next, rate);
+        assert_eq!(
+            visible_note(&note, current_time, Some(next_time)),
+            Some(((7.0, 8.0), -6.0))
+        );
+        assert_eq!(visible_note(&note, current_time, Some(-9.0)), None);
+        let after_start = next.wrapping_add(rate);
+        let position = relative_seconds(after_start, next, rate);
+        assert_eq!(visible_note(&note, position, None), Some(((0.0, 1.0), 1.0)));
+        assert!(note_is_active(&note, position, true));
     }
 
     #[test]

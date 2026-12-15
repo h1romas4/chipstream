@@ -680,7 +680,7 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 
 | Example | Command | Purpose |
 | --- | --- | --- |
-| [`piano_roll`](examples/piano_roll.rs) | `cargo run -p chipstream-bevy --example piano_roll` | Display a 3D piano roll, then play the bundled VGM with a moving camera, note shadows, and glow. |
+| [`piano_roll`](examples/piano_roll.rs) | `cargo run -p chipstream-bevy --example piano_roll` | Display a 3D piano roll, then repeat the bundled VGM with 20 seconds between plays, a moving camera, note shadows, and glow. |
 | [`vgm_streaming`](examples/vgm_streaming.rs) | `cargo run -p chipstream-bevy --example vgm_streaming -- song.vgm` | Stream VGM; add `--render-only` for device-free rendering. |
 | [`mdx_asset_loading`](examples/mdx_asset_loading.rs) | `cargo run -p chipstream-bevy --example mdx_asset_loading -- music/song.mdx` | Load MDX and its referenced PDX. |
 | [`vgm_channel_mute`](examples/vgm_channel_mute.rs) | `cargo run -p chipstream-bevy --example vgm_channel_mute -- song.vgm` | Change a YM2151 key-on filter during playback. |
