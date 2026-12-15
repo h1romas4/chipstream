@@ -609,6 +609,7 @@ effect on real devices has not been verified.
 `wasm32-unknown-unknown-libcxx-atomics` C++ sysroot and a rebuilt Rust standard
 library. Obtain and configure the sysroot as described in the
 [ymfm-sys WebAssembly build instructions](https://github.com/h1romas4/ymfm-sys#wasm32-unknown-unknown).
+
 Use nightly Rust with the `rust-src` component, and include the following in
 the application's `.cargo/config.toml`:
 
