@@ -3,12 +3,12 @@
 //! `cargo run -p chipstream-bevy --example vgm_ym2151_effects -- song.vgm`
 //! Press Ctrl-C to exit.
 
-use std::{error::Error, fs};
+use std::{error::Error, fs, num::NonZeroUsize};
 
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
-    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, Ym2151Spec,
+    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, Ym2151Spec,
 };
 
 fn beep(key_code: u8) -> Vec<(u32, ChipRegisterWrite)> {
@@ -88,6 +88,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             AssetPlugin::default(),
             AudioPlugin::default(),
         ))
+        // A larger queue reduces underruns, at the cost of control latency.
+        .insert_resource(NativeOutputConfig {
+            buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
+        })
         .add_plugins(ChipstreamPlugin)
         .insert_resource(SongBytes(data))
         .add_systems(Startup, start)

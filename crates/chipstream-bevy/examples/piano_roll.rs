@@ -547,6 +547,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .init_resource::<RepeatPlayback>()
         .init_resource::<InitialRender>()
         .add_plugins(DefaultPlugins)
+        // A larger queue reduces underruns, at the cost of control latency.
         .insert_resource(NativeOutputConfig {
             buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
         })

@@ -4,12 +4,12 @@
 //! The path is relative to Bevy's `assets/` directory, or may use a named
 //! asset source. The referenced PDX must be beside the MDX.
 
-use std::error::Error;
+use std::{error::Error, num::NonZeroUsize};
 
 use bevy::asset::LoadState;
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig};
 
 #[derive(Resource)]
 struct PendingSong {
@@ -71,6 +71,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             AssetPlugin::default(),
             AudioPlugin::default(),
         ))
+        // A larger queue reduces underruns, at the cost of control latency.
+        .insert_resource(NativeOutputConfig {
+            buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
+        })
         .add_plugins(ChipstreamPlugin)
         .insert_resource(PendingSong {
             path,

@@ -6,6 +6,7 @@
 use std::{
     error::Error,
     fs,
+    num::NonZeroUsize,
     sync::{Mutex, mpsc},
     time::Duration,
 };
@@ -13,8 +14,8 @@ use std::{
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
-    Chip, ChipSong, Chipstream, ChipstreamPlugin, EffectId, Gain, Instance, SongChannel,
-    StereoBalance,
+    Chip, ChipSong, Chipstream, ChipstreamPlugin, EffectId, Gain, Instance, NativeOutputConfig,
+    SongChannel, StereoBalance,
 };
 
 #[derive(Resource)]
@@ -113,6 +114,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             AssetPlugin::default(),
             AudioPlugin::default(),
         ))
+        // A larger queue reduces underruns, at the cost of control latency.
+        .insert_resource(NativeOutputConfig {
+            buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
+        })
         .add_plugins(ChipstreamPlugin)
         .insert_resource(Demo {
             song: ChipSong::vgm(fs::read(path)?),

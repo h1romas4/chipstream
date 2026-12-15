@@ -4,12 +4,12 @@
 //!
 //! `--render-only` renders directly without an audio device.
 
-use std::{error::Error, fs};
+use std::{error::Error, fs, num::NonZeroUsize};
 
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream::sequencer::VgmSequencer;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig};
 
 const RATE: u32 = 48_000;
 const CHUNK: usize = 256;
@@ -71,6 +71,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             AssetPlugin::default(),
             AudioPlugin::default(),
         ))
+        // A larger queue reduces underruns, at the cost of control latency.
+        .insert_resource(NativeOutputConfig {
+            buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
+        })
         .add_plugins(ChipstreamPlugin)
         .insert_resource(Song(ChipSong::vgm(data)))
         .add_systems(Startup, setup)

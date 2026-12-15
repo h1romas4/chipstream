@@ -689,6 +689,10 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 | [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) | `cargo run -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm` | Crossfade, schedule effects, and observe the clock; optional `--sync`. |
 | [`vgm_offline_crossfade`](examples/vgm_offline_crossfade.rs) | `cargo run -p chipstream-bevy --example vgm_offline_crossfade -- first.vgm second.vgm` | Offline mixing with the underlying chipstream mixer, not the plugin; optional `--render-only`. |
 
+The real-time examples configure a 16-block native output queue to reduce
+underruns. This increases control latency compared with the plugin's default
+four-block queue. The offline crossfade example does not use this queue.
+
 For faster native development playback, add `--profile bevy-dev` to
 `cargo run`. This optimizes workspace code at level 1 and external dependencies
 at level 3. The opt-in `bevy-dist` profile uses full optimization, LTO, one
