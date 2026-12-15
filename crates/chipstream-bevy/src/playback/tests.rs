@@ -1,0 +1,1526 @@
+use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use chipstream::audio::Gain;
+use chipstream::sequencer::{Chip, Instance, PlaybackOptions, VgmSequencerOptions};
+use soundlog::chip::{Ym2151Spec, state::Ym2151State};
+
+use crate::effect::tests as beep;
+
+const VGM: &[u8] = include_bytes!("../../../chipstream/assets/vgm/ym2151_a4.vgm");
+const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.mdx");
+const PDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.pdx");
+
+fn effect_writes(writes: Vec<(u32, Ym2151Spec)>) -> Vec<(u32, ChipRegisterWrite)> {
+    writes
+        .into_iter()
+        .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
+        .collect()
+}
+
+#[cfg(any(feature = "xgm", feature = "s98"))]
+fn assert_format_song_plays(song: ChipSong, expected_chip: Chip) {
+    let mut mixer = Mixer::new().unwrap();
+    let channel = SongChannel(0);
+    let configured = Arc::new(AtomicUsize::new(0));
+    let invoked = configured.clone();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let observed = writes.clone();
+    mixer
+        .apply(Command::StartWithFactories(
+            channel,
+            song.0,
+            1.0,
+            Box::new(move |_| {
+                invoked.fetch_add(1, Ordering::Relaxed);
+            }),
+            Box::new(move |sequencer| {
+                assert!(
+                    sequencer
+                        .chip_instances()
+                        .contains(&(expected_chip.clone(), Instance::Primary))
+                );
+                match expected_chip {
+                    Chip::Sn76489 => {
+                        sequencer.on_write(move |_, _: soundlog::chip::PsgSpec, _, _| {
+                            observed.fetch_add(1, Ordering::Relaxed);
+                        })?
+                    }
+                    Chip::Ym2151 => sequencer.on_write(move |_, _: Ym2151Spec, _, _| {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    })?,
+                    _ => {}
+                }
+                sequencer.set_chip_gain(expected_chip, Instance::Primary, 1.0)?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert_eq!(configured.load(Ordering::Relaxed), 1);
+    let mut peak = 0.0_f32;
+    for _ in 0..4 {
+        for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001, "song did not produce audio");
+    assert!(writes.load(Ordering::Relaxed) > 0);
+    let result = mixer
+        .apply(Command::SequencerOperation(
+            channel,
+            SequencerOperationId(0),
+            Box::new(|sequencer| {
+                assert!(sequencer.position_frames() > 0);
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert!(matches!(
+        result,
+        PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. }
+    ));
+}
+
+#[cfg(any(feature = "xgm", feature = "s98"))]
+fn assert_format_uses_factories(song: ChipSong, chip: Chip) {
+    let mut mixer = Mixer::new().unwrap();
+    let called = Arc::new(AtomicUsize::new(0));
+    let seen = called.clone();
+    let error = mixer.apply(Command::StartWithFactories(
+        SongChannel(0),
+        song.0,
+        1.0,
+        Box::new(move |factories| {
+            factories.register(chip.clone(), move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                Err(chipstream::chip::ChipError::UnsupportedChip(chip.clone()))
+            });
+        }),
+        Box::new(|_| panic!("configuration must not run after factory failure")),
+    ));
+    assert!(matches!(
+        error,
+        Err((CommandChannel::Song(SongChannel(0)), _))
+    ));
+    assert_eq!(called.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "xgm")]
+#[test]
+fn xgm_pcm_sample_plays() {
+    use soundlog::xgm::{XgmBuilder, XgmCommand, XgmTiming, XgmTrack};
+
+    let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+    builder.set_sample(1, &[0x40; 512]).unwrap();
+    builder.add_track(XgmTrack {
+        commands: vec![
+            XgmCommand::Pcm {
+                channel: 0,
+                priority: 0,
+                sample_id: 1,
+            },
+            XgmCommand::Frame,
+            XgmCommand::Frame,
+            XgmCommand::End,
+        ],
+        gd3: None,
+    });
+    let bytes = builder.finalize().unwrap().to_bytes().unwrap();
+    let mut sequencer = Sequencer::new(ChipSong::xgm(bytes).0).unwrap();
+    let mut peak = 0.0_f32;
+    for _ in 0..4 {
+        for sample in sequencer
+            .render()
+            .unwrap()
+            .unwrap()
+            .frames()
+            .iter()
+            .flatten()
+        {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001, "XGM PCM did not produce audio");
+}
+
+#[cfg(feature = "xgm")]
+#[test]
+fn xgm_song_plays_and_honors_track_option() {
+    use chipstream::sequencer::XgmSequencerOptions;
+
+    let bytes = crate::song::tests::xgm_fixture();
+    assert_format_song_plays(ChipSong::xgm(bytes.clone()), Chip::Sn76489);
+    assert_format_uses_factories(ChipSong::xgm(bytes.clone()), Chip::Sn76489);
+    let options = XgmSequencerOptions {
+        track: 1,
+        ..Default::default()
+    };
+    assert!(Sequencer::new(ChipSong::xgm_with_options(bytes, options).0).is_err());
+}
+
+#[cfg(feature = "s98")]
+#[test]
+fn s98_song_plays_and_honors_command_limit() {
+    use chipstream::sequencer::S98SequencerOptions;
+
+    let bytes = crate::song::tests::s98_fixture();
+    assert_format_song_plays(ChipSong::s98(bytes.clone()), Chip::Ym2151);
+    assert_format_uses_factories(ChipSong::s98(bytes.clone()), Chip::Ym2151);
+    let options = S98SequencerOptions {
+        max_commands_without_wait: Some(0),
+        ..Default::default()
+    };
+    let mut sequencer = Sequencer::new(ChipSong::s98_with_options(bytes, options).0).unwrap();
+    assert!(sequencer.render().is_err());
+}
+
+#[cfg(any(feature = "xgm", feature = "s98"))]
+#[test]
+fn malformed_format_songs_report_worker_errors() {
+    let (mut control, worker) = Chipstream::new();
+    #[cfg(feature = "xgm")]
+    let xgm = control.play(&ChipSong::xgm(&b"bad"[..]), 1.0).unwrap();
+    #[cfg(feature = "s98")]
+    let s98 = control.play(&ChipSong::s98(&b"bad"[..]), 1.0).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    #[cfg(feature = "xgm")]
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), .. }) if id == xgm
+    ));
+    #[cfg(feature = "s98")]
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), .. }) if id == s98
+    ));
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn vgm_song_options_control_looping_and_fadeout() {
+    let mut data = VGM.to_vec();
+    let loop_offset = 0x34 + u32::from_le_bytes(data[0x34..0x38].try_into().unwrap()) - 0x1c;
+    data[0x1c..0x20].copy_from_slice(&loop_offset.to_le_bytes());
+    data[0x7e] = 0xff;
+    let options = VgmSequencerOptions {
+        playback: PlaybackOptions {
+            loop_count: Some(2),
+            fadeout: Some(Duration::from_secs(2)),
+        },
+        loop_base: Some(0),
+        ..Default::default()
+    };
+    let mut actual = Sequencer::new(ChipSong::vgm_with_options(data.clone(), options).0).unwrap();
+    let mut expected = VgmSequencer::from_vgm(data, RATE, CHUNK, options).unwrap();
+    let mut frames = 0;
+    loop {
+        match (actual.render().unwrap(), expected.render().unwrap()) {
+            (Some(actual), Some(expected)) => {
+                assert_eq!(actual.frames(), expected.frames());
+                frames += actual.frames().len();
+            }
+            (None, None) => break,
+            _ => panic!("configured playback ended at a different time"),
+        }
+    }
+    assert!((RATE as usize * 3..RATE as usize * 31 / 10).contains(&frames));
+}
+
+#[test]
+fn web_worker_delivers_audio_and_exits_when_control_is_dropped() {
+    let (mut control, worker) = Chipstream::new();
+    control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
+    let metrics = worker.metrics();
+    let (producer, consumer) = rtrb::RingBuffer::new(CHUNK * 4);
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut decoder = crate::web_output::WebDecoder::new(consumer, metrics.clone(), stopped);
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        worker.run_web(producer);
+        done_tx.send(()).unwrap();
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut peak = 0.0_f32;
+    while peak < 0.001 && std::time::Instant::now() < deadline {
+        let mut output = [0.0; CHUNK * 2];
+        decoder.fill(&mut output);
+        for sample in output {
+            peak = peak.max(sample.abs());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(peak >= 0.001, "worker did not produce audible PCM");
+    assert!(metrics.consumed() > 0);
+
+    thread::sleep(Duration::from_millis(40));
+    drop(control);
+    done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn configured_song_reports_wrapping_mixer_origin() {
+    let mut mixer = Mixer::new().unwrap();
+    mixer.output_frame = u32::MAX - 127;
+    mixer.render().unwrap();
+
+    let (sender, receiver) = mpsc::channel();
+    mixer
+        .apply(Command::StartConfigured(
+            SongChannel(0),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |sequencer| {
+                sender.send(sequencer.output_frame())?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert_eq!(receiver.recv().unwrap(), 128);
+
+    mixer.render().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    mixer
+        .apply(Command::SequencerOperation(
+            SongChannel(0),
+            SequencerOperationId(0),
+            Box::new(move |sequencer| {
+                sender.send(sequencer.output_frame())?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert_eq!(receiver.recv().unwrap(), 384);
+}
+
+#[test]
+fn scheduled_song_starts_on_exact_frame_and_retains_its_first_samples() {
+    let mut baseline = Mixer::new().unwrap();
+    baseline
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..4 {
+        expected.extend_from_slice(baseline.render().unwrap().0.frames());
+    }
+
+    let mut mixer = Mixer::new().unwrap();
+    mixer.output_frame = u32::MAX - 100;
+    let frame = mixer.output_frame.wrapping_add(CHUNK as u32 + 37);
+    let (sender, receiver) = mpsc::channel();
+    let result = mixer
+        .apply(Command::ScheduleWithFactories(
+            SongChannel(1),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            frame,
+            Box::new(|_| {}),
+            Box::new(move |sequencer| {
+                sender.send(sequencer.output_frame())?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    assert!(matches!(result, PlaybackEvent::Scheduled(SongChannel(1))));
+    assert_eq!(receiver.recv().unwrap(), frame);
+    let mut actual = Vec::new();
+    let mut starts = 0;
+    for _ in 0..5 {
+        let (block, events) = mixer.render().unwrap();
+        actual.extend_from_slice(block.frames());
+        starts += events
+            .iter()
+            .filter(|event| matches!(event, PlaybackEvent::Started(SongChannel(1))))
+            .count();
+    }
+    let delay = CHUNK + 37;
+    assert!(actual[..delay].iter().all(|frame| *frame == [0.0; 2]));
+    assert_eq!(&actual[delay..], &expected[..actual.len() - delay]);
+    assert_eq!(starts, 1);
+}
+
+#[test]
+fn scheduled_song_can_be_cancelled_and_rejects_missed_deadline() {
+    let mut mixer = Mixer::new().unwrap();
+    assert!(
+        mixer
+            .apply(Command::ScheduleWithFactories(
+                SongChannel(0),
+                ChipSong::vgm(VGM).0,
+                1.0,
+                0,
+                Box::new(|_| {}),
+                Box::new(|_| Ok(())),
+            ))
+            .is_err()
+    );
+    mixer
+        .apply(Command::ScheduleWithFactories(
+            SongChannel(0),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            1000,
+            Box::new(|_| {}),
+            Box::new(|_| Ok(())),
+        ))
+        .unwrap();
+    assert!(matches!(
+        mixer.apply(Command::Stop(SongChannel(0))).unwrap(),
+        PlaybackEvent::Stopped(SongChannel(0))
+    ));
+    assert!(
+        mixer
+            .render()
+            .unwrap()
+            .0
+            .frames()
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+}
+
+#[test]
+fn scheduled_song_follows_current_song_after_exact_gap() {
+    let mut baseline = Mixer::new().unwrap();
+    baseline
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut expected = Vec::new();
+    while baseline.tracks.contains_key(&SongChannel(0)) {
+        expected.extend_from_slice(baseline.render().unwrap().0.frames());
+    }
+    let options = chipstream::sequencer::VgmSequencerOptions::default();
+    let duration = chipstream::sequencer::measure_vgm_duration_frames(VGM, RATE, options)
+        .unwrap()
+        .finite_frames()
+        .unwrap() as usize;
+    let start = duration + RATE as usize;
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    mixer
+        .apply(Command::ScheduleWithFactories(
+            SongChannel(1),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            start as u32,
+            Box::new(|_| {}),
+            Box::new(|_| Ok(())),
+        ))
+        .unwrap();
+    let mut actual = Vec::new();
+    while actual.len() < start + CHUNK * 2 {
+        actual.extend_from_slice(mixer.render().unwrap().0.frames());
+    }
+    assert_eq!(&actual[..duration], &expected[..duration]);
+    assert!(
+        actual[duration..start]
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+    assert_eq!(&actual[start..start + CHUNK * 2], &expected[..CHUNK * 2]);
+}
+
+#[test]
+fn renders_vgm_and_mdx_and_controls_independent_channels() {
+    let mut mixer = Mixer::new().unwrap();
+    let vgm = SongChannel(0);
+    let mdx = SongChannel(1);
+    assert!(matches!(
+        mixer.apply(Command::Start(vgm, ChipSong::vgm(VGM).0, 0.25)),
+        Ok(PlaybackEvent::Started(id)) if id == vgm
+    ));
+    assert!(matches!(
+        mixer.apply(Command::Start(mdx, ChipSong::mdx(MDX, Some(Arc::from(PDX))).0, 0.25)),
+        Ok(PlaybackEvent::Started(id)) if id == mdx
+    ));
+    assert!(mixer.tracks.contains_key(&mdx));
+    assert!(mixer.tracks.contains_key(&vgm));
+    let mut peak = 0.0_f32;
+    for _ in 0..16 {
+        let (block, events) = mixer.render().unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, PlaybackEvent::Finished(_))),
+            "unexpected playback event: {events:?}"
+        );
+        for sample in block.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001);
+    assert!(matches!(
+        mixer.apply(Command::Gain(vgm, 0.0, CHUNK as u32)),
+        Ok(PlaybackEvent::GainChanged(id)) if id == vgm
+    ));
+    mixer.render().unwrap();
+    assert!(matches!(
+        mixer.apply(Command::Stop(vgm)),
+        Ok(PlaybackEvent::Stopped(id)) if id == vgm
+    ));
+    assert!(mixer.apply(Command::Stop(vgm)).is_err());
+}
+
+#[test]
+fn worker_reports_bad_song_and_continues_playing() {
+    let (mut control, worker) = Chipstream::new();
+    assert_eq!(
+        control.play(&ChipSong::vgm(VGM), f32::NAN),
+        Err(ControlError::InvalidGain)
+    );
+    let bad = control.play(&ChipSong::vgm(&b"bad"[..]), 0.5).unwrap();
+    let good = control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), .. }) if id == bad
+    ));
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Started(id)) if id == good
+    ));
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn command_queue_reports_full_and_disconnect() {
+    let (mut control, worker) = Chipstream::new();
+    for _ in 0..32 {
+        control.play(&ChipSong::vgm(VGM), 1.0).unwrap();
+    }
+    assert_eq!(
+        control.play(&ChipSong::vgm(VGM), 1.0),
+        Err(ControlError::QueueFull)
+    );
+    assert_eq!(
+        control.with_sequencer(SongChannel(0), |_| Ok(())),
+        Err(ControlError::QueueFull)
+    );
+    drop(worker);
+    assert_eq!(
+        control.play(&ChipSong::vgm(VGM), 1.0),
+        Err(ControlError::WorkerDisconnected)
+    );
+}
+
+#[test]
+fn runtime_sequencer_operation_changes_chip_gain() {
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    mixer
+        .apply(Command::Start(song, ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut peak = 0.0_f32;
+    for _ in 0..8 {
+        for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001);
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(|sequencer| sequencer.set_chip_gain(Chip::Ym2151, Instance::Primary, 0.0)),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+}
+
+#[test]
+fn factory_setup_runs_before_sequencer_creation_and_reports_errors() {
+    let mut mixer = Mixer::new().unwrap();
+    let configured = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&configured);
+    let result = mixer.apply(Command::StartWithFactories(
+        SongChannel(0),
+        ChipSong::vgm(VGM).0,
+        1.0,
+        Box::new(move |factories| {
+            factories.register_fallback(Chip::Ym2151, move |_| {
+                seen.fetch_add(1, Ordering::Relaxed);
+                Err(chipstream::chip::ChipError::UnsupportedChip(Chip::Ym2151))
+            });
+        }),
+        Box::new(|_| panic!("configuration must not run after factory failure")),
+    ));
+    assert!(matches!(
+        result,
+        Err((CommandChannel::Song(SongChannel(0)), _))
+    ));
+    assert_eq!(configured.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn configured_channel_mute_filters_future_key_ons() {
+    use chipstream::sequencer::channel_mute::StandardChannelMute;
+    let mut mixer = Mixer::new().unwrap();
+    let policy = Arc::new(StandardChannelMute::default());
+    assert!(policy.set_muted(&Chip::Ym2151, Instance::Primary, 0, true));
+    mixer
+        .apply(Command::StartConfigured(
+            SongChannel(0),
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |sequencer| {
+                sequencer.set_channel_mute(Some(policy));
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+}
+
+#[test]
+fn native_output_effects_change_rendered_audio() {
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let (tx, rx) = mpsc::channel();
+    mixer
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |s| {
+                let left =
+                    s.add_output_effect(Chip::Ym2151, Instance::Primary, 0, Gain::new(0.0)?)?;
+                let right =
+                    s.add_output_effect(Chip::Ym2151, Instance::Primary, 1, Gain::new(0.0)?)?;
+                tx.send((left, right))?;
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    let (left, right) = rx.try_recv().unwrap();
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(1),
+            Box::new(|s| {
+                s.add_output_effect(Chip::Ym2151, Instance::Primary, 2, Gain::new(1.0)?)?;
+                Ok(())
+            }),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Err(message), .. })
+            if message.contains("outside")
+    ));
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(move |s| {
+                s.effect_mut(&left)?.set_gain(1.0)?;
+                s.effect_mut(&right)?.set_gain(1.0)?;
+                Ok(())
+            }),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    let mut peak = 0.0_f32;
+    for _ in 0..8 {
+        for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    assert!(peak > 0.001);
+}
+
+#[test]
+fn native_output_gain_and_pan_change_rendered_audio() {
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    mixer
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(|s| {
+                s.set_output_gains(Chip::Ym2151, Instance::Primary, &[0.0, 0.0])?;
+                for output in 0..2 {
+                    s.set_output_pan(Chip::Ym2151, Instance::Primary, output, Some(-1.0))?;
+                }
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    for _ in 0..8 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .flatten()
+                .all(|sample| sample.abs() < 0.00001)
+        );
+    }
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(|s| s.set_output_gains(Chip::Ym2151, Instance::Primary, &[1.0, 1.0])),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    let mut peaks = [0.0_f32; 2];
+    for _ in 0..8 {
+        for frame in mixer.render().unwrap().0.frames() {
+            for side in 0..2 {
+                peaks[side] = peaks[side].max(frame[side].abs());
+            }
+        }
+    }
+    assert!(peaks[0] > 0.001);
+    assert!(peaks[1] < 0.00001);
+}
+
+#[test]
+fn worker_controls_native_and_group_effects_for_vgm_and_mdx() {
+    use soundlog::mdx::command::{MdxNote, MdxPan, MdxVoiceOrPcmBank};
+    use soundlog::mdx::document::MdxBuilder;
+    use soundlog::mdx::tone::{MdxOperator, MdxTone};
+
+    let mut builder = MdxBuilder::new();
+    builder
+        .append_tone(MdxTone {
+            voice_number: 0,
+            con: 7,
+            fl: 0,
+            op: 0x78,
+            operators: [MdxOperator {
+                ar: 31,
+                rr: 15,
+                ml: 1,
+                ..Default::default()
+            }; 4],
+        })
+        .add_mdx_command(0, MdxVoiceOrPcmBank { value: 0 })
+        .add_mdx_command(0, MdxPan::Center)
+        .add_mdx_command(
+            0,
+            MdxNote {
+                note: 0x98,
+                length: 200,
+            },
+        );
+    let mdx = builder.finalize().unwrap().to_bytes().unwrap();
+    for song in [ChipSong::vgm(VGM), ChipSong::mdx(mdx, None)] {
+        let (mut control, worker) = Chipstream::new();
+        let (ids_tx, ids_rx) = mpsc::channel();
+        let channel = control
+            .play_configured(&song, 1.0, move |sequencer| {
+                let chip = Chip::Ym2151;
+                let instance = Instance::Primary;
+                assert_eq!(sequencer.output_layout(chip.clone(), instance)?.len(), 2);
+                sequencer.set_output_gains(chip.clone(), instance, &[1.0, 1.0])?;
+                sequencer.set_output_pan(chip.clone(), instance, 0, None)?;
+                let native =
+                    sequencer.add_output_effect(chip.clone(), instance, 0, Gain::new(1.0)?)?;
+                let group = sequencer.create_output_group(chip, instance, &[0, 1])?;
+                let mute = sequencer.add_group_effect(&group, Gain::new(0.0)?)?;
+                let second = sequencer.add_group_effect(&group, Gain::new(1.0)?)?;
+                ids_tx.send((native, group, mute, second))?;
+                Ok(())
+            })
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = thread::spawn(move || worker.run(tx));
+        let (native, group, mute, second) = ids_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut muted_peak = 0.0_f32;
+        for _ in 0..4 {
+            let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            for sample in block.frames().iter().flatten() {
+                muted_peak = muted_peak.max(sample.abs());
+            }
+        }
+        assert!(muted_peak < 0.00001);
+        assert!(
+            matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == channel)
+        );
+        let native_again = native.clone();
+        let group_again = group.clone();
+        let mute_again = mute.clone();
+        let operation = control
+            .with_sequencer(channel, move |s| {
+                s.effect_mut(&mute)?.set_gain(1.0)?;
+                s.move_effect(&second, 0)?;
+                s.remove_effect(&native)?;
+                Ok(())
+            })
+            .unwrap();
+        let invalid = control
+            .with_sequencer(channel, move |s| s.remove_effect(&native_again))
+            .unwrap();
+        let mut results = Vec::new();
+        let mut peak = 0.0_f32;
+        for _ in 0..32 {
+            let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            for sample in block.frames().iter().flatten() {
+                peak = peak.max(sample.abs());
+            }
+            while let Some(event) = control.try_event().unwrap() {
+                match event {
+                    PlaybackEvent::SequencerOperationFinished {
+                        channel: id,
+                        operation,
+                        result,
+                    } => {
+                        assert_eq!(id, channel);
+                        results.push((operation, result));
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+            if results.len() == 2 && peak > 0.001 {
+                break;
+            }
+        }
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0], (operation, Ok(())));
+        assert_eq!(results[1].0, invalid);
+        assert!(
+            results[1]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("effect not found")
+        );
+        assert!(peak > 0.001);
+        let remove_group = control
+            .with_sequencer(channel, move |s| s.remove_output_group(&group))
+            .unwrap();
+        let removed_effect = control
+            .with_sequencer(channel, move |s| {
+                s.effect_mut(&mute_again)?;
+                Ok(())
+            })
+            .unwrap();
+        let removed_group = control
+            .with_sequencer(channel, move |s| s.remove_output_group(&group_again))
+            .unwrap();
+        results.clear();
+        for _ in 0..8 {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            while let Some(event) = control.try_event().unwrap() {
+                match event {
+                    PlaybackEvent::SequencerOperationFinished {
+                        channel: id,
+                        operation,
+                        result,
+                    } => {
+                        assert_eq!(id, channel);
+                        results.push((operation, result));
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+            if results.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0], (remove_group, Ok(())));
+        assert_eq!(results[1].0, removed_effect);
+        assert!(
+            results[1]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("effect not found")
+        );
+        assert_eq!(results[2].0, removed_group);
+        assert!(
+            results[2]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .contains("group not found")
+        );
+        drop(rx);
+        handle.join().unwrap();
+    }
+}
+
+#[test]
+fn runtime_operation_replaces_write_filter_for_later_key_ons() {
+    use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
+    for _ in 0..2 {
+        builder.add_chip_write(
+            Instance::Primary,
+            Ym2151Spec {
+                register: 8,
+                value: 0x78,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(4_410));
+    }
+    let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let (tx, rx) = mpsc::channel();
+    let first_tx = tx.clone();
+    mixer
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(bytes).0,
+            1.0,
+            Box::new(move |sequencer| {
+                sequencer.filter_write(move |_, write: Ym2151Spec, _| {
+                    if write.register == 8 {
+                        first_tx.send(write.value).unwrap();
+                    }
+                    write
+                });
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    mixer.render().unwrap();
+    assert_eq!(rx.try_recv().unwrap(), 0x78);
+    assert!(matches!(
+        mixer.apply(Command::SequencerOperation(
+            song,
+            SequencerOperationId(0),
+            Box::new(move |sequencer| {
+                sequencer.filter_write(move |_, mut write: Ym2151Spec, _| {
+                    if write.register == 8 {
+                        write.value &= 7;
+                        tx.send(write.value).unwrap();
+                    }
+                    write
+                });
+                Ok(())
+            }),
+        )),
+        Ok(PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. })
+    ));
+    for _ in 0..24 {
+        mixer.render().unwrap();
+    }
+    assert_eq!(rx.try_recv().unwrap(), 0);
+}
+
+#[test]
+fn configured_sequencers_can_filter_writes_before_first_render() {
+    let mut muted = Mixer::new().unwrap();
+    let mut baseline = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&writes);
+    muted
+        .apply(Command::StartConfigured(
+            song,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            Box::new(move |sequencer| {
+                assert!(
+                    sequencer
+                        .chip_instances()
+                        .contains(&(Chip::Ym2151, Instance::Primary))
+                );
+                assert_eq!(sequencer.track_state_with_voice_clocks::<Ym2151State>()?, 1);
+                sequencer.on_write(move |_, _: Ym2151Spec, _, _| {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                })?;
+                sequencer.filter_write(|_, mut write: Ym2151Spec, _| {
+                    if write.register == 0x08 {
+                        write.value &= 7;
+                    }
+                    write
+                });
+                Ok(())
+            }),
+        ))
+        .unwrap();
+    baseline
+        .apply(Command::Start(song, ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut baseline_peak = 0.0_f32;
+    let mut muted_peak = 0.0_f32;
+    for _ in 0..16 {
+        for sample in muted.render().unwrap().0.frames().iter().flatten() {
+            muted_peak = muted_peak.max(sample.abs());
+        }
+        for sample in baseline.render().unwrap().0.frames().iter().flatten() {
+            baseline_peak = baseline_peak.max(sample.abs());
+        }
+    }
+    assert!(writes.load(Ordering::Relaxed) > 0);
+    assert!(baseline_peak > 0.001);
+    assert!(muted_peak < 0.00001);
+}
+
+#[test]
+fn worker_reports_sequencer_operations_and_keeps_playing_after_errors() {
+    let (mut control, worker) = Chipstream::new();
+    let invalid = control
+        .play_configured(&ChipSong::vgm(VGM), 1.0, |_| Err("setup failed".into()))
+        .unwrap();
+    let (info_tx, info_rx) = mpsc::channel();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let filtered = Arc::clone(&writes);
+    let mdx = control
+        .play_configured(&ChipSong::mdx(MDX, Some(Arc::from(PDX))), 1.0, move |s| {
+            info_tx.send(s.chip_instances())?;
+            s.filter_write(move |_, write: Ym2151Spec, _| {
+                filtered.fetch_add(1, Ordering::Relaxed);
+                write
+            });
+            Ok(())
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error { channel: Some(id), message }) if id == invalid && message == "setup failed"
+    ));
+    assert!(matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == mdx));
+    assert!(
+        info_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .contains(&(Chip::Ym2151, Instance::Primary))
+    );
+    assert!(writes.load(Ordering::Relaxed) > 0);
+
+    let late = control
+        .with_sequencer(mdx, |s| {
+            s.on_write(|_, _: Ym2151Spec, _, _| {})?;
+            Ok(())
+        })
+        .unwrap();
+    let missing = control.with_sequencer(invalid, |_| Ok(())).unwrap();
+    let good = control
+        .with_sequencer(mdx, |s| {
+            s.set_chip_gain(Chip::Ym2151, Instance::Primary, 0.5)
+        })
+        .unwrap();
+    let (position_tx, position_rx) = mpsc::channel();
+    let position = control
+        .with_sequencer(mdx, move |s| {
+            position_tx.send(s.position_frames())?;
+            Ok(())
+        })
+        .unwrap();
+    let mut completed = Vec::new();
+    for _ in 0..4 {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        while let Some(event) = control.try_event().unwrap() {
+            if let PlaybackEvent::SequencerOperationFinished {
+                channel,
+                operation,
+                result,
+            } = event
+            {
+                assert!(channel == mdx || channel == invalid);
+                completed.push((operation, result));
+            }
+        }
+        if completed.len() == 4 {
+            break;
+        }
+    }
+    assert_eq!(completed.len(), 4);
+    assert_eq!(completed[0].0, late);
+    assert!(
+        completed[0]
+            .1
+            .as_ref()
+            .unwrap_err()
+            .contains("before rendering")
+    );
+    assert_eq!(completed[1].0, missing);
+    assert!(completed[1].1.as_ref().unwrap_err().contains("not playing"));
+    assert_eq!(completed[2], (good, Ok(())));
+    assert_eq!(completed[3], (position, Ok(())));
+    assert!(position_rx.recv_timeout(Duration::from_secs(5)).unwrap() > 0);
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn crossfade_changes_both_gains_at_the_same_frame() {
+    let mut crossfade = Mixer::new().unwrap();
+    let mut baseline = Mixer::new().unwrap();
+    let a = SongChannel(0);
+    let b = SongChannel(1);
+    crossfade
+        .apply(Command::Start(a, ChipSong::vgm(VGM).0, 0.25))
+        .unwrap();
+    crossfade
+        .apply(Command::Start(b, ChipSong::vgm(VGM).0, 0.0))
+        .unwrap();
+    baseline
+        .apply(Command::Start(a, ChipSong::vgm(VGM).0, 0.25))
+        .unwrap();
+    assert!(matches!(
+        crossfade.apply(Command::Crossfade(a, b, 0.25, 2 * CHUNK as u32, false)),
+        Ok(PlaybackEvent::CrossfadeStarted { outgoing, incoming }) if outgoing == a && incoming == b
+    ));
+    for _ in 0..3 {
+        let actual = crossfade.render().unwrap().0;
+        let expected = baseline.render().unwrap().0;
+        for (a, b) in actual.frames().iter().zip(expected.frames()) {
+            assert!((a[0] - b[0]).abs() < 1e-6);
+            assert!((a[1] - b[1]).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn crossfade_can_stop_outgoing_after_rounded_fade_duration() {
+    let mut mixer = Mixer::new().unwrap();
+    let a = SongChannel(0);
+    let b = SongChannel(1);
+    mixer
+        .apply(Command::Start(a, ChipSong::vgm(VGM).0, 0.25))
+        .unwrap();
+    mixer
+        .apply(Command::Start(b, ChipSong::vgm(VGM).0, 0.0))
+        .unwrap();
+    mixer
+        .apply(Command::Crossfade(a, b, 0.25, 2 * CHUNK as u32 + 1, true))
+        .unwrap();
+    for _ in 0..2 {
+        assert!(mixer.render().unwrap().1.is_empty());
+        assert!(mixer.tracks.contains_key(&a));
+    }
+    let events = mixer.render().unwrap().1;
+    assert!(matches!(events.as_slice(), [PlaybackEvent::Stopped(id)] if *id == a));
+    assert!(!mixer.tracks.contains_key(&a));
+    assert!(mixer.tracks.contains_key(&b));
+}
+
+#[test]
+fn mixes_music_and_independent_effects_with_timed_writes() {
+    let mut all = Mixer::new().unwrap();
+    let mut music = Mixer::new().unwrap();
+    let mut first = Mixer::new().unwrap();
+    let mut second = Mixer::new().unwrap();
+    let song = SongChannel(0);
+    let a = EffectChannel(0);
+    let b = EffectChannel(1);
+    for mixer in [&mut all, &mut music] {
+        mixer
+            .apply(Command::Start(song, ChipSong::vgm(VGM).0, 0.25))
+            .unwrap();
+    }
+    for (id, mixer) in [(a, &mut first), (b, &mut second)] {
+        all.apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
+        mixer
+            .apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
+    }
+    let delayed: Vec<_> = beep::beep(0x51)
+        .into_iter()
+        .map(|(offset, write)| (offset + 64, write))
+        .collect();
+    for mixer in [&mut all, &mut first] {
+        mixer
+            .apply(Command::EffectWrites(a, effect_writes(beep::beep(0x4a))))
+            .unwrap();
+    }
+    for mixer in [&mut all, &mut second] {
+        mixer
+            .apply(Command::EffectWrites(b, effect_writes(delayed.clone())))
+            .unwrap();
+    }
+    let mut peaks = [0.0_f32; 2];
+    for block_index in 0..12 {
+        let mixed = all.render().unwrap().0;
+        let music = music.render().unwrap().0;
+        let first = first.render().unwrap().0;
+        let second = second.render().unwrap().0;
+        if block_index == 0 {
+            assert!(second.frames()[..64].iter().all(|f| *f == [0.0; 2]));
+        }
+        for (((mixed, music), a), b) in mixed
+            .frames()
+            .iter()
+            .zip(music.frames())
+            .zip(first.frames())
+            .zip(second.frames())
+        {
+            for side in 0..2 {
+                peaks[0] = peaks[0].max(a[side].abs());
+                peaks[1] = peaks[1].max(b[side].abs());
+                assert!((mixed[side] - music[side] - a[side] - b[side]).abs() < 1e-6);
+            }
+        }
+    }
+    assert!(peaks.iter().all(|peak| *peak > 0.001));
+    assert!(
+        matches!(all.apply(Command::EffectGain(a, 0.0, 0)), Ok(PlaybackEvent::EffectGainChanged(id)) if id == a)
+    );
+    assert!(
+        matches!(all.apply(Command::StopEffect(b)), Ok(PlaybackEvent::EffectStopped(id)) if id == b)
+    );
+    let muted = all.render().unwrap().0;
+    let music = music.render().unwrap().0;
+    assert_eq!(muted.frames(), music.frames());
+    assert!(all.apply(Command::EffectWrites(b, Vec::new())).is_err());
+}
+
+#[test]
+fn effect_commands_report_results_and_unknown_channels_without_stopping_worker() {
+    let (mut control, worker) = Chipstream::new();
+    assert_eq!(
+        control.create_effect(Chip::Ym2151, RATE * 64, f32::NAN),
+        Err(ControlError::InvalidGain)
+    );
+    let effect = control
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    control
+        .write_effect(effect, effect_writes(beep::beep(0x4a)))
+        .unwrap();
+    control.stop_effect(effect).unwrap();
+    control.write_effect(effect, Vec::new()).unwrap();
+    let other = control
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    control
+        .replace_effect_writes(other, effect_writes(beep::beep(0x51)))
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(
+        block
+            .frames()
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.001)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStopped(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, .. }) if channel == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == other)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == other)
+    );
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
+    use soundlog::chip::PsgSpec;
+
+    let (mut control, worker) = Chipstream::new();
+    let unsupported = control
+        .create_effect(Chip::SegaPcm, 3_579_545, 0.25)
+        .unwrap();
+    let bad_clock = control.create_effect(Chip::Ym2151, 0, 0.25).unwrap();
+    let effect = control
+        .create_effect(Chip::Ym2151, RATE * 64, 0.25)
+        .unwrap();
+    control
+        .write_effect(effect, effect_writes(beep::beep(0x4a)))
+        .unwrap();
+    control
+        .replace_effect_writes(
+            effect,
+            vec![(0, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 }))],
+        )
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(
+        block
+            .frames()
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.001)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == unsupported && message.contains("unsupported"))
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == bad_clock && message.contains("clock"))
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == effect)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == effect && message.contains("does not match"))
+    );
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[cfg(not(feature = "sn76496"))]
+#[test]
+fn psg_effect_requires_its_feature() {
+    let mut mixer = Mixer::new().unwrap();
+    let error = mixer
+        .apply(Command::StartEffect(
+            EffectChannel(0),
+            Chip::Sn76489,
+            3_579_545,
+            0.25,
+        ))
+        .unwrap_err();
+    assert!(error.1.contains("unsupported effect chip"));
+}
+
+#[cfg(not(feature = "ay8910"))]
+#[test]
+fn ay_effect_requires_its_feature() {
+    let mut mixer = Mixer::new().unwrap();
+    let error = mixer
+        .apply(Command::StartEffect(
+            EffectChannel(0),
+            Chip::Ay8910,
+            1_764_000,
+            0.25,
+        ))
+        .unwrap_err();
+    assert!(error.1.contains("unsupported effect chip"));
+}
+
+#[cfg(feature = "sn76496")]
+#[test]
+fn worker_plays_scheduled_psg_effect() {
+    use soundlog::chip::PsgSpec;
+
+    let (mut control, worker) = Chipstream::new();
+    let channel = control
+        .create_effect(Chip::Sn76489, 3_579_545, 0.25)
+        .unwrap();
+    control
+        .write_effect(
+            channel,
+            vec![
+                (19, ChipRegisterWrite::Psg(PsgSpec { value: 0x80 })),
+                (19, ChipRegisterWrite::Psg(PsgSpec { value: 0x10 })),
+                (19, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 })),
+                (120, ChipRegisterWrite::Psg(PsgSpec { value: 0x9f })),
+            ],
+        )
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(block.frames()[..19].iter().all(|frame| *frame == [0.0; 2]));
+    assert!(
+        block.frames()[19..120]
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.001)
+    );
+    assert!(block.frames()[120..].iter().all(|frame| *frame == [0.0; 2]));
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == channel)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == channel)
+    );
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn rejected_effect_write_batches_do_not_change_pending_writes() {
+    use soundlog::chip::PsgSpec;
+
+    let mut actual = Mixer::new().unwrap();
+    let mut expected = Mixer::new().unwrap();
+    let id = EffectChannel(0);
+    for mixer in [&mut actual, &mut expected] {
+        mixer
+            .apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
+        mixer
+            .apply(Command::EffectWrites(id, effect_writes(beep::beep(0x4a))))
+            .unwrap();
+    }
+    let mut invalid = effect_writes(beep::beep(0x51));
+    invalid.push((0, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 })));
+    assert!(
+        actual
+            .apply(Command::EffectWrites(id, invalid.clone()))
+            .is_err()
+    );
+    assert!(
+        actual
+            .apply(Command::ReplaceEffectWrites(id, invalid))
+            .is_err()
+    );
+    for _ in 0..20 {
+        assert_eq!(
+            actual.render().unwrap().0.frames(),
+            expected.render().unwrap().0.frames()
+        );
+    }
+}
+
+#[test]
+fn worker_populates_metrics_consumed_by_the_output_decoder() {
+    use crate::output::MixerDecoder;
+    use std::time::Instant;
+
+    let (mut control, worker) = Chipstream::new();
+    control.play(&ChipSong::vgm(VGM), 0.25).unwrap();
+    let metrics = worker.metrics();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    let mut decoder = MixerDecoder::new(rx, Arc::clone(&metrics));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !metrics.snapshot().started {
+        assert!(
+            Instant::now() < deadline,
+            "decoder did not receive worker PCM"
+        );
+        assert!(decoder.next().is_some());
+        assert!(decoder.next().is_some());
+        thread::sleep(Duration::from_millis(1));
+    }
+    let snapshot = metrics.snapshot();
+    assert!(snapshot.consumed > 0);
+    assert!(snapshot.generated.wrapping_sub(snapshot.consumed) <= 3 * CHUNK as u32);
+    drop(decoder);
+    handle.join().unwrap();
+}
+
+#[test]
+fn crossfade_and_stop_is_queued_and_reports_completion() {
+    let (mut control, worker) = Chipstream::new();
+    let outgoing = control.play(&ChipSong::vgm(VGM), 0.25).unwrap();
+    let incoming = control.play(&ChipSong::vgm(VGM), 0.0).unwrap();
+    control
+        .crossfade_and_stop(outgoing, incoming, 0.25, CHUNK as u32 + 1)
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let handle = thread::spawn(move || worker.run(tx));
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == outgoing)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == incoming)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::CrossfadeStarted { outgoing: a, incoming: b }) if a == outgoing && b == incoming)
+    );
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Stopped(id)) if id == outgoing)
+    );
+    drop(rx);
+    handle.join().unwrap();
+}
+
+#[test]
+fn retrigger_replaces_pending_key_off_without_resetting_chip() {
+    let mut actual = Mixer::new().unwrap();
+    let mut expected = Mixer::new().unwrap();
+    let id = EffectChannel(0);
+    for mixer in [&mut actual, &mut expected] {
+        mixer
+            .apply(Command::StartEffect(id, Chip::Ym2151, RATE * 64, 0.25))
+            .unwrap();
+    }
+    let original = beep::beep(0x4a);
+    actual
+        .apply(Command::EffectWrites(id, effect_writes(original.clone())))
+        .unwrap();
+    expected
+        .apply(Command::EffectWrites(
+            id,
+            effect_writes(
+                original
+                    .into_iter()
+                    .filter(|(offset, _)| *offset == 0)
+                    .collect(),
+            ),
+        ))
+        .unwrap();
+    assert_eq!(
+        actual.render().unwrap().0.frames(),
+        expected.render().unwrap().0.frames()
+    );
+    actual
+        .apply(Command::ReplaceEffectWrites(
+            id,
+            effect_writes(beep::beep(0x51)),
+        ))
+        .unwrap();
+    expected
+        .apply(Command::EffectWrites(id, effect_writes(beep::beep(0x51))))
+        .unwrap();
+    for _ in 0..20 {
+        assert_eq!(
+            actual.render().unwrap().0.frames(),
+            expected.render().unwrap().0.frames()
+        );
+    }
+}

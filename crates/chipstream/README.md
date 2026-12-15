@@ -36,6 +36,25 @@ stereo and resampled before aligned sources are mixed into the output block.
 
 ![Chip audio flow from VGM, MDX, or XGM v1 input to stereo PCM](https://raw.githubusercontent.com/h1romas4/chipstream/main/crates/chipstream/assets/audio-flow.svg)
 
+`StereoMixer::mix_ramp` applies a per-frame linear gain ramp when combining
+aligned blocks, for example to crossfade independent sources. Its end gain
+is reached at the next block boundary. `GainRamp` and `StereoMixer::mix_timed`
+instead specify the transition in absolute output frames, so it remains
+independent of block boundaries. The caller provides a common timeline and
+aligns blocks; these APIs do not synchronize audio with an output device.
+Timed ramps use `u32` frame positions and `f32` interpolation. Position
+overflow is an error; applications running beyond the timeline must establish
+a new shared origin for their pending ramps and blocks.
+
+`TimelineMixer` manages multiple independent PCM channels and scheduled gain
+changes on a shared output-frame timeline. Callers supply aligned blocks for
+each render; omitted channels contribute silence. It neither owns sound chips
+nor synchronizes with an audio device. `rebase` moves the timeline origin to
+the current render position while preserving pending gain changes; the caller
+must rebase its other timeline positions too. Gain changes are scheduled in
+start-frame order; `cancel_pending_gains` removes future changes when a new
+transition needs to interrupt them.
+
 The factory selects or creates a `SoundChip`; it is not part of the audio
 signal path. Resampling can downsample or upsample. The final mix is not clipped.
 Backends with addressable sample memory accept ROM and RAM writes separately

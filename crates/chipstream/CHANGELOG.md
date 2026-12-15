@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Update `ymfm-sys` to v0.6.0.
+
 ## v0.7.0
 
 - Update `ymfm-sys` to v0.5.0, including YM2413 envelope accuracy fixes.

@@ -1,0 +1,117 @@
+#![doc = include_str!("../README.md")]
+
+mod clock;
+mod effect;
+mod output;
+mod playback;
+mod sequencer;
+mod song;
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod web_output;
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, mpsc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread;
+
+use bevy::asset::{AssetApp, AssetPlugin};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::audio::{AddAudioSource, AudioPlugin};
+use bevy::prelude::*;
+
+#[cfg(not(target_arch = "wasm32"))]
+use output::{MixerSource, PendingOutput, setup_output};
+#[cfg(feature = "s98")]
+use song::S98Loader;
+#[cfg(feature = "xgm")]
+use song::XgmLoader;
+use song::{MdxLoader, VgmLoader};
+
+pub use chipstream::audio::{
+    AudioError, Gain, NativeEffect, StereoBalance, StereoBlock, StereoEffect,
+};
+pub use chipstream::chip::{ChipRegisterWrite, SampleRate};
+#[cfg(feature = "s98")]
+pub use chipstream::sequencer::S98SequencerOptions;
+#[cfg(feature = "xgm")]
+pub use chipstream::sequencer::XgmSequencerOptions;
+pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
+pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
+pub use clock::{ClockObservation, PlaybackClock};
+pub use playback::{
+    Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
+};
+pub use sequencer::{SequencerAccess, SequencerAlreadyStarted, SequencerOperationResult};
+pub use song::ChipSong;
+pub use soundlog::chip::{self as chip_specs, PsgSpec, Ym2151Spec};
+#[cfg(target_arch = "wasm32")]
+pub use web::WebAudio;
+
+const RATE: u32 = 48_000;
+const CHUNK: usize = 256;
+
+/// Registers song assets and worker-backed audio output.
+///
+/// On native targets, add Bevy's asset and audio plugins before this plugin.
+/// On WebAssembly, add the asset plugin and insert a `WebAudio` non-send
+/// resource first; Bevy Audio must not be enabled. This first version
+/// supports VGM and MDX playback and gain control, with optional XGM v1 and
+/// S98 playback. MDX PDX references use the
+/// final path component, in the same directory and asset source. The exact
+/// spelling is tried first; when no extension is present, `.pdx` then `.PDX`
+/// are tried. Case matching depends on the asset source; no directory-wide
+/// case-insensitive search is performed. Missing or invalid PDX data fails
+/// the MDX asset load. PDX is tracked as a loader dependency; existing song
+/// instances retain the bytes they started with. Processed asset deployments
+/// must include the referenced PDX files alongside their MDX files.
+/// Independent effects support YMFM chips and feature-gated non-PCM backends.
+/// Optional experimental speed correction changes pitch and does not
+/// guarantee device synchronization. Native output uses standard channels
+/// and is not real-time safe; the Web AudioWorklet uses a bounded PCM queue.
+pub struct ChipstreamPlugin;
+
+impl Plugin for ChipstreamPlugin {
+    fn build(&self, app: &mut App) {
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(
+            app.is_plugin_added::<AssetPlugin>() && app.is_plugin_added::<AudioPlugin>(),
+            "ChipstreamPlugin requires Bevy's AssetPlugin and AudioPlugin first"
+        );
+        #[cfg(target_arch = "wasm32")]
+        assert!(
+            app.is_plugin_added::<AssetPlugin>(),
+            "ChipstreamPlugin requires Bevy's AssetPlugin first"
+        );
+        app.init_asset::<ChipSong>()
+            .init_asset_loader::<VgmLoader>()
+            .init_asset_loader::<MdxLoader>();
+        #[cfg(feature = "s98")]
+        app.init_asset_loader::<S98Loader>();
+        #[cfg(feature = "xgm")]
+        app.init_asset_loader::<XgmLoader>();
+        let (control, worker) = Chipstream::new();
+        let metrics = worker.metrics();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.add_audio_source::<MixerSource>();
+            let (sender, receiver) = mpsc::sync_channel(4);
+            thread::Builder::new()
+                .name("chipstream-render".into())
+                .spawn(move || worker.run(sender))
+                .expect("failed to spawn chipstream render worker");
+            app.insert_resource(PendingOutput(Mutex::new(Some(receiver)), metrics.clone()))
+                .add_systems(Startup, setup_output);
+        }
+        #[cfg(target_arch = "wasm32")]
+        app.world()
+            .get_non_send::<WebAudio>()
+            .expect("insert WebAudio as a non-send resource before ChipstreamPlugin")
+            .attach(worker, metrics.clone())
+            .expect("failed to initialize chipstream Web output");
+        app.insert_resource(control)
+            .insert_resource(PlaybackClock::new(metrics))
+            .add_systems(Update, clock::update_clock);
+    }
+}
