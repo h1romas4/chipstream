@@ -554,10 +554,25 @@ panic. Use a non-blocking handoff to communicate results to Bevy systems.
 
 ### Render and output timing
 
-The plugin renders 48 kHz stereo in 256-frame blocks with a four-block bounded
-PCM queue. Commands apply to audio not yet rendered; already queued PCM cannot
-be changed. Queue depth is not a device-latency guarantee. Underruns insert
-silence.
+The plugin renders 48 kHz stereo in 256-frame blocks. Native output defaults
+to a four-block bounded PCM queue. Insert [`NativeOutputConfig`] before
+[`ChipstreamPlugin`] to increase its capacity if the decoder underruns:
+
+```rust,ignore
+use std::num::NonZeroUsize;
+use chipstream_bevy::{ChipstreamPlugin, NativeOutputConfig};
+
+app.insert_resource(NativeOutputConfig {
+    buffer_blocks: NonZeroUsize::new(16).unwrap(),
+});
+app.add_plugins(ChipstreamPlugin);
+```
+
+The configuration is read when the plugin is added and is native-only. The
+Web AudioWorklet queue is unchanged. Commands apply to audio not yet rendered;
+already queued PCM cannot be changed. Larger queues may reduce underruns but
+increase control latency. Queue depth is not a device-latency guarantee.
+Underruns insert silence.
 
 [`PlaybackClock`] compares frames delivered to the output decoder against Bevy
 `Time<Virtual>`; it does not observe the hardware playback clock. For example:
@@ -665,6 +680,7 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 
 | Example | Command | Purpose |
 | --- | --- | --- |
+| [`piano_roll`](examples/piano_roll.rs) | `cargo run -p chipstream-bevy --example piano_roll` | Display a 3D piano roll, then play the bundled VGM with a moving camera, note shadows, and glow. |
 | [`vgm_streaming`](examples/vgm_streaming.rs) | `cargo run -p chipstream-bevy --example vgm_streaming -- song.vgm` | Stream VGM; add `--render-only` for device-free rendering. |
 | [`mdx_asset_loading`](examples/mdx_asset_loading.rs) | `cargo run -p chipstream-bevy --example mdx_asset_loading -- music/song.mdx` | Load MDX and its referenced PDX. |
 | [`vgm_channel_mute`](examples/vgm_channel_mute.rs) | `cargo run -p chipstream-bevy --example vgm_channel_mute -- song.vgm` | Change a YM2151 key-on filter during playback. |

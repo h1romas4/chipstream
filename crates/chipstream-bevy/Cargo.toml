@@ -45,5 +45,8 @@ web-time = "1"
 rodio = { version = "0.22.2", default-features = false }
 rtrb = "0.4.1"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["3d"] }
+
 [lints]
 workspace = true

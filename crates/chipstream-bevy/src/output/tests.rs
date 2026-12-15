@@ -4,6 +4,32 @@ use chipstream::chip::SampleRate as ChipRate;
 use std::sync::mpsc;
 
 #[test]
+fn configured_queue_can_supply_a_large_decoder_burst() {
+    use std::num::NonZeroUsize;
+
+    let config = NativeOutputConfig {
+        buffer_blocks: NonZeroUsize::new(16).unwrap(),
+    };
+    let (sender, receiver) = native_output_channel(config);
+    for _ in 0..config.buffer_blocks.get() {
+        sender
+            .try_send(Ok(StereoBlock::new(
+                ChipRate::from_hz(RATE),
+                vec![[0.25, 0.5]; crate::CHUNK],
+            )
+            .unwrap()))
+            .unwrap();
+    }
+    let metrics = Arc::new(StreamMetrics::default());
+    let mut decoder = MixerDecoder::new(receiver, Arc::clone(&metrics));
+    for _ in 0..(8 * crate::CHUNK) {
+        assert_eq!(decoder.next(), Some(0.25));
+        assert_eq!(decoder.next(), Some(0.5));
+    }
+    assert_eq!(metrics.snapshot().underruns, 0);
+}
+
+#[test]
 fn decoder_keeps_underruns_and_pcm_stereo_aligned() {
     let (sender, receiver) = mpsc::sync_channel(1);
     let source = MixerSource(

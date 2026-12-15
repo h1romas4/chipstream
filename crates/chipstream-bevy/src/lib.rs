@@ -12,9 +12,9 @@ mod web;
 mod web_output;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Mutex, mpsc};
-#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{num::NonZeroUsize, sync::Mutex};
 
 use bevy::asset::{AssetApp, AssetPlugin};
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,7 +22,7 @@ use bevy::audio::{AddAudioSource, AudioPlugin};
 use bevy::prelude::*;
 
 #[cfg(not(target_arch = "wasm32"))]
-use output::{MixerSource, PendingOutput, setup_output};
+use output::{MixerSource, PendingOutput, native_output_channel, setup_output};
 #[cfg(feature = "s98")]
 use song::S98Loader;
 #[cfg(feature = "xgm")]
@@ -51,6 +51,28 @@ pub use web::WebAudio;
 
 const RATE: u32 = 48_000;
 const CHUNK: usize = 256;
+
+/// Native output queue configuration, read when [`ChipstreamPlugin`] is added.
+///
+/// Insert this resource before the plugin to change the queue capacity. A
+/// larger queue can prevent underruns when the audio device requests large
+/// bursts, but delays changes to playback and effects. The default is four
+/// blocks; each block currently contains 256 stereo frames at 48 kHz.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct NativeOutputConfig {
+    /// Number of PCM blocks that may be queued for the audio decoder.
+    pub buffer_blocks: NonZeroUsize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for NativeOutputConfig {
+    fn default() -> Self {
+        Self {
+            buffer_blocks: NonZeroUsize::new(4).expect("four is nonzero"),
+        }
+    }
+}
 
 /// Registers song assets and worker-backed audio output.
 ///
@@ -95,8 +117,10 @@ impl Plugin for ChipstreamPlugin {
         let metrics = worker.metrics();
         #[cfg(not(target_arch = "wasm32"))]
         {
+            app.init_resource::<NativeOutputConfig>();
             app.add_audio_source::<MixerSource>();
-            let (sender, receiver) = mpsc::sync_channel(4);
+            let (sender, receiver) =
+                native_output_channel(*app.world().resource::<NativeOutputConfig>());
             thread::Builder::new()
                 .name("chipstream-render".into())
                 .spawn(move || worker.run(sender))
