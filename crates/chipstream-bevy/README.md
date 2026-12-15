@@ -78,6 +78,9 @@ supports `--render-only`, which renders without an audio device.
 
 ### Web
 
+See [Web build requirements](#web-build-requirements) for the required
+toolchain and sysroot.
+
 On `wasm32-unknown-unknown`, use Bevy without its `audio` or `bevy_audio`
 feature. Bevy Audio currently uses a different CPAL version whose Wasm exports
 conflict with the AudioWorklet backend.
@@ -598,12 +601,31 @@ path allocates and uses standard channels, so it is not real-time safe. A
 device-free Rodio player test showed an initial stereo channel mismatch; its
 effect on real devices has not been verified.
 
+### Web build requirements
+
+`chipstream-bevy` depends on `ymfm-sys` through `chipstream`. Building for
+`wasm32-unknown-unknown` requires the atomics-enabled
+`wasm32-unknown-unknown-libcxx-atomics` C++ sysroot and a rebuilt Rust standard
+library. Obtain and configure the sysroot as described in the
+[ymfm-sys WebAssembly build instructions](https://github.com/h1romas4/ymfm-sys#wasm32-unknown-unknown).
+Use nightly Rust with the `rust-src` component, and include the following in
+the application's `.cargo/config.toml`:
+
+```toml
+[env]
+CFLAGS_wasm32_unknown_unknown = "-matomics -mbulk-memory"
+
+[unstable]
+build-std = ["std", "panic_abort"]
+```
+
+These settings are required in addition to the sysroot and C++ compiler flags
+described by `ymfm-sys`; they do not configure the C++ sysroot by themselves.
+
 ### Browser requirements
 
-The browser build requires WebAssembly atomics and shared memory, a rebuilt
-standard library, and an atomics-compatible C++ sysroot. Serve the page in a
-secure, cross-origin-isolated context (HTTPS or localhost). For example, set
-these HTTP response headers on the page:
+Serve the page in a secure, cross-origin-isolated context (HTTPS or localhost).
+For example, set these HTTP response headers on the page:
 
 ```http
 Cross-Origin-Opener-Policy: same-origin
