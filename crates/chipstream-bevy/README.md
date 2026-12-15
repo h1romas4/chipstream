@@ -614,6 +614,18 @@ Use nightly Rust with the `rust-src` component, and include the following in
 the application's `.cargo/config.toml`:
 
 ```toml
+[target.wasm32-unknown-unknown]
+rustflags = [
+    "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals",
+    "-C", "link-arg=--shared-memory",
+    "-C", "link-arg=--max-memory=1073741824",
+    "-C", "link-arg=--import-memory",
+    "-C", "link-arg=--export=__wasm_init_tls",
+    "-C", "link-arg=--export=__tls_size",
+    "-C", "link-arg=--export=__tls_align",
+    "-C", "link-arg=--export=__tls_base",
+]
+
 [env]
 CFLAGS_wasm32_unknown_unknown = "-matomics -mbulk-memory"
 
