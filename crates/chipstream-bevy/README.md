@@ -854,4 +854,4 @@ for backend sources, licenses, and format details.
 
 ## License
 
-[BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html).
+BSD-3-Clause
