@@ -1,9 +1,10 @@
 # chipstream-bevy
 
-`chipstream-bevy` integrates chipstream playback with Bevy. It loads VGM and
-MDX songs, plus feature-enabled XGM v1 and S98 songs, and mixes multiple song
-instances and independent effect chips into one audio stream. Sequencing and
-mixing run on a render worker; native output uses Bevy Audio, and browser
+`chipstream-bevy` integrates [chipstream](https://github.com/h1romas4/chipstream) playback with [Bevy](https://bevy.org/).
+
+It loads VGM songs, plus feature-enabled MDX, XGM v1, and S98 songs, and mixes multiple song instances and independent effect chips into one audio stream.
+
+Sequencing and mixing run on a render worker; native output uses Bevy Audio, and browser
 output uses an AudioWorklet.
 
 ## Contents
