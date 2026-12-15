@@ -22,6 +22,15 @@ nddrv
 
 Alternatively, download a prebuilt binary for Linux, Windows, or macOS from the [GitHub Releases](https://github.com/h1romas4/chipstream/releases) page.
 
+### chipstream-bevy (WIP)
+
+ChipStream Player is a web-based music player built with the
+[Bevy game engine](https://bevy.org/) and `chipstream-bevy`.
+
+![ChipStream Player](crates/chipstream-bevy/assets/images/chipstream-bevy-web.png)
+
+🌐[Try ChipStream Player](https://chipstream.netlify.app/)
+
 ### soundlog
 
 ```bash
@@ -96,6 +105,7 @@ Options:
 | Crate | Type | Description | Documentation | crates.io |
 | --- | --- | --- | --- | --- |
 | `chipstream` | `lib` | Sound-chip emulation and device-independent VGM, MDX, XGM v1, and S98 playback. | [README](crates/chipstream/README.md) | [0.7.0](https://crates.io/crates/chipstream) |
+| `chipstream-bevy` | `lib` | [Bevy game engine](https://bevy.org/) integration for chipstream playback, mixing, and sound effects. | [README](crates/chipstream-bevy/README.md) | - |
 | `chipstream-ndsif` | `lib` | NDSIF hardware adapters and routing for chipstream. | [README](crates/chipstream-ndsif/README.md) | [0.7.0](https://crates.io/crates/chipstream-ndsif) |
 | `chipstream-gstreamer` | `plugin` | GStreamer source for VGM, MDX, and XGM v1 playback through chipstream. | [README](crates/chipstream-gstreamer/README.md) | - |
 | `cstools` | `bin` | VGM/VGZ, MDX, MML, XGM/XGZ, and S98 player using chipstream. | [README](crates/cstools/README.md) | - |
