@@ -99,6 +99,14 @@ fn matrix_preserves_native_layout_and_applies_oki_pan() {
         &[[0.0, 64.0 / 32768.0], [0.0, 192.0 / 32768.0]]
     );
     assert_eq!(stereo.sample_rate(), native.sample_rate_ratio());
+    let mut buffer = Vec::with_capacity(16);
+    buffer.push([9.0, 9.0]);
+    let pointer = buffer.as_ptr();
+    let reused = matrix.convert_into(&native, buffer).unwrap();
+    assert_eq!(reused, stereo);
+    let buffer = reused.into_frames();
+    assert_eq!(buffer.as_ptr(), pointer);
+    assert_eq!(buffer.len(), 2);
     let wrong = StereoMatrix::new(vec![[1.0, 0.0], [0.0, 1.0]]).unwrap();
     assert!(matches!(
         wrong.convert(&native),

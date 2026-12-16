@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `StereoMatrix::convert_into` and `StereoBlock::into_frames` to reuse
+  frame buffers across stereo conversions.
 - Respect the YMZ280B external-memory enable bit during sample playback.
 - Add `TimelineMixer` for mixing aligned PCM channels with scheduled gain
   automation, plus `GainRamp` and ramped mixing methods on `StereoMixer`.

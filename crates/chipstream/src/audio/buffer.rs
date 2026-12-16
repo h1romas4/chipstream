@@ -165,6 +165,11 @@ impl StereoBlock {
         &self.frames
     }
 
+    /// Recover the owned frame buffer for reuse.
+    pub fn into_frames(self) -> Vec<[f32; 2]> {
+        self.frames
+    }
+
     /// Transform frames using a reusable scratch buffer.
     ///
     /// The closure receives a copy of the frames and may change their values,
@@ -224,6 +229,15 @@ impl StereoMatrix {
     /// no chip-specific channel layout or normalization is guessed.
     pub fn convert(&self, input: &NativeBlock<'_>) -> Result<StereoBlock, AudioError> {
         self.convert_with_gains(input, None)
+    }
+
+    /// Convert using a caller-owned buffer, replacing its previous contents.
+    pub fn convert_into(
+        &self,
+        input: &NativeBlock<'_>,
+        frames: Vec<[f32; 2]>,
+    ) -> Result<StereoBlock, AudioError> {
+        self.convert_with_gains_into(input, None, frames)
     }
 
     /// Convert native frames with optional per-output gains and chip mutes.

@@ -489,6 +489,8 @@ above. Output levels vary by chip; use effect gain to balance them. Some chips
 generate samples at several MHz, so effect voices can use substantial CPU and
 temporary memory. A chip whose native sample rate changes during playback
 reports an [`EffectError`](PlaybackEvent::EffectError).
+Each effect voice retains scratch buffers sized for its largest rendered span;
+the output block and chip backends may still allocate during rendering.
 
 Effect sample-rate conversion favors low latency: it averages native samples
 within each output frame when downsampling and holds the last sample when

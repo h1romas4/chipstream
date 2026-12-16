@@ -40,6 +40,9 @@ pub struct EffectVoice {
     rate: SampleRate,
     phase: u64,
     last_frame: [f32; 2],
+    counts: Vec<usize>,
+    raw: Vec<i32>,
+    stereo: Vec<[f32; 2]>,
 }
 
 impl EffectVoice {
@@ -145,6 +148,9 @@ impl EffectVoice {
             rate,
             phase: 0,
             last_frame: [0.0; 2],
+            counts: Vec::new(),
+            raw: Vec::new(),
+            stereo: Vec::new(),
         })
     }
 
@@ -207,7 +213,8 @@ impl EffectVoice {
         let channels = chip.channels();
         let numerator = u64::from(self.rate.numerator());
         let denominator = u64::from(RATE) * u64::from(self.rate.denominator().get());
-        let mut counts = Vec::with_capacity(frames);
+        self.counts.clear();
+        self.counts.reserve(frames);
         let mut phase = self.phase;
         let mut native_frames = 0_usize;
         for _ in 0..frames {
@@ -220,16 +227,18 @@ impl EffectVoice {
             native_frames = native_frames
                 .checked_add(count)
                 .ok_or("effect block is too large")?;
-            counts.push(count);
+            self.counts.push(count);
         }
         let samples = native_frames
             .checked_mul(channels)
             .ok_or("effect block is too large")?;
-        let mut raw = vec![0; samples];
-        let native = self.capture.capture(&mut raw)?;
-        let stereo = self.matrix.convert(&native)?;
+        self.raw.resize(samples, 0);
+        let native = self.capture.capture(&mut self.raw)?;
+        let stereo = self
+            .matrix
+            .convert_into(&native, std::mem::take(&mut self.stereo))?;
         let mut input = stereo.frames().iter();
-        for count in counts {
+        for &count in &self.counts {
             if count != 0 {
                 let mut sum = [0.0; 2];
                 for frame in input.by_ref().take(count) {
@@ -240,6 +249,7 @@ impl EffectVoice {
             }
             output.push(self.last_frame);
         }
+        self.stereo = stereo.into_frames();
         self.phase = phase;
         Ok(())
     }
@@ -710,6 +720,41 @@ pub(crate) mod tests {
                 }),
         );
         check_effect(Chip::Ymf271, 16_934_400, writes);
+    }
+
+    #[test]
+    fn frequent_writes_reuse_scratch_buffers_and_preserve_samples() {
+        let mut voice = EffectVoice::from_chip(Box::new(TestChip {
+            chip: Chip::Sn76489,
+            value: 0,
+            rate: RATE,
+            channels: 2,
+        }))
+        .unwrap();
+        voice.render(256).unwrap();
+        let counts = voice.counts.as_ptr();
+        let raw = voice.raw.as_ptr();
+        let stereo = voice.stereo.as_ptr();
+        for _ in 0..3 {
+            let writes = (0..256)
+                .map(|offset| {
+                    (
+                        offset,
+                        ChipRegisterWrite::Psg(PsgSpec {
+                            value: offset as u8,
+                        }),
+                    )
+                })
+                .collect();
+            voice.schedule(writes, true).unwrap();
+            let output = voice.render(256).unwrap();
+            for (offset, frame) in output.frames().iter().enumerate() {
+                assert_eq!(*frame, [offset as f32 / 32768.0; 2]);
+            }
+            assert_eq!(voice.counts.as_ptr(), counts);
+            assert_eq!(voice.raw.as_ptr(), raw);
+            assert_eq!(voice.stereo.as_ptr(), stereo);
+        }
     }
 
     #[test]
