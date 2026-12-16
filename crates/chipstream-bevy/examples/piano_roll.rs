@@ -2,16 +2,7 @@
 //!
 //! `cargo run -p chipstream-bevy --example piano_roll`
 
-use std::{
-    cell::RefCell,
-    error::Error,
-    num::NonZeroUsize,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
-    },
-};
+use std::{cell::RefCell, error::Error, num::NonZeroUsize, rc::Rc};
 
 use bevy::{
     light::{CascadeShadowConfigBuilder, NotShadowCaster},
@@ -26,7 +17,7 @@ use bevy::{
 use chipstream::sequencer::measure_vgm_duration_frames;
 use chipstream_bevy::{
     ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackClock, PlaybackEvent,
-    SongChannel, VgmSequencerOptions,
+    SongChannel, VgmSequencerOptions, frame_difference,
 };
 use soundlog::{
     chip::{Ym2151Spec, event::StateEvent},
@@ -121,10 +112,9 @@ fn analyze_song() -> Result<Vec<Note>, Box<dyn Error>> {
     Ok(std::mem::take(&mut notes.notes))
 }
 
-#[derive(Resource, Clone, Default)]
+#[derive(Resource, Default)]
 struct SongOrigin {
-    frame: Arc<AtomicU32>,
-    ready: Arc<AtomicBool>,
+    frame: Option<u32>,
 }
 
 #[derive(Resource, Default)]
@@ -322,7 +312,6 @@ fn setup(
 fn start_playback(
     mut commands: Commands,
     mut audio: ResMut<Chipstream>,
-    origin: Res<SongOrigin>,
     mut initial: ResMut<InitialRender>,
     mut repeat: ResMut<RepeatPlayback>,
     clock: Res<PlaybackClock>,
@@ -365,14 +354,7 @@ fn start_playback(
         error!("song duration or repeat interval is outside the supported timeline");
         return;
     };
-    let origin = origin.clone();
-    match audio.play_configured(&ChipSong::vgm(SONG), 0.5, move |sequencer| {
-        origin
-            .frame
-            .store(sequencer.output_frame(), Ordering::Relaxed);
-        origin.ready.store(true, Ordering::Release);
-        Ok(())
-    }) {
+    match audio.play(&ChipSong::vgm(SONG), 0.5) {
         Ok(channel) => {
             repeat.period = Some(period);
             repeat.current = Some(channel);
@@ -383,54 +365,51 @@ fn start_playback(
 
 fn repeat_playback(
     mut audio: ResMut<Chipstream>,
-    origin: Res<SongOrigin>,
+    mut origin: ResMut<SongOrigin>,
     clock: Res<PlaybackClock>,
     mut repeat: ResMut<RepeatPlayback>,
+    mut events: MessageReader<PlaybackEvent>,
 ) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(PlaybackEvent::Error { channel, message })) => {
+    for event in events.read() {
+        match event {
+            PlaybackEvent::Started { channel, frame }
+                if repeat.current == Some(*channel) && origin.frame.is_none() =>
+            {
+                origin.frame = Some(*frame);
+            }
+            PlaybackEvent::Error { channel, message } => {
                 error!("playback failed: {message}");
                 if channel.is_none()
-                    || channel == repeat.current
-                    || repeat.next.is_some_and(|(next, _)| Some(next) == channel)
+                    || *channel == repeat.current
+                    || repeat.next.is_some_and(|(next, _)| Some(next) == *channel)
                 {
                     repeat.failed = true;
                     repeat.next = None;
                 }
             }
-            Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(error) => {
-                error!("audio worker unavailable: {error}");
-                repeat.failed = true;
-                repeat.next = None;
-                break;
-            }
+            _ => {}
         }
     }
-    if repeat.failed || !origin.ready.load(Ordering::Acquire) {
+    if repeat.failed {
         return;
     }
+    let Some(mut origin_frame) = origin.frame else {
+        return;
+    };
     let Some(period) = repeat.period else {
         return;
     };
     if let Some((channel, frame)) = repeat.next
-        && clock.output_frames().wrapping_sub(frame) as i32 >= 0
+        && frame_difference(clock.output_frames(), frame) >= 0
     {
-        origin.frame.store(frame, Ordering::Relaxed);
+        origin.frame = Some(frame);
+        origin_frame = frame;
         repeat.current = Some(channel);
         repeat.next = None;
     }
     if repeat.next.is_none() {
-        let frame = origin.frame.load(Ordering::Relaxed).wrapping_add(period);
-        match audio.schedule_configured_with_factories(
-            &ChipSong::vgm(SONG),
-            0.5,
-            frame,
-            |_| {},
-            |_| Ok(()),
-        ) {
+        let frame = origin_frame.wrapping_add(period);
+        match audio.schedule(&ChipSong::vgm(SONG), 0.5, frame) {
             Ok(channel) => repeat.next = Some((channel, frame)),
             Err(error) => {
                 error!("could not schedule song repeat: {error}");
@@ -454,7 +433,7 @@ fn note_offsets(note: &Note, now: f32) -> Option<(f32, f32)> {
 }
 
 fn relative_seconds(frame: u32, origin: u32, rate: u32) -> f32 {
-    frame.wrapping_sub(origin) as i32 as f32 / rate as f32
+    frame_difference(frame, origin) as f32 / rate as f32
 }
 
 fn visible_note(note: &Note, now: f32, next: Option<f32>) -> Option<((f32, f32), f32)> {
@@ -489,14 +468,10 @@ fn animate(
     >,
     mut camera: Query<&mut Transform, (With<RollCamera>, Without<RollNote>)>,
 ) {
-    let origin_ready = origin.ready.load(Ordering::Acquire);
-    let frames = if origin_ready {
-        clock
-            .output_frames()
-            .wrapping_sub(origin.frame.load(Ordering::Relaxed)) as i32
-    } else {
-        0
-    };
+    let origin_ready = origin.frame.is_some();
+    let frames = origin
+        .frame
+        .map_or(0, |frame| frame_difference(clock.output_frames(), frame));
     let now = frames.max(0) as f32 / clock.sample_rate() as f32;
     let next_now = repeat
         .next

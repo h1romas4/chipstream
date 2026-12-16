@@ -9,7 +9,7 @@ use std::{error::Error, fs, num::NonZeroUsize};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream::sequencer::VgmSequencer;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackEvent};
 
 const RATE: u32 = 48_000;
 const CHUNK: usize = 256;
@@ -23,16 +23,9 @@ fn setup(song: Res<Song>, mut audio: ResMut<Chipstream>) {
     }
 }
 
-fn events(audio: Res<Chipstream>) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(event)) => println!("{event:?}"),
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("audio worker unavailable: {error}");
-                break;
-            }
-        }
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        println!("{event:?}");
     }
 }
 

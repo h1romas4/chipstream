@@ -15,7 +15,7 @@ use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
     Chip, ChipSong, Chipstream, ChipstreamPlugin, EffectId, Gain, Instance, NativeOutputConfig,
-    SongChannel, StereoBalance,
+    PlaybackEvent, SongChannel, StereoBalance,
 };
 
 #[derive(Resource)]
@@ -88,16 +88,9 @@ fn update(time: Res<Time<Virtual>>, mut demo: ResMut<Demo>, mut audio: ResMut<Ch
     }
 }
 
-fn events(audio: Res<Chipstream>) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(event)) => println!("{event:?}"),
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("audio worker unavailable: {error}");
-                break;
-            }
-        }
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        println!("{event:?}");
     }
 }
 

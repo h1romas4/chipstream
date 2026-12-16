@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 #[cfg(any(test, target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Mutex};
 
-use bevy::prelude::Resource;
+use bevy::prelude::{Message, Resource};
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::{ChipRegisterWrite, SampleRate};
 #[cfg(feature = "s98")]
@@ -38,7 +38,7 @@ pub struct EffectChannel(u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SequencerOperationId(u32);
 
-/// An immediate control or event-queue error.
+/// An immediate control error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {
     /// Gain must be finite and nonnegative.
@@ -53,8 +53,6 @@ pub enum ControlError {
     ChannelIdsExhausted,
     /// All sequencer operation identifiers have been used.
     OperationIdsExhausted,
-    /// The event queue lock was poisoned.
-    EventQueuePoisoned,
 }
 
 impl fmt::Display for ControlError {
@@ -68,10 +66,15 @@ impl Error for ControlError {}
 /// An asynchronous result from the render worker.
 ///
 /// Events describe rendering, not the time at which audio reaches a device.
-#[derive(Debug)]
+#[derive(Debug, Message)]
 pub enum PlaybackEvent {
     /// An immediate song was initialized, or a scheduled song began rendering.
-    Started(SongChannel),
+    Started {
+        /// Affected song.
+        channel: SongChannel,
+        /// First frame on the wrapping mixer output timeline, not device time.
+        frame: u32,
+    },
     /// A song was initialized and is waiting for its scheduled output frame.
     Scheduled(SongChannel),
     /// A song reached its end.
@@ -156,12 +159,12 @@ enum CommandChannel {
 /// Sends non-blocking controls to the audio worker.
 ///
 /// Commands affect the next unrendered block, not PCM already queued for
-/// output. Drain [`Self::try_event`] regularly to receive asynchronous errors;
-/// the event queue is unbounded. This resource does not measure device time.
+/// output. The plugin dispatches asynchronous results as [`PlaybackEvent`]
+/// messages in `PreUpdate`. This resource does not measure device time.
 #[derive(Resource)]
 pub struct Chipstream {
     commands: Sender<Command>,
-    events: Mutex<Receiver<PlaybackEvent>>,
+    events: Receiver<PlaybackEvent>,
     next_id: u32,
     next_effect_id: u32,
     next_operation_id: u32,
@@ -178,7 +181,7 @@ impl Chipstream {
         (
             Self {
                 commands,
-                events: Mutex::new(event_rx),
+                events: event_rx,
                 next_id: 0,
                 next_effect_id: 0,
                 next_operation_id: 0,
@@ -262,6 +265,20 @@ impl Chipstream {
         ))?;
         self.next_id = next;
         Ok(id)
+    }
+
+    /// Prepare a song and start rendering it at an absolute mixer output frame.
+    ///
+    /// The frame must be in the future when the worker processes the command
+    /// and no more than `i32::MAX` frames ahead. Preparation and missed-deadline
+    /// errors are reported through [`PlaybackEvent::Error`].
+    pub fn schedule(
+        &mut self,
+        song: &ChipSong,
+        gain: f32,
+        frame: u32,
+    ) -> Result<SongChannel, ControlError> {
+        self.schedule_configured_with_factories(song, gain, frame, |_| {}, |_| Ok(()))
     }
 
     /// Prepare a song and start rendering it at an absolute mixer output frame.
@@ -502,12 +519,8 @@ impl Chipstream {
     }
 
     /// Receive one worker event without blocking.
-    pub fn try_event(&self) -> Result<Option<PlaybackEvent>, ControlError> {
-        let receiver = self
-            .events
-            .lock()
-            .map_err(|_| ControlError::EventQueuePoisoned)?;
-        match receiver.try_recv() {
+    pub(crate) fn try_event(&self) -> Result<Option<PlaybackEvent>, ControlError> {
+        match self.events.try_recv() {
             Ok(event) => Ok(Some(event)),
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => Err(ControlError::WorkerDisconnected),
@@ -796,7 +809,10 @@ impl Mixer {
         configure: Option<SequencerOperation>,
     ) -> Result<PlaybackEvent, String> {
         self.prepare(id, data, gain, factories, configure, None)?;
-        Ok(PlaybackEvent::Started(id))
+        Ok(PlaybackEvent::Started {
+            channel: id,
+            frame: self.output_frame,
+        })
     }
 
     fn prepare(
@@ -874,7 +890,7 @@ impl Mixer {
                     continue;
                 }
                 track.scheduled = None;
-                started.push(PlaybackEvent::Started(id));
+                started.push(PlaybackEvent::Started { channel: id, frame });
                 offset as usize
             } else {
                 0

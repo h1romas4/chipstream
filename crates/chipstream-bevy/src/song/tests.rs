@@ -235,7 +235,7 @@ fn loads_mdx_and_pdx_from_the_same_asset_source() {
     }
     assert!(compared > 0);
     assert!(
-        matches!(control.try_event().unwrap(), Some(crate::PlaybackEvent::Started(id)) if id == channel)
+        matches!(control.try_event().unwrap(), Some(crate::PlaybackEvent::Started { channel: id, .. }) if id == channel)
     );
     drop(receiver);
     handle.join().unwrap();
@@ -277,7 +277,7 @@ pub(super) fn assert_pcm_output(song: &ChipSong) {
         }
     }
     assert!(
-        matches!(control.try_event().unwrap(), Some(crate::PlaybackEvent::Started(id)) if id == channel)
+        matches!(control.try_event().unwrap(), Some(crate::PlaybackEvent::Started { channel: id, .. }) if id == channel)
     );
     assert!(peak > 0.001, "PCM output was silent");
     drop(receiver);

@@ -161,7 +161,7 @@ impl ChipSong {
     /// Create a song from uncompressed VGM bytes with sequencer options.
     ///
     /// The options are applied independently to each playback instance.
-    /// Initialization failures are reported through the playback event queue.
+    /// Initialization failures are reported through playback event messages.
     pub fn vgm_with_options(bytes: impl Into<Arc<[u8]>>, options: VgmSequencerOptions) -> Self {
         Self(SongData::Vgm {
             data: bytes.into(),

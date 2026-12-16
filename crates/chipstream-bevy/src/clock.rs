@@ -10,6 +10,14 @@ use crate::RATE;
 use crate::output::OutputStream;
 use crate::output::{StreamMetrics, StreamSnapshot};
 
+/// Difference between two frames on the wrapping mixer output timeline.
+///
+/// The result is meaningful only when the frames are less than half the
+/// `u32` range apart. A negative result means `frame` precedes `origin`.
+pub fn frame_difference(frame: u32, origin: u32) -> i32 {
+    frame.wrapping_sub(origin) as i32
+}
+
 /// Compares game elapsed time with PCM delivered to the decoder.
 ///
 /// The counters wrap at `u32::MAX`. Differences are meaningful while drift
@@ -316,6 +324,13 @@ mod tests {
             underruns,
             started,
         }
+    }
+
+    #[test]
+    fn frame_difference_handles_wrap_in_both_directions() {
+        assert_eq!(frame_difference(3, u32::MAX - 1), 5);
+        assert_eq!(frame_difference(u32::MAX - 1, 3), -5);
+        assert_eq!(frame_difference(3, 3), 0);
     }
 
     #[test]

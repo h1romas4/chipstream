@@ -14,11 +14,95 @@ const VGM: &[u8] = include_bytes!("../../../chipstream/assets/vgm/ym2151_a4.vgm"
 const MDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.mdx");
 const PDX: &[u8] = include_bytes!("../../../chipstream/assets/mdx/mdx_fm_loop.pdx");
 
+#[test]
+fn worker_events_are_broadcast_to_independent_bevy_readers() {
+    use bevy::prelude::*;
+
+    #[derive(Resource, Default)]
+    struct Received {
+        first: Vec<(SongChannel, u32)>,
+        second: Vec<(SongChannel, u32)>,
+        errors: usize,
+    }
+
+    fn first(mut events: MessageReader<PlaybackEvent>, mut received: ResMut<Received>) {
+        for event in events.read() {
+            match event {
+                PlaybackEvent::Started { channel, frame } => {
+                    received.first.push((*channel, *frame))
+                }
+                PlaybackEvent::Error { channel: None, .. } => received.errors += 1,
+                _ => {}
+            }
+        }
+    }
+
+    fn second(mut events: MessageReader<PlaybackEvent>, mut received: ResMut<Received>) {
+        for event in events.read() {
+            if let PlaybackEvent::Started { channel, frame } = event {
+                received.second.push((*channel, *frame));
+            }
+        }
+    }
+
+    let (control, worker) = Chipstream::new();
+    worker
+        .events
+        .send(PlaybackEvent::Started {
+            channel: SongChannel(3),
+            frame: 42,
+        })
+        .unwrap();
+    drop(worker);
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(control)
+        .init_resource::<Received>()
+        .add_message::<PlaybackEvent>()
+        .add_systems(PreUpdate, crate::dispatch_events)
+        .add_systems(Update, (first, second));
+    app.update();
+    app.update();
+    let received = app.world().resource::<Received>();
+    assert_eq!(received.first, [(SongChannel(3), 42)]);
+    assert_eq!(received.second, received.first);
+    assert_eq!(received.errors, 1);
+}
+
 fn effect_writes(writes: Vec<(u32, Ym2151Spec)>) -> Vec<(u32, ChipRegisterWrite)> {
     writes
         .into_iter()
         .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
         .collect()
+}
+
+#[test]
+fn immediate_song_start_reports_mixer_frame() {
+    let mut mixer = Mixer::new().unwrap();
+    mixer.output_frame = u32::MAX - 10;
+    assert!(matches!(
+        mixer.apply(Command::Start(SongChannel(4), ChipSong::vgm(VGM).0, 0.5)),
+        Ok(PlaybackEvent::Started { channel: SongChannel(4), frame }) if frame == u32::MAX - 10
+    ));
+}
+
+#[test]
+fn schedule_queues_a_song_for_the_requested_frame() {
+    let (mut control, worker) = Chipstream::new();
+    let song = ChipSong::vgm(VGM);
+    assert!(matches!(
+        control.schedule(&song, f32::NAN, 1),
+        Err(ControlError::InvalidGain)
+    ));
+    let channel = control.schedule(&song, 0.5, 37).unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    assert!(
+        matches!(mixer.apply(worker.commands.try_recv().unwrap()), Ok(PlaybackEvent::Scheduled(id)) if id == channel)
+    );
+    let (_, events) = mixer.render().unwrap();
+    assert!(events.iter().any(
+        |event| matches!(event, PlaybackEvent::Started { channel: id, frame: 37 } if *id == channel)
+    ));
 }
 
 #[cfg(any(feature = "xgm", feature = "s98"))]
@@ -336,7 +420,7 @@ fn scheduled_song_starts_on_exact_frame_and_retains_its_first_samples() {
         actual.extend_from_slice(block.frames());
         starts += events
             .iter()
-            .filter(|event| matches!(event, PlaybackEvent::Started(SongChannel(1))))
+            .filter(|event| matches!(event, PlaybackEvent::Started { channel: SongChannel(1), frame: actual } if *actual == frame))
             .count();
     }
     let delay = CHUNK + 37;
@@ -435,11 +519,11 @@ fn renders_vgm_and_mdx_and_controls_independent_channels() {
     let mdx = SongChannel(1);
     assert!(matches!(
         mixer.apply(Command::Start(vgm, ChipSong::vgm(VGM).0, 0.25)),
-        Ok(PlaybackEvent::Started(id)) if id == vgm
+        Ok(PlaybackEvent::Started { channel: id, .. }) if id == vgm
     ));
     assert!(matches!(
         mixer.apply(Command::Start(mdx, ChipSong::mdx(MDX, Some(Arc::from(PDX))).0, 0.25)),
-        Ok(PlaybackEvent::Started(id)) if id == mdx
+        Ok(PlaybackEvent::Started { channel: id, .. }) if id == mdx
     ));
     assert!(mixer.tracks.contains_key(&mdx));
     assert!(mixer.tracks.contains_key(&vgm));
@@ -487,7 +571,7 @@ fn worker_reports_bad_song_and_continues_playing() {
     ));
     assert!(matches!(
         control.try_event().unwrap(),
-        Some(PlaybackEvent::Started(id)) if id == good
+        Some(PlaybackEvent::Started { channel: id, .. }) if id == good
     ));
     drop(rx);
     handle.join().unwrap();
@@ -782,7 +866,7 @@ fn worker_controls_native_and_group_effects_for_vgm_and_mdx() {
         }
         assert!(muted_peak < 0.00001);
         assert!(
-            matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == channel)
+            matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started { channel: id, .. }) if id == channel)
         );
         let native_again = native.clone();
         let group_again = group.clone();
@@ -1026,7 +1110,9 @@ fn worker_reports_sequencer_operations_and_keeps_playing_after_errors() {
         control.try_event().unwrap(),
         Some(PlaybackEvent::Error { channel: Some(id), message }) if id == invalid && message == "setup failed"
     ));
-    assert!(matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == mdx));
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started { channel: id, .. }) if id == mdx)
+    );
     assert!(
         info_rx
             .recv_timeout(Duration::from_secs(5))
@@ -1464,10 +1550,10 @@ fn crossfade_and_stop_is_queued_and_reports_completion() {
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(
-        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == outgoing)
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started { channel: id, .. }) if id == outgoing)
     );
     assert!(
-        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started(id)) if id == incoming)
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started { channel: id, .. }) if id == incoming)
     );
     assert!(
         matches!(control.try_event().unwrap(), Some(PlaybackEvent::CrossfadeStarted { outgoing: a, incoming: b }) if a == outgoing && b == incoming)

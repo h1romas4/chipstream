@@ -39,7 +39,7 @@ pub use chipstream::sequencer::S98SequencerOptions;
 pub use chipstream::sequencer::XgmSequencerOptions;
 pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
 pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
-pub use clock::{ClockObservation, PlaybackClock};
+pub use clock::{ClockObservation, PlaybackClock, frame_difference};
 pub use playback::{
     Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
 };
@@ -136,6 +136,34 @@ impl Plugin for ChipstreamPlugin {
             .expect("failed to initialize chipstream Web output");
         app.insert_resource(control)
             .insert_resource(PlaybackClock::new(metrics))
+            .add_message::<PlaybackEvent>()
+            .add_systems(PreUpdate, dispatch_events)
             .add_systems(Update, clock::update_clock);
+    }
+}
+
+fn dispatch_events(
+    audio: Res<Chipstream>,
+    mut messages: MessageWriter<PlaybackEvent>,
+    mut failed: Local<bool>,
+) {
+    if *failed {
+        return;
+    }
+    loop {
+        match audio.try_event() {
+            Ok(Some(event)) => {
+                messages.write(event);
+            }
+            Ok(None) => break,
+            Err(error) => {
+                messages.write(PlaybackEvent::Error {
+                    channel: None,
+                    message: error.to_string(),
+                });
+                *failed = true;
+                break;
+            }
+        }
     }
 }

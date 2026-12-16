@@ -36,7 +36,7 @@ reads an uncompressed VGM, starts playback, and reports asynchronous events:
 ```rust,no_run
 use std::{error::Error, fs};
 use bevy::{audio::AudioPlugin, prelude::*};
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, PlaybackEvent};
 
 #[derive(Resource)]
 struct Song(ChipSong);
@@ -48,16 +48,9 @@ fn start(song: Res<Song>, mut audio: ResMut<Chipstream>) {
     }
 }
 
-fn events(audio: Res<Chipstream>) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(event)) => println!("{event:?}"),
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("audio worker unavailable: {error}");
-                break;
-            }
-        }
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        println!("{event:?}");
     }
 }
 
@@ -114,7 +107,7 @@ shutdown. Dropping the [`Chipstream`] resource also stops the worker.
 Initialization is asynchronous: successful `start()` only means initialization
 was requested. Poll both
 [`WebAudio::try_error()`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
-and [`Chipstream::try_event`].
+and [`PlaybackEvent`] messages.
 An initialization error after the worklet has taken the PCM queue requires a
 new application and handle. See [Timing & Limitations](#timing--limitations)
 for build and deployment requirements.
@@ -261,7 +254,6 @@ and playback.
 
 ```rust,no_run
 use std::error::Error;
-use std::sync::mpsc::{self, Receiver};
 use chipstream::sequencer::{measure_vgm_duration_frames, PlaybackDuration};
 use chipstream_bevy::{ChipSong, Chipstream, ControlError, SongChannel, VgmSequencerOptions};
 
@@ -271,19 +263,15 @@ fn start_first(
     audio: &mut Chipstream,
     vgm: &[u8],
     options: VgmSequencerOptions,
-) -> Result<(SongChannel, u32, Receiver<u32>), Box<dyn Error>> {
+) -> Result<(SongChannel, u32), Box<dyn Error>> {
     let duration = match measure_vgm_duration_frames(vgm, RATE, options)? {
         PlaybackDuration::Finite(frames) => frames,
         PlaybackDuration::Unbounded => return Err("song loops indefinitely".into()),
         PlaybackDuration::Unknown => return Err("song duration could not be determined".into()),
     };
     let song = ChipSong::vgm_with_options(vgm, options);
-    let (sender, origin) = mpsc::channel();
-    let channel = audio.play_configured(&song, 0.25, move |sequencer| {
-        sender.send(sequencer.output_frame())?;
-        Ok(())
-    })?;
-    Ok((channel, duration, origin))
+    let channel = audio.play(&song, 0.25)?;
+    Ok((channel, duration))
 }
 
 fn schedule_next(
@@ -294,19 +282,20 @@ fn schedule_next(
     gap_frames: u32,
 ) -> Result<SongChannel, ControlError> {
     let frame = first_frame.wrapping_add(duration).wrapping_add(gap_frames);
-    audio.schedule_configured_with_factories(next, 0.25, frame, |_| {}, |_| Ok(()))
+    audio.schedule(next, 0.25, frame)
 }
 ```
 
-In the application, poll the returned receiver with `try_recv()` in a Bevy
-system. Once the first frame arrives, call `schedule_next` with a preloaded
-song. Use `gap_frames = 0` for no added silence, or `48_000` for one second.
-Handle a disconnected receiver and drain [`try_event`](Chipstream::try_event) for asynchronous
-initialization and scheduling errors. A queued command is not confirmation:
+In a Bevy system, read [`PlaybackEvent`] messages and match
+`Started { channel, frame }` for the first song. Call `schedule_next` with that
+frame and a preloaded song. Use `gap_frames = 0` for no added silence, or
+`48_000` for one second. Handle `Error` messages for asynchronous initialization
+and scheduling errors. A queued command is not confirmation:
 [`Scheduled`](PlaybackEvent::Scheduled) reports successful preparation,
 [`Started`](PlaybackEvent::Started) reports that rendering has reached the
-start, and [`Finished`](PlaybackEvent::Finished) reports that rendering ended.
-If the first song fails to initialize, it may never send its origin.
+start and includes its first mixer frame, and [`Finished`](PlaybackEvent::Finished)
+reports that rendering ended. If the first song fails to initialize, no start
+frame is sent.
 
 The target must still be in the future when the Worker processes the command,
 and no more than `i32::MAX` frames ahead on the wrapping timeline; otherwise
@@ -433,8 +422,11 @@ register writes for two effects.
 
 ### Events and errors
 
-Drain [`try_event`](Chipstream::try_event) regularly, as in
-[Getting Started](#native): the event queue is unbounded.
+The plugin dispatches [`PlaybackEvent`] messages in `PreUpdate`. Read them with
+Bevy's `MessageReader`, as in [Getting Started](#native). Each reader can see
+the same messages independently; readers must run within Bevy's message retention period. The
+internal worker queue is drained on each update and is unbounded while the app
+is not updating.
 [`PlaybackEvent::Started`] confirms an immediate song was initialized or a
 scheduled song began rendering; [`Scheduled`](PlaybackEvent::Scheduled)
 confirms its preparation. [`Error`](PlaybackEvent::Error) reports song or
@@ -602,13 +594,14 @@ observation, not speed correction. See
 [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for an example with
 `--sync`.
 
-During successful [`play_configured`](Chipstream::play_configured),
-[`SequencerAccess::output_frame`] is the
-song's first frame on the shared mixer timeline. Add an event's sequencer frame
+The `Started` message includes the song's first frame on the shared mixer
+timeline. During successful [`play_configured`](Chipstream::play_configured),
+[`SequencerAccess::output_frame`] provides the same origin. Add an event's sequencer frame
 to that origin with wrapping arithmetic and compare it with
 [`PlaybackClock::output_frames`]. The latter excludes underrun silence and
-device latency. These 32-bit counters wrap; compare differences only within
-half the counter range. State and write events can arrive before audible output.
+device latency. These 32-bit counters wrap; use [`frame_difference`] to compare
+frames less than half the counter range apart. State and write events can arrive
+before audible output.
 
 Song-level pause and seek are not exposed by this plugin.
 [`WebAudio::pause`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
@@ -721,6 +714,7 @@ workspace profiles are unchanged.
 | [`play(song, gain)`](Chipstream::play) | Queue another song instance. |
 | [`play_configured(song, gain, configure)`](Chipstream::play_configured) | Configure its sequencer before rendering. |
 | [`play_configured_with_factories(song, gain, factories, configure)`](Chipstream::play_configured_with_factories) | Configure chip factories and the sequencer before rendering. |
+| [`schedule(song, gain, frame)`](Chipstream::schedule) | Prepare a song for a future mixer frame. |
 | [`schedule_configured_with_factories(song, gain, frame, factories, configure)`](Chipstream::schedule_configured_with_factories) | Prepare a song for a future mixer frame. |
 | [`with_sequencer(channel, operation)`](Chipstream::with_sequencer) | Queue a sequencer operation and return its ID. |
 | [`set_gain(channel, gain, duration_frames)`](Chipstream::set_gain) | Fade a song to the target gain. |
@@ -732,7 +726,6 @@ workspace profiles are unchanged.
 | [`replace_effect_writes(channel, writes)`](Chipstream::replace_effect_writes) | Atomically replace pending effect writes. |
 | [`set_effect_gain(channel, gain, duration_frames)`](Chipstream::set_effect_gain) | Fade an effect chip to the target gain. |
 | [`stop_effect(channel)`](Chipstream::stop_effect) | Remove an effect chip and its pending writes. |
-| [`try_event()`](Chipstream::try_event) | Receive one Worker event without blocking. |
 
 ### `SequencerAccess`
 
@@ -762,6 +755,7 @@ workspace profiles are unchanged.
 | --- | --- |
 | [`PlaybackClock::observation()`](PlaybackClock::observation) | Most recent [`ClockObservation`], if available. |
 | [`PlaybackClock::output_frames()`](PlaybackClock::output_frames) / [`sample_rate()`](PlaybackClock::sample_rate) | Frames delivered to output / mixer sample rate. |
+| [`frame_difference(frame, origin)`](frame_difference) | Compare wrapping mixer timeline positions. |
 | [`PlaybackClock::set_sync_enabled(enabled)`](PlaybackClock::set_sync_enabled) / [`sync_enabled()`](PlaybackClock::sync_enabled) / [`speed()`](PlaybackClock::speed) | Experimental correction control and state; native only. |
 | [`ClockObservation`] | `game_frames`, `source_frames`, `drift_frames`, `rendered_ahead`, and `underrun_frames`. |
 | [`WebAudio::new()`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs) | Create a Web output handle; Wasm only. |
@@ -777,7 +771,7 @@ workspace profiles are unchanged.
 | [`SequencerOperationId`] | Identifies a queued sequencer operation. |
 | [`SequencerOperationResult`] | Result type returned from a sequencer operation. |
 | [`SequencerAlreadyStarted`] | A tracker or callback was configured after rendering began. |
-| [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, `OperationIdsExhausted`, or `EventQueuePoisoned`. |
+| [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, or `OperationIdsExhausted`. |
 | [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | [`AudioError`], [`Gain`], [`NativeEffect`], [`StereoBalance`], [`StereoBlock`], [`StereoEffect`], [`SampleRate`]. |
 | Sequencer re-exports | [`Chip`], [`Instance`], [`NativeOutput`], [`EffectId`], [`OutputGroupId`]. |

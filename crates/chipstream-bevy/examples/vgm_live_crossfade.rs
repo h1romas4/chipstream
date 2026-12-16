@@ -11,7 +11,7 @@ use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
     Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, EffectChannel,
-    NativeOutputConfig, PlaybackClock, SongChannel, Ym2151Spec,
+    NativeOutputConfig, PlaybackClock, PlaybackEvent, SongChannel, Ym2151Spec,
 };
 
 fn beep(key_code: u8) -> Vec<(u32, ChipRegisterWrite)> {
@@ -111,18 +111,11 @@ fn control_demo(time: Res<Time<Virtual>>, mut audio: ResMut<Chipstream>, mut dem
 fn report(
     time: Res<Time<Virtual>>,
     clock: Res<PlaybackClock>,
-    audio: Res<Chipstream>,
+    mut events: MessageReader<PlaybackEvent>,
     mut demo: ResMut<Demo>,
 ) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(event)) => println!("{event:?}"),
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("audio worker unavailable: {error}");
-                break;
-            }
-        }
+    for event in events.read() {
+        println!("{event:?}");
     }
     if time.elapsed().saturating_sub(demo.last_report) < Duration::from_secs(1) {
         return;

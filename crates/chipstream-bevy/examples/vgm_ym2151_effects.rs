@@ -8,7 +8,8 @@ use std::{error::Error, fs, num::NonZeroUsize};
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
 use chipstream_bevy::{
-    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, Ym2151Spec,
+    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig,
+    PlaybackEvent, Ym2151Spec,
 };
 
 fn beep(key_code: u8) -> Vec<(u32, ChipRegisterWrite)> {
@@ -66,16 +67,9 @@ fn start(
     }
 }
 
-fn events(audio: Res<Chipstream>) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(event)) => println!("{event:?}"),
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("audio worker unavailable: {error}");
-                break;
-            }
-        }
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        println!("{event:?}");
     }
 }
 

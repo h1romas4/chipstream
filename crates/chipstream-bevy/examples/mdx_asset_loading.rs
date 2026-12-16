@@ -9,7 +9,7 @@ use std::{error::Error, num::NonZeroUsize};
 use bevy::asset::LoadState;
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackEvent};
 
 #[derive(Resource)]
 struct PendingSong {
@@ -46,16 +46,9 @@ fn play_when_loaded(
     }
 }
 
-fn events(audio: Res<Chipstream>) {
-    loop {
-        match audio.try_event() {
-            Ok(Some(event)) => println!("{event:?}"),
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("audio worker unavailable: {error}");
-                break;
-            }
-        }
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        println!("{event:?}");
     }
 }
 
