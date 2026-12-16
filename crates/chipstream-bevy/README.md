@@ -18,6 +18,7 @@ and browser output uses an AudioWorklet.
 - [Timing & Limitations](#timing--limitations)
 - [API Reference](#api-reference)
 - [Cargo Features](#cargo-features)
+- [Bevy Compatibility](#bevy-compatibility)
 - [License](#license)
 
 ## Getting Started
@@ -1121,6 +1122,12 @@ chip as an effect, enable its feature on `chipstream-bevy` itself. For example,
 
 See the [chipstream Cargo feature reference](../chipstream/README.md#cargo-features)
 for backend sources, licenses, and format details.
+
+## Bevy Compatibility
+
+| Bevy | `chipstream-bevy` |
+| --- | --- |
+| 0.20.1 | 0.1.0 |
 
 ## License
 
