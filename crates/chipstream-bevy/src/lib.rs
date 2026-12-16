@@ -35,6 +35,8 @@ pub use chipstream::audio::{
     AudioError, Gain, NativeEffect, StereoBalance, StereoBlock, StereoEffect,
 };
 pub use chipstream::chip::{ChipRegisterWrite, SampleRate};
+#[cfg(feature = "mdx")]
+pub use chipstream::sequencer::MdxSequencerOptions;
 #[cfg(feature = "s98")]
 pub use chipstream::sequencer::S98SequencerOptions;
 #[cfg(feature = "xgm")]

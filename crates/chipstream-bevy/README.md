@@ -184,14 +184,15 @@ a loader dependency and must be included in processed deployments. Already
 playing instances retain their original bytes.
 
 For application-supplied bytes, use [`ChipSong::vgm`] or
-[`ChipSong::vgm_with_options`]. With `mdx`, use [`ChipSong::mdx`][mdx]; passing
-`None` for PDX disables PCM even when the MDX names a PDX. With the corresponding feature,
+[`ChipSong::vgm_with_options`]. With `mdx`, use [`ChipSong::mdx`][mdx] or
+[`mdx_with_options`][mdx-options]; passing `None` for PDX disables PCM even when
+the MDX names a PDX. With the corresponding feature,
 [`ChipSong::xgm`][xgm] and [`ChipSong::s98`][s98] are also available, along
 with [`xgm_with_options`][xgm-options] and [`s98_with_options`][s98-options].
 
 Options apply separately to each playback instance. Asset-loaded songs use
 defaults; construct a song from bytes to select other options. VGM, XGM, and
-S98 data are parsed on the render Worker, with invalid data reported as
+S98 and MDX data are parsed on the render Worker, with invalid data reported as
 [`PlaybackEvent::Error`]. VGZ decompression is the caller's responsibility.
 
 XGM support is for v1; the `xgm` feature also enables the SN76496 backend
@@ -208,6 +209,82 @@ Other backends can be enabled through `chipstream-bevy` features or a direct
 `chipstream` dependency, as described in [Cargo Features](#cargo-features).
 Disabled or unsupported backends have the limitations described in the
 chipstream documentation.
+
+### Song playback options
+
+Construct a VGM song from bytes with [`ChipSong::vgm_with_options`] to set its
+loop count and fade duration. See also the runnable
+[`vgm_playback_options`](examples/vgm_playback_options.rs) example:
+
+```rust,no_run
+use std::time::Duration;
+use chipstream_bevy::{ChipSong, PlaybackOptions, VgmSequencerOptions};
+
+fn configured_song(vgm: Vec<u8>) -> ChipSong {
+    let options = VgmSequencerOptions {
+        playback: PlaybackOptions {
+            loop_count: Some(2),
+            fadeout: Some(Duration::from_secs(2)),
+        },
+        ..Default::default()
+    };
+    ChipSong::vgm_with_options(vgm, options)
+}
+```
+
+`loop_count` requests the number of song traversals; `Some(0)` is treated as
+one, and `None` allows unlimited looping. VGM header loop settings can affect
+the effective count. `fadeout` starts after the final loop boundary; `None`
+or a zero duration disables it. Songs without loops and unlimited playback
+ignore the fade. Defaults request one traversal with no fade.
+
+The feature-enabled [`ChipSong::mdx_with_options`][mdx-options],
+[`ChipSong::xgm_with_options`][xgm-options], and
+[`ChipSong::s98_with_options`][s98-options] accept their respective sequencer
+options, each containing `PlaybackOptions`:
+
+```rust,no_run
+use std::time::Duration;
+use chipstream_bevy::{ChipSong, PlaybackOptions};
+
+fn playback_options() -> PlaybackOptions {
+    PlaybackOptions {
+        loop_count: Some(2),
+        fadeout: Some(Duration::from_secs(2)),
+    }
+}
+
+#[cfg(feature = "mdx")]
+fn mdx_song(mdx: Vec<u8>, pdx: Option<std::sync::Arc<[u8]>>) -> ChipSong {
+    let options = chipstream_bevy::MdxSequencerOptions {
+        playback: playback_options(),
+        ..Default::default()
+    };
+    ChipSong::mdx_with_options(mdx, pdx, options)
+}
+
+#[cfg(feature = "xgm")]
+fn xgm_song(xgm: Vec<u8>) -> ChipSong {
+    let options = chipstream_bevy::XgmSequencerOptions {
+        playback: playback_options(),
+        ..Default::default()
+    };
+    ChipSong::xgm_with_options(xgm, options)
+}
+
+#[cfg(feature = "s98")]
+fn s98_song(s98: Vec<u8>) -> ChipSong {
+    let options = chipstream_bevy::S98SequencerOptions {
+        playback: playback_options(),
+        ..Default::default()
+    };
+    ChipSong::s98_with_options(s98, options)
+}
+```
+
+With MDX's default `Through` ADPCM mode, embedded fadeout does not attenuate
+legacy ADPCM; use `Resample` or `Lpf` to fade it. [`play_repeating`](Chipstream::play_repeating)
+restarts a finished song, but is separate from embedded looping and fadeout.
 
 ## Playback API
 
@@ -843,6 +920,10 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
     for device-free rendering.
 
     `cargo run -p chipstream-bevy --example vgm_streaming -- song.vgm`
+- [`vgm_playback_options`](examples/vgm_playback_options.rs): Play a looping VGM
+    twice and fade out after the final loop boundary.
+
+    `cargo run -p chipstream-bevy --example vgm_playback_options -- song.vgm`
 - [`mdx_asset_loading`](examples/mdx_asset_loading.rs): Load MDX and its
     referenced PDX.
 
@@ -889,16 +970,19 @@ Both profiles take longer to build; regular workspace profiles are unchanged.
 - [`ChipSong::vgm(bytes)`](ChipSong::vgm): Construct from uncompressed VGM bytes.
 - [`ChipSong::vgm_with_options(bytes, options)`](ChipSong::vgm_with_options):
     Construct a VGM song with sequencer options.
-- [`ChipSong::mdx(mdx, pdx)`][mdx]: Construct an MDX song with optional PDX bytes; requires `mdx`.
+- [`ChipSong::mdx(mdx, pdx)`][mdx] / [`mdx_with_options(mdx, pdx, options)`][mdx-options]:
+    Construct an MDX song with optional PDX bytes; requires `mdx`.
 - [`ChipSong::xgm(bytes)`][xgm] / [`xgm_with_options(bytes, options)`][xgm-options]:
     Construct an XGM v1 song; requires `xgm`.
 - [`ChipSong::s98(bytes)`][s98] / [`s98_with_options(bytes, options)`][s98-options]:
     Construct an S98 song; requires `s98`.
-- [`PlaybackOptions`], [`VgmSequencerOptions`], [`XgmSequencerOptions`][xgm-type],
-    [`S98SequencerOptions`][s98-type]: Playback options; XGM and S98 types require
-    their respective features.
+- [`PlaybackOptions`], [`VgmSequencerOptions`], [`MdxSequencerOptions`][mdx-type],
+    [`XgmSequencerOptions`][xgm-type], [`S98SequencerOptions`][s98-type]: Playback
+    options; MDX, XGM, and S98 types require their respective features.
 
 [mdx]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.mdx
+[mdx-options]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.mdx_with_options
+[mdx-type]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.MdxSequencerOptions.html
 [xgm]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm
 [xgm-options]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm_with_options
 [s98]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.s98

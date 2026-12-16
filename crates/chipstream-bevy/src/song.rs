@@ -9,6 +9,8 @@ use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::asset::{AssetPath, ReadAssetBytesError, io::AssetReaderError};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
+#[cfg(feature = "mdx")]
+use chipstream::sequencer::MdxSequencerOptions;
 #[cfg(feature = "s98")]
 use chipstream::sequencer::S98SequencerOptions;
 use chipstream::sequencer::VgmSequencerOptions;
@@ -47,6 +49,8 @@ pub(crate) enum SongData {
         mdx: Arc<[u8]>,
         /// Referenced or explicitly supplied PDX bytes.
         pdx: Option<Arc<[u8]>>,
+        /// Options applied when constructing the sequencer.
+        options: MdxSequencerOptions,
     },
     /// XGM v1 data and sequencer options.
     #[cfg(feature = "xgm")]
@@ -211,9 +215,23 @@ impl ChipSong {
     /// `None` disables PCM even when the MDX names a PDX.
     #[cfg(feature = "mdx")]
     pub fn mdx(mdx: impl Into<Arc<[u8]>>, pdx: Option<Arc<[u8]>>) -> Self {
+        Self::mdx_with_options(mdx, pdx, MdxSequencerOptions::default())
+    }
+
+    /// Create an MDX song with options applied to each playback instance.
+    ///
+    /// `None` for PDX disables PCM even when the MDX names a PDX.
+    /// Initialization failures are reported through playback event messages.
+    #[cfg(feature = "mdx")]
+    pub fn mdx_with_options(
+        mdx: impl Into<Arc<[u8]>>,
+        pdx: Option<Arc<[u8]>>,
+        options: MdxSequencerOptions,
+    ) -> Self {
         Self(SongData::Mdx {
             mdx: mdx.into(),
             pdx,
+            options,
         })
     }
 
@@ -512,6 +530,7 @@ pub(crate) mod tests {
             SongData::Mdx {
                 mdx,
                 pdx: Some(pdx),
+                ..
             } => {
                 assert_eq!(mdx.as_ref(), MDX);
                 assert_eq!(pdx.as_ref(), PDX);

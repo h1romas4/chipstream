@@ -787,12 +787,12 @@ impl Sequencer {
             .map(Self::Vgm)
             .map_err(|error| error.to_string()),
             #[cfg(feature = "mdx")]
-            SongData::Mdx { mdx, pdx } => MdxSequencer::from_mdx_with_factories(
+            SongData::Mdx { mdx, pdx, options } => MdxSequencer::from_mdx_with_factories(
                 mdx.to_vec(),
                 pdx.map(|bytes| bytes.to_vec()),
                 RATE,
                 CHUNK,
-                Default::default(),
+                options,
                 factories,
             )
             .map(Self::Mdx)
@@ -2152,6 +2152,49 @@ mod tests {
         ));
         drop(rx);
         handle.join().unwrap();
+    }
+
+    #[cfg(feature = "mdx")]
+    #[test]
+    fn mdx_song_options_control_looping_and_fadeout() {
+        use crate::MdxSequencerOptions;
+
+        let options = MdxSequencerOptions {
+            playback: PlaybackOptions {
+                loop_count: Some(2),
+                fadeout: Some(Duration::from_millis(50)),
+            },
+            ..Default::default()
+        };
+        let song = ChipSong::mdx_with_options(MDX, None, options);
+        let mut actual = Sequencer::new(song.0.clone()).unwrap();
+        let mut expected =
+            MdxSequencer::from_mdx(MDX.to_vec(), None, RATE, CHUNK, options).unwrap();
+        let mut default = Sequencer::new(ChipSong::mdx(MDX, None).0).unwrap();
+        let mut frames = 0;
+        let mut default_frames = 0;
+        loop {
+            match (actual.render().unwrap(), expected.render().unwrap()) {
+                (Some(actual), Some(expected)) => {
+                    assert_eq!(actual.frames(), expected.frames());
+                    frames += actual.frames().len();
+                    assert!(frames < RATE as usize * 60, "configured song did not end");
+                }
+                (None, None) => break,
+                _ => panic!("configured playback ended at a different time"),
+            }
+        }
+        while let Some(block) = default.render().unwrap() {
+            default_frames += block.frames().len();
+            assert!(
+                default_frames < RATE as usize * 60,
+                "default song did not end"
+            );
+        }
+        assert!(frames > default_frames);
+
+        let mut replay = Sequencer::new(song.0).unwrap();
+        assert!(replay.render().unwrap().is_some());
     }
 
     #[test]
