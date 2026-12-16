@@ -3,13 +3,13 @@
 use bevy::prelude::{Message, Resource};
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::{ChipRegisterWrite, SampleRate};
+#[cfg(feature = "mdx")]
+use chipstream::sequencer::MdxSequencer;
 #[cfg(feature = "s98")]
 use chipstream::sequencer::S98Sequencer;
 #[cfg(feature = "xgm")]
 use chipstream::sequencer::XgmSequencer;
-use chipstream::sequencer::{
-    ChipFactoryRegistry, MdxSequencer, VgmSequencer, VgmSequencerCheckpoint,
-};
+use chipstream::sequencer::{ChipFactoryRegistry, VgmSequencer, VgmSequencerCheckpoint};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use soundlog::chip::Chip;
 use std::collections::{BTreeMap, VecDeque};
@@ -757,6 +757,7 @@ pub(crate) enum Sequencer {
     /// VGM sequencer.
     Vgm(VgmSequencer<'static>),
     /// MDX sequencer.
+    #[cfg(feature = "mdx")]
     Mdx(MdxSequencer<'static>),
     /// XGM v1 sequencer.
     #[cfg(feature = "xgm")]
@@ -785,6 +786,7 @@ impl Sequencer {
             )
             .map(Self::Vgm)
             .map_err(|error| error.to_string()),
+            #[cfg(feature = "mdx")]
             SongData::Mdx { mdx, pdx } => MdxSequencer::from_mdx_with_factories(
                 mdx.to_vec(),
                 pdx.map(|bytes| bytes.to_vec()),
@@ -822,6 +824,7 @@ impl Sequencer {
     fn render(&mut self) -> Result<Option<StereoBlock>, String> {
         match self {
             Self::Vgm(player) => player.render().map_err(|error| error.to_string()),
+            #[cfg(feature = "mdx")]
             Self::Mdx(player) => player.render().map_err(|error| error.to_string()),
             #[cfg(feature = "xgm")]
             Self::Xgm(player) => player.render().map_err(|error| error.to_string()),
@@ -834,6 +837,7 @@ impl Sequencer {
     fn checkpoint(&mut self) -> Option<VgmSequencerCheckpoint> {
         match self {
             Self::Vgm(player) => player.checkpoint().ok(),
+            #[cfg(feature = "mdx")]
             Self::Mdx(player) => player.checkpoint().ok(),
             #[cfg(feature = "xgm")]
             Self::Xgm(player) => player.checkpoint().ok(),
@@ -846,6 +850,7 @@ impl Sequencer {
     fn restore(&mut self, checkpoint: &VgmSequencerCheckpoint) -> bool {
         match self {
             Self::Vgm(player) => player.restore_checkpoint(checkpoint).is_ok(),
+            #[cfg(feature = "mdx")]
             Self::Mdx(player) => player.restore_checkpoint(checkpoint).is_ok(),
             #[cfg(feature = "xgm")]
             Self::Xgm(player) => player.restore_checkpoint(checkpoint).is_ok(),
@@ -1696,7 +1701,9 @@ mod tests {
     use crate::effect::tests as beep;
 
     const VGM: &[u8] = include_bytes!("../../chipstream/assets/vgm/ym2151_a4.vgm");
+    #[cfg(feature = "mdx")]
     const MDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.mdx");
+    #[cfg(feature = "mdx")]
     const PDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.pdx");
 
     #[test]
@@ -2779,6 +2786,7 @@ mod tests {
 
         for (name, song) in [
             ("VGM", ChipSong::vgm(VGM)),
+            #[cfg(feature = "mdx")]
             ("MDX", ChipSong::mdx(MDX, Some(Arc::from(PDX)))),
         ] {
             let mut sequencer = Sequencer::new(song.0.clone()).unwrap();
@@ -3051,6 +3059,7 @@ mod tests {
         assert!(!mixer.tracks.contains_key(&channel));
     }
 
+    #[cfg(any(feature = "mdx", feature = "xgm", feature = "s98"))]
     fn assert_repeating_format(song: ChipSong) {
         let mut expected = Vec::new();
         let mut sequencer = Sequencer::new(song.0.clone()).unwrap();
@@ -3101,6 +3110,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "mdx")]
     #[test]
     fn repeating_mdx_restarts_from_the_beginning() {
         assert_repeating_format(ChipSong::mdx(MDX, Some(Arc::from(PDX))));
@@ -3214,19 +3224,23 @@ mod tests {
     }
 
     #[test]
-    fn renders_vgm_and_mdx_and_controls_independent_channels() {
+    fn renders_and_controls_independent_channels() {
         let mut mixer = Mixer::new().unwrap();
         let vgm = SongChannel(0);
-        let mdx = SongChannel(1);
+        let other = SongChannel(1);
+        #[cfg(feature = "mdx")]
+        let other_song = ChipSong::mdx(MDX, Some(Arc::from(PDX)));
+        #[cfg(not(feature = "mdx"))]
+        let other_song = ChipSong::vgm(VGM);
         assert!(matches!(
             mixer.apply(Command::Start(vgm, ChipSong::vgm(VGM).0, 0.25)),
             Ok(PlaybackEvent::Started { channel: id, .. }) if id == vgm
         ));
         assert!(matches!(
-            mixer.apply(Command::Start(mdx, ChipSong::mdx(MDX, Some(Arc::from(PDX))).0, 0.25)),
-            Ok(PlaybackEvent::Started { channel: id, .. }) if id == mdx
+            mixer.apply(Command::Start(other, other_song.0, 0.25)),
+            Ok(PlaybackEvent::Started { channel: id, .. }) if id == other
         ));
-        assert!(mixer.tracks.contains_key(&mdx));
+        assert!(mixer.tracks.contains_key(&other));
         assert!(mixer.tracks.contains_key(&vgm));
         let mut peak = 0.0_f32;
         for _ in 0..16 {
@@ -3509,6 +3523,7 @@ mod tests {
         assert!(peaks[1] < 0.00001);
     }
 
+    #[cfg(feature = "mdx")]
     #[test]
     fn worker_controls_native_and_group_effects_for_vgm_and_mdx() {
         use soundlog::mdx::command::{MdxNote, MdxPan, MdxVoiceOrPcmBank};
@@ -3798,8 +3813,12 @@ mod tests {
         let (info_tx, info_rx) = mpsc::channel();
         let writes = Arc::new(AtomicUsize::new(0));
         let filtered = Arc::clone(&writes);
+        #[cfg(feature = "mdx")]
+        let song = ChipSong::mdx(MDX, Some(Arc::from(PDX)));
+        #[cfg(not(feature = "mdx"))]
+        let song = ChipSong::vgm(VGM);
         let mdx = control
-            .play_configured(&ChipSong::mdx(MDX, Some(Arc::from(PDX))), 1.0, move |s| {
+            .play_configured(&song, 1.0, move |s| {
                 info_tx.send(s.chip_instances())?;
                 s.filter_write(move |_, write: Ym2151Spec, _| {
                     filtered.fetch_add(1, Ordering::Relaxed);

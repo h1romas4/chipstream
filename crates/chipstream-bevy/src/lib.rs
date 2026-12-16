@@ -23,11 +23,13 @@ use bevy::prelude::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 use output::{MixerSource, PendingOutput, native_output_channel, setup_output};
+#[cfg(feature = "mdx")]
+use song::MdxLoader;
 #[cfg(feature = "s98")]
 use song::S98Loader;
+use song::VgmLoader;
 #[cfg(feature = "xgm")]
 use song::XgmLoader;
-use song::{MdxLoader, VgmLoader};
 
 pub use chipstream::audio::{
     AudioError, Gain, NativeEffect, StereoBalance, StereoBlock, StereoEffect,
@@ -85,14 +87,14 @@ impl Default for NativeOutputConfig {
 /// On WebAssembly, add the asset plugin and insert a `WebAudio` non-send resource
 /// first; Bevy Audio must not be enabled.
 ///
-/// Supports VGM and MDX playback and gain control, with optional XGM v1 and S98
+/// Supports VGM playback and gain control, with optional MDX, XGM v1, and S98
 /// playback. Independent effects support YMFM chips and feature-gated non-PCM
 /// backends.
 ///
-/// MDX PDX references use the final path component in the same directory and
-/// asset source. The exact spelling is tried first; when no extension is present,
-/// `.pdx` then `.PDX` are tried. Case matching depends on the asset source; no
-/// directory-wide case-insensitive search is performed.
+/// With `mdx` enabled, MDX PDX references use the final path component in the
+/// same directory and asset source. The exact spelling is tried first; when no
+/// extension is present, `.pdx` then `.PDX` are tried. Case matching depends
+/// on the asset source; no directory-wide case-insensitive search is performed.
 ///
 /// Missing or invalid PDX data fails the MDX asset load. PDX is tracked as a
 /// loader dependency; existing song instances retain their original bytes.
@@ -117,8 +119,9 @@ impl Plugin for ChipstreamPlugin {
             "ChipstreamPlugin requires Bevy's AssetPlugin first"
         );
         app.init_asset::<ChipSong>()
-            .init_asset_loader::<VgmLoader>()
-            .init_asset_loader::<MdxLoader>();
+            .init_asset_loader::<VgmLoader>();
+        #[cfg(feature = "mdx")]
+        app.init_asset_loader::<MdxLoader>();
         #[cfg(feature = "s98")]
         app.init_asset_loader::<S98Loader>();
         #[cfg(feature = "xgm")]

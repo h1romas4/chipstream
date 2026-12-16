@@ -1,14 +1,12 @@
 //! Song assets, format-specific data, and Bevy asset loaders.
 
-use std::error::Error;
-use std::fmt;
-use std::path::Path;
 use std::sync::Arc;
+#[cfg(feature = "mdx")]
+use std::{error::Error, fmt, path::Path};
 
-use bevy::asset::{
-    AssetLoader, AssetPath, LoadContext, ReadAssetBytesError,
-    io::{AssetReaderError, Reader},
-};
+use bevy::asset::{AssetLoader, LoadContext, io::Reader};
+#[cfg(feature = "mdx")]
+use bevy::asset::{AssetPath, ReadAssetBytesError, io::AssetReaderError};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 #[cfg(feature = "s98")]
@@ -16,18 +14,16 @@ use chipstream::sequencer::S98SequencerOptions;
 use chipstream::sequencer::VgmSequencerOptions;
 #[cfg(feature = "xgm")]
 use chipstream::sequencer::XgmSequencerOptions;
-use soundlog::mdx::compat::normalize_mdx_for_playback;
-use soundlog::mdx::document::MdxDocument;
-use soundlog::mdx::pdx::PdxDocument;
+#[cfg(feature = "mdx")]
+use soundlog::mdx::{compat::normalize_mdx_for_playback, document::MdxDocument, pdx::PdxDocument};
 
 /// Song data loaded by Bevy or supplied by the application.
 ///
-/// Bevy's asset server loads VGM and MDX files, plus feature-enabled XGM and S98
-/// files.
+/// Bevy's asset server loads VGM files and feature-enabled MDX, XGM, and S98 files.
 ///
-/// The MDX loader resolves a named PDX next to the MDX in the same asset source;
-/// see [`ChipstreamPlugin`](crate::ChipstreamPlugin) for the lookup rules.
-/// Alternatively, use [`Self::mdx`] to supply PDX bytes explicitly.
+/// With `mdx` enabled, the MDX loader resolves a named PDX next to the MDX in
+/// the same asset source; see [`ChipstreamPlugin`](crate::ChipstreamPlugin) for
+/// the lookup rules. Alternatively, supply PDX bytes explicitly with `ChipSong::mdx`.
 #[derive(Asset, Clone, TypePath)]
 pub struct ChipSong(
     /// Format-specific bytes and playback options shared by song instances.
@@ -45,6 +41,7 @@ pub(crate) enum SongData {
         options: VgmSequencerOptions,
     },
     /// MDX data and its optional PDX sample bank.
+    #[cfg(feature = "mdx")]
     Mdx {
         /// Original MDX file bytes.
         mdx: Arc<[u8]>,
@@ -70,6 +67,7 @@ pub(crate) enum SongData {
 }
 
 /// Failure while loading an MDX asset or resolving its PDX dependency.
+#[cfg(feature = "mdx")]
 #[derive(Debug)]
 pub(crate) enum MdxLoadError {
     /// The MDX file could not be read.
@@ -96,6 +94,7 @@ pub(crate) enum MdxLoadError {
     },
 }
 
+#[cfg(feature = "mdx")]
 impl fmt::Display for MdxLoadError {
     /// Format an asset-loading failure for diagnostics.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -110,6 +109,7 @@ impl fmt::Display for MdxLoadError {
     }
 }
 
+#[cfg(feature = "mdx")]
 impl Error for MdxLoadError {
     /// Return the underlying I/O error when one is available.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
@@ -122,9 +122,11 @@ impl Error for MdxLoadError {
 }
 
 /// Loads MDX assets and resolves their neighboring PDX dependencies.
+#[cfg(feature = "mdx")]
 #[derive(Default, TypePath)]
 pub(crate) struct MdxLoader;
 
+#[cfg(feature = "mdx")]
 impl AssetLoader for MdxLoader {
     type Asset = ChipSong;
     type Settings = ();
@@ -207,6 +209,7 @@ impl ChipSong {
     /// Create an MDX song with optional explicitly supplied PDX bytes.
     ///
     /// `None` disables PCM even when the MDX names a PDX.
+    #[cfg(feature = "mdx")]
     pub fn mdx(mdx: impl Into<Arc<[u8]>>, pdx: Option<Arc<[u8]>>) -> Self {
         Self(SongData::Mdx {
             mdx: mdx.into(),
@@ -330,7 +333,7 @@ impl AssetLoader for S98Loader {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "mdx", feature = "xgm", feature = "s98")))]
 pub(crate) mod tests {
     //! Song loader tests and shared song fixtures.
 
@@ -343,12 +346,18 @@ pub(crate) mod tests {
         },
     };
     use bevy::audio::AudioPlugin;
+    #[cfg(feature = "mdx")]
     use soundlog::mdx::command::{MdxAdpcmOrNoiseFrequency, MdxNote, MdxPan, MdxVolumeUp};
+    #[cfg(feature = "mdx")]
     use soundlog::mdx::document::MdxBuilder;
+    #[cfg(feature = "mdx")]
     use soundlog::mdx::pdx::PdxBuilder;
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
+    #[cfg(feature = "mdx")]
     const MDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.mdx");
+    #[cfg(feature = "mdx")]
     const PDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.pdx");
 
     #[cfg(feature = "xgm")]
@@ -393,6 +402,7 @@ pub(crate) mod tests {
         builder.finalize().unwrap().to_bytes().unwrap()
     }
 
+    #[cfg(feature = "mdx")]
     pub(super) fn mdx(name: Option<&str>, compressed: bool) -> Vec<u8> {
         let mut builder = MdxBuilder::new();
         builder
@@ -490,6 +500,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "mdx")]
     #[test]
     fn loads_mdx_and_pdx_from_the_same_asset_source() {
         let (mut app, default, named) = app_with_sources();
@@ -548,6 +559,7 @@ pub(crate) mod tests {
         handle.join().unwrap();
     }
 
+    #[cfg(feature = "mdx")]
     pub(super) fn pcm_test_inputs() -> (Vec<u8>, Vec<u8>) {
         let mut mdx = MdxBuilder::new();
         mdx.set_pdx_name(Some("pcm.pdx"))
@@ -568,6 +580,7 @@ pub(crate) mod tests {
         )
     }
 
+    #[cfg(feature = "mdx")]
     pub(super) fn assert_pcm_output(song: &ChipSong) {
         let (mut control, worker) = crate::Chipstream::new();
         let channel = control.play(song, 0.25).unwrap();
@@ -591,6 +604,7 @@ pub(crate) mod tests {
         handle.join().unwrap();
     }
 
+    #[cfg(feature = "mdx")]
     #[test]
     fn loaded_mdx_plays_pcm_from_its_named_pdx() {
         let (mut app, _, named) = app_with_sources();
@@ -601,6 +615,7 @@ pub(crate) mod tests {
         assert_pcm_output(&song);
     }
 
+    #[cfg(feature = "mdx")]
     #[test]
     fn resolves_basename_and_extension_and_loads_compressed_and_fm_only_mdx() {
         let (mut app, _, named) = app_with_sources();
@@ -634,7 +649,7 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mdx"))]
 mod processed_tests {
     //! Processed MDX and PDX asset loading tests.
 

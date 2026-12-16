@@ -19,6 +19,11 @@ fn plugin_registers_vgm_loader_and_audio_controls() {
     app.finish();
     app.cleanup();
     assert!(!app.world().resource::<PlaybackClock>().sync_enabled());
+    let server = app.world().resource::<AssetServer>();
+    for extension in ["mdx", "MDX"] {
+        let loader = bevy::tasks::block_on(server.get_asset_loader_with_extension(extension));
+        assert_eq!(loader.is_ok(), cfg!(feature = "mdx"));
+    }
     let handle: Handle<ChipSong> = app
         .world()
         .resource::<AssetServer>()

@@ -15,6 +15,7 @@ ay8910 = ["chipstream/ay8910"]
 gb_dmg = ["chipstream/gb_dmg"]
 huc6280 = ["chipstream/huc6280"]
 k051649 = ["chipstream/k051649"]
+mdx = ["chipstream/mdx", "chipstream/okim6258"]
 mikey = ["chipstream/mikey"]
 nes_apu = ["chipstream/nes_apu"]
 pokey = ["chipstream/pokey"]
@@ -26,9 +27,13 @@ wonderswan = ["chipstream/wonderswan"]
 xgm = ["chipstream/xgm", "chipstream/sn76496"]
 ymf271 = ["chipstream/ymf271"]
 
+[[example]]
+name = "mdx_asset_loading"
+required-features = ["mdx"]
+
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset"] }
-chipstream = { path = "../chipstream", version = "0.7.0", features = ["mdx", "okim6258"] }
+chipstream = { path = "../chipstream", version = "0.7.0" }
 soundlog = { workspace = true }
 crossbeam-channel = "0.5"
 

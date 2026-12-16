@@ -1,6 +1,6 @@
 //! Load an MDX and its referenced PDX with Bevy's asset server.
 //!
-//! `cargo run -p chipstream-bevy --example mdx_asset_loading -- music/song.mdx`
+//! `cargo run -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx`
 //! The path is relative to Bevy's `assets/` directory, or may use a named
 //! asset source. The referenced PDX must be beside the MDX.
 

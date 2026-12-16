@@ -118,12 +118,11 @@ build and deployment requirements.
 ## Asset Loading
 
 [`ChipstreamPlugin`] registers [`ChipSong`] and its loaders with Bevy's
-`AssetServer`. The supported extensions are `.vgm`, `.mdx`, and `.MDX`.
-With the `xgm` feature, `.xgm` and `.XGM` are also supported; with `s98`,
-`.s98` and `.S98` are supported. Loading is asynchronous; wait for the asset
-and handle `LoadState::Failed`.
+`AssetServer`. VGM uses the `.vgm` extension. With `mdx`, `.mdx` and `.MDX`
+are supported; with `xgm`, `.xgm` and `.XGM`; and with `s98`, `.s98` and
+`.S98`. Loading is asynchronous; wait for the asset and handle `LoadState::Failed`.
 
-The following is the loading and playback portion of
+With the `mdx` feature enabled, the following is the loading and playback portion of
 [`mdx_asset_loading`](examples/mdx_asset_loading.rs):
 
 ```rust,no_run
@@ -171,7 +170,7 @@ Register `load_song` at startup and `play_when_loaded` and an event-draining
 system during updates, as in the complete example:
 
 ```sh
-cargo run -p chipstream-bevy --example mdx_asset_loading -- music/song.mdx
+cargo run -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx
 ```
 
 Paths are relative to the Bevy `assets` directory, unless a named asset source
@@ -183,9 +182,9 @@ Missing, unreadable, or invalid PDX data fails the MDX load. PDX is tracked as
 a loader dependency and must be included in processed deployments. Already
 playing instances retain their original bytes.
 
-For application-supplied bytes, use [`ChipSong::vgm`],
-[`ChipSong::vgm_with_options`], or [`ChipSong::mdx`]. Passing `None` for PDX
-disables PCM even when the MDX names a PDX. With the corresponding feature,
+For application-supplied bytes, use [`ChipSong::vgm`] or
+[`ChipSong::vgm_with_options`]. With `mdx`, use [`ChipSong::mdx`][mdx]; passing
+`None` for PDX disables PCM even when the MDX names a PDX. With the corresponding feature,
 [`ChipSong::xgm`][xgm] and [`ChipSong::s98`][s98] are also available, along
 with [`xgm_with_options`][xgm-options] and [`s98_with_options`][s98-options].
 
@@ -202,7 +201,8 @@ AY-family S98 playback requires an explicitly registered chip factory; enabling
 `ay8910` alone does not register one. Configure factories using
 [`play_configured_with_factories`](Chipstream::play_configured_with_factories).
 
-YMFM chips are available by default. This plugin enables `mdx` and `okim6258`.
+YMFM chips are available by default. The `mdx` feature enables the `okim6258`
+backend for MDX/PDX PCM playback.
 Other backends can be enabled through `chipstream-bevy` features or a direct
 `chipstream` dependency, as described in [Cargo Features](#cargo-features).
 Disabled or unsupported backends have the limitations described in the
@@ -843,7 +843,7 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 - [`mdx_asset_loading`](examples/mdx_asset_loading.rs): Load MDX and its
     referenced PDX.
 
-    `cargo run -p chipstream-bevy --example mdx_asset_loading -- music/song.mdx`
+    `cargo run -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx`
 - [`vgm_channel_mute`](examples/vgm_channel_mute.rs): Change a YM2151 key-on
     filter during playback.
 
@@ -882,11 +882,11 @@ Both profiles take longer to build; regular workspace profiles are unchanged.
 
 - [`ChipstreamPlugin`]: Registers song assets, the render Worker, output,
     [`Chipstream`], and [`PlaybackClock`].
-- [`ChipSong`]: VGM, MDX, or feature-enabled XGM / S98 song asset.
+- [`ChipSong`]: VGM or feature-enabled MDX / XGM / S98 song asset.
 - [`ChipSong::vgm(bytes)`](ChipSong::vgm): Construct from uncompressed VGM bytes.
 - [`ChipSong::vgm_with_options(bytes, options)`](ChipSong::vgm_with_options):
     Construct a VGM song with sequencer options.
-- [`ChipSong::mdx(mdx, pdx)`](ChipSong::mdx): Construct an MDX song with optional PDX bytes.
+- [`ChipSong::mdx(mdx, pdx)`][mdx]: Construct an MDX song with optional PDX bytes; requires `mdx`.
 - [`ChipSong::xgm(bytes)`][xgm] / [`xgm_with_options(bytes, options)`][xgm-options]:
     Construct an XGM v1 song; requires `xgm`.
 - [`ChipSong::s98(bytes)`][s98] / [`s98_with_options(bytes, options)`][s98-options]:
@@ -895,6 +895,7 @@ Both profiles take longer to build; regular workspace profiles are unchanged.
     [`S98SequencerOptions`][s98-type]: Playback options; XGM and S98 types require
     their respective features.
 
+[mdx]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.mdx
 [xgm]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm
 [xgm-options]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.xgm_with_options
 [s98]: https://docs.rs/chipstream-bevy/latest/chipstream_bevy/struct.ChipSong.html#method.s98
@@ -1035,12 +1036,13 @@ Optional format features:
 
 | Feature | Purpose |
 | --- | --- |
+| `mdx` | Enable MDX song loading and playback, including the OKIM6258 backend for PDX PCM. |
 | `s98` | Enable S98 v1–v3 song loading and playback. |
 | `xgm` | Enable XGM v1 song loading and playback, including the SN76496 backend for PSG. |
 
 ```toml
 [dependencies]
-chipstream-bevy = { version = "0.1.0", features = ["xgm", "s98"] }
+chipstream-bevy = { version = "0.1.0", features = ["mdx", "xgm", "s98"] }
 ```
 
 `chipstream-bevy` provides the following optional effect chip features. Each
@@ -1065,13 +1067,6 @@ also enables its corresponding `chipstream` backend:
 [dependencies]
 chipstream-bevy = { version = "0.1.0", features = ["sn76496"] }
 ```
-
-It also enables the following features on its `chipstream` dependency:
-
-| Feature | Purpose |
-| --- | --- |
-| `mdx` | MDX sequencing and metadata support. |
-| `okim6258` | OKIM6258 backend for MDX/PDX PCM playback. |
 
 VGM support and YMFM chips are available without additional features. Other
 `chipstream` chip backends are optional:
