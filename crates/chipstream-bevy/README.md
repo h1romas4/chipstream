@@ -211,9 +211,11 @@ chipstream documentation.
 ## Playback API
 
 The plugin inserts a [`Chipstream`] resource. [`play`](Chipstream::play)
-returns a [`SongChannel`] for one song instance, not a sound-chip channel.
+returns a [`SongChannel`] for one song instance, not a sound-chip channel or
+an audio group.
 Each operation queues a command; successful queueing does not mean the Worker
-has completed it.
+has completed it. Results arrive as [`PlaybackEvent`] messages. Mixer frames
+represent the render timeline, not the device playback time.
 
 ```rust,no_run
 use chipstream_bevy::{ChipSong, Chipstream, ControlError, SongChannel};
