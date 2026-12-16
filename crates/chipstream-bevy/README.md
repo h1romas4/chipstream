@@ -317,11 +317,15 @@ with its mixer frame and cumulative song position; gaps are excluded from that
 position. These are render frames, not device playback timestamps.
 
 The song must reach its end: an infinite embedded loop never restarts, while a
-song with no audio frames produces an error. Each restart constructs a fresh
-sequencer using the song's options and default factories on the shared render
-Worker. This can allocate or delay other playback and cause an output underrun.
-Changes made with `with_sequencer` apply only to the current iteration; custom
-factories and per-iteration configuration are not supported by this method.
+song with no audio frames produces an error. When supported, the initial
+sequencer state is checkpointed and restored at each restart. If checkpointing
+or restoration is unavailable, or after a `with_sequencer` operation, the next
+restart constructs a fresh sequencer using the song's options and default
+factories. Both restoration and reconstruction run on the shared render Worker,
+can allocate or delay other playback, and may cause an output underrun. The
+checkpoint also uses additional memory. Changes made with `with_sequencer`
+apply only to the current iteration; custom factories and per-iteration
+configuration are not supported by this method.
 
 ### Consecutive playback
 

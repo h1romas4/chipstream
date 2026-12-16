@@ -854,7 +854,7 @@ fn repeating_song_preserves_exact_gap_and_channel() {
     ));
     let mut actual = Vec::new();
     let mut events = Vec::new();
-    while actual.len() < duration + gap as usize + CHUNK {
+    while actual.len() < duration * 2 + gap as usize {
         let (block, emitted) = mixer.render().unwrap();
         actual.extend_from_slice(block.frames());
         events.extend(emitted);
@@ -866,8 +866,8 @@ fn repeating_song_preserves_exact_gap_and_channel() {
             .all(|frame| *frame == [0.0; 2])
     );
     assert_eq!(
-        &actual[duration + gap as usize..duration + gap as usize + CHUNK],
-        &expected[..CHUNK]
+        &actual[duration + gap as usize..duration * 2 + gap as usize],
+        &expected[..duration]
     );
     assert!(events.iter().any(|event| matches!(
         event,
@@ -961,6 +961,136 @@ fn repeating_song_pauses_during_music_and_gap() {
 }
 
 #[test]
+#[ignore]
+fn benchmark_repeat_initialization() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for (name, song) in [
+        ("VGM", ChipSong::vgm(VGM)),
+        ("MDX", ChipSong::mdx(MDX, Some(Arc::from(PDX)))),
+    ] {
+        let mut sequencer = Sequencer::new(song.0.clone()).unwrap();
+        let checkpoint = sequencer.checkpoint().unwrap();
+        let start = Instant::now();
+        for _ in 0..100 {
+            black_box(Sequencer::new(song.0.clone()).unwrap());
+        }
+        let create = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..100 {
+            assert!(sequencer.restore(&checkpoint));
+        }
+        eprintln!("{name}: create {create:?}, restore {:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn repeating_rebuilds_after_sequencer_changes() {
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(
+            channel,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            0,
+        ))
+        .unwrap();
+    assert!(
+        mixer.tracks[&channel]
+            .repeat
+            .as_ref()
+            .unwrap()
+            .checkpoint
+            .is_some()
+    );
+    assert!(matches!(
+        mixer
+            .apply(Command::SequencerOperation(
+                channel,
+                SequencerOperationId(0),
+                Box::new(|sequencer| {
+                    sequencer.set_chip_gain(Chip::Ym2151, Instance::Primary, 0.0)
+                })
+            ))
+            .unwrap(),
+        PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. }
+    ));
+    assert!(
+        mixer.tracks[&channel]
+            .repeat
+            .as_ref()
+            .unwrap()
+            .checkpoint
+            .is_none()
+    );
+    let mut audio = Vec::new();
+    let mut repeat_frame = None;
+    while repeat_frame.is_none() {
+        let (block, events) = mixer.render().unwrap();
+        audio.extend_from_slice(block.frames());
+        repeat_frame = events.into_iter().find_map(|event| match event {
+            PlaybackEvent::Repeated { frame, .. } => Some(frame as usize),
+            _ => None,
+        });
+    }
+    let frame = repeat_frame.unwrap();
+    assert!(audio[..frame].iter().all(|sample| *sample == [0.0; 2]));
+    while audio.len() < frame + CHUNK * 2 {
+        audio.extend_from_slice(mixer.render().unwrap().0.frames());
+    }
+    assert!(audio[frame..].iter().any(|sample| *sample != [0.0; 2]));
+    assert!(
+        mixer.tracks[&channel]
+            .repeat
+            .as_ref()
+            .unwrap()
+            .checkpoint
+            .is_some()
+    );
+}
+
+#[test]
+fn repeating_falls_back_when_checkpoint_cannot_be_restored() {
+    let channel = SongChannel(0);
+    let song = ChipSong::vgm(VGM);
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(channel, song.0.clone(), 1.0, 0))
+        .unwrap();
+    let unrelated = Sequencer::new(song.0).unwrap().checkpoint().unwrap();
+    mixer
+        .tracks
+        .get_mut(&channel)
+        .unwrap()
+        .repeat
+        .as_mut()
+        .unwrap()
+        .checkpoint = Some(unrelated);
+    loop {
+        let (_, events) = mixer.render().unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PlaybackEvent::Error { .. }))
+        );
+        if events
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Repeated { .. }))
+        {
+            break;
+        }
+    }
+    let track = mixer.tracks.get_mut(&channel).unwrap();
+    assert!(
+        track
+            .sequencer
+            .restore(track.repeat.as_ref().unwrap().checkpoint.as_ref().unwrap())
+    );
+}
+
+#[test]
 fn repeating_empty_song_reports_error_instead_of_spinning() {
     use soundlog::vgm::VgmBuilder;
 
@@ -1000,7 +1130,7 @@ fn assert_repeating_format(song: ChipSong) {
         .unwrap();
     let mut actual = Vec::new();
     let mut repeat = None;
-    while actual.len() < expected.len() + gap as usize + CHUNK {
+    while actual.len() < expected.len() * 2 + gap as usize {
         let (block, events) = mixer.render().unwrap();
         actual.extend_from_slice(block.frames());
         for event in events {
@@ -1011,7 +1141,7 @@ fn assert_repeating_format(song: ChipSong) {
             } = event
             {
                 assert_eq!(repeated, channel);
-                repeat = Some((frame, position));
+                repeat.get_or_insert((frame, position));
             }
         }
     }
@@ -1022,8 +1152,8 @@ fn assert_repeating_format(song: ChipSong) {
             .all(|frame| *frame == [0.0; 2])
     );
     assert_eq!(
-        &actual[expected.len() + gap as usize..expected.len() + gap as usize + CHUNK],
-        &expected[..CHUNK]
+        &actual[expected.len() + gap as usize..expected.len() * 2 + gap as usize],
+        expected.as_slice()
     );
     assert_eq!(
         repeat,

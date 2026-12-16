@@ -5,7 +5,9 @@ use chipstream::chip::{ChipRegisterWrite, SampleRate};
 use chipstream::sequencer::S98Sequencer;
 #[cfg(feature = "xgm")]
 use chipstream::sequencer::XgmSequencer;
-use chipstream::sequencer::{ChipFactoryRegistry, MdxSequencer, VgmSequencer};
+use chipstream::sequencer::{
+    ChipFactoryRegistry, MdxSequencer, VgmSequencer, VgmSequencerCheckpoint,
+};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use soundlog::chip::Chip;
 use std::collections::{BTreeMap, VecDeque};
@@ -316,11 +318,13 @@ impl Chipstream {
     /// Play a song repeatedly on one channel, with a gap in output frames.
     ///
     /// Pause and resume preserve both the current iteration and the gap.
-    /// Each restart constructs a new sequencer on the shared render worker;
-    /// this may allocate, delay other songs, or cause an output underrun.
-    /// Sequencer changes apply only to the current iteration. Songs that do not
-    /// end cannot repeat. A song with no audio frames produces a render error.
-    /// Restarts emit [`PlaybackEvent::Repeated`] on the mixer timeline.
+    /// When supported, restarts restore the initial sequencer checkpoint.
+    /// Otherwise, or after a [`Self::with_sequencer`] operation, the sequencer
+    /// is recreated. Both paths run on the shared render worker, may allocate
+    /// and can delay other songs or cause an output underrun. Sequencer changes
+    /// apply only to the current iteration. Songs that do not end cannot repeat.
+    /// A song with no audio frames produces a render error. Restarts emit
+    /// [`PlaybackEvent::Repeated`] on the mixer timeline.
     pub fn play_repeating(
         &mut self,
         song: &ChipSong,
@@ -745,6 +749,28 @@ impl Sequencer {
             Self::S98(player) => player.render().map_err(|error| error.to_string()),
         }
     }
+
+    fn checkpoint(&mut self) -> Option<VgmSequencerCheckpoint> {
+        match self {
+            Self::Vgm(player) => player.checkpoint().ok(),
+            Self::Mdx(player) => player.checkpoint().ok(),
+            #[cfg(feature = "xgm")]
+            Self::Xgm(player) => player.checkpoint().ok(),
+            #[cfg(feature = "s98")]
+            Self::S98(player) => player.checkpoint().ok(),
+        }
+    }
+
+    fn restore(&mut self, checkpoint: &VgmSequencerCheckpoint) -> bool {
+        match self {
+            Self::Vgm(player) => player.restore_checkpoint(checkpoint).is_ok(),
+            Self::Mdx(player) => player.restore_checkpoint(checkpoint).is_ok(),
+            #[cfg(feature = "xgm")]
+            Self::Xgm(player) => player.restore_checkpoint(checkpoint).is_ok(),
+            #[cfg(feature = "s98")]
+            Self::S98(player) => player.restore_checkpoint(checkpoint).is_ok(),
+        }
+    }
 }
 
 struct Track {
@@ -762,6 +788,7 @@ struct Track {
 
 struct RepeatTrack {
     song: SongData,
+    checkpoint: Option<VgmSequencerCheckpoint>,
     gap_frames: u32,
     gap_remaining: u32,
     ended: bool,
@@ -793,8 +820,15 @@ impl Track {
                 continue;
             }
             if repeat.ended {
-                self.sequencer =
-                    Sequencer::with_factories(repeat.song.clone(), ChipFactoryRegistry::new())?;
+                if !repeat
+                    .checkpoint
+                    .as_ref()
+                    .is_some_and(|checkpoint| self.sequencer.restore(checkpoint))
+                {
+                    self.sequencer =
+                        Sequencer::with_factories(repeat.song.clone(), ChipFactoryRegistry::new())?;
+                    repeat.checkpoint = self.sequencer.checkpoint();
+                }
                 repeat.ended = false;
                 repeat.iteration_frames = 0;
                 events.push(PlaybackEvent::Repeated {
@@ -895,11 +929,10 @@ impl Mixer {
                 Command::Start(id, data, gain) => self.start(id, data, gain, None, None),
                 Command::StartRepeated(id, data, gain, gap_frames) => {
                     let event = self.start(id, data.clone(), gain, None, None)?;
-                    self.tracks
-                        .get_mut(&id)
-                        .expect("started track exists")
-                        .repeat = Some(RepeatTrack {
+                    let track = self.tracks.get_mut(&id).expect("started track exists");
+                    track.repeat = Some(RepeatTrack {
                         song: data,
+                        checkpoint: track.sequencer.checkpoint(),
                         gap_frames,
                         gap_remaining: 0,
                         ended: false,
@@ -929,12 +962,17 @@ impl Mixer {
                 }
                 Command::SequencerOperation(id, operation_id, operation) => {
                     let result = match self.tracks.get_mut(&id) {
-                        Some(track) => operation(&mut SequencerAccess {
-                            sequencer: &mut track.sequencer,
-                            started: track.started,
-                            output_frame: self.output_frame,
-                        })
-                        .map_err(|error| error.to_string()),
+                        Some(track) => {
+                            if let Some(repeat) = &mut track.repeat {
+                                repeat.checkpoint = None;
+                            }
+                            operation(&mut SequencerAccess {
+                                sequencer: &mut track.sequencer,
+                                started: track.started,
+                                output_frame: self.output_frame,
+                            })
+                            .map_err(|error| error.to_string())
+                        }
                         None => Err("song channel is not playing".into()),
                     };
                     Ok(PlaybackEvent::SequencerOperationFinished {
