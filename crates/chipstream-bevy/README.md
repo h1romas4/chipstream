@@ -239,6 +239,58 @@ rounded up to a render-block boundary. A scheduled stop is not cancelled by a
 later gain change. See
 [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs) for a complete application.
 
+### Pause and position
+
+[`pause`](Chipstream::pause) and [`resume`](Chipstream::resume) control one
+song instance. They take effect at the next unrendered block, preserving its
+sequencer and pending PCM. Other songs and effect chips keep playing. Repeating
+the same command is allowed. A scheduled song cannot be paused or resumed until
+it starts; a missing or scheduled song produces [`PlaybackEvent::Error`].
+
+[`request_position`](Chipstream::request_position) queues a snapshot request.
+Read `Position`, `Paused`, and `Resumed` with a Bevy `MessageReader`:
+
+```rust,no_run
+use bevy::prelude::*;
+use chipstream_bevy::{Chipstream, ControlError, PlaybackEvent, SongChannel};
+
+fn pause_song(audio: &Chipstream, channel: SongChannel) -> Result<(), ControlError> {
+    audio.pause(channel)?;
+    audio.request_position(channel)
+}
+
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        match event {
+            PlaybackEvent::Position { channel, frame, position, state } => {
+                println!("{channel:?}: {position} frames at mixer frame {frame}, {state:?}");
+            }
+            PlaybackEvent::Paused { channel, frame, position }
+            | PlaybackEvent::Resumed { channel, frame, position } => {
+                println!("{channel:?}: {position} frames at mixer frame {frame}");
+            }
+            PlaybackEvent::Error { channel, message } => eprintln!("{channel:?}: {message}"),
+            _ => {}
+        }
+    }
+}
+```
+
+The position counts output-rate song frames actually submitted to the mixer,
+including loop repetitions; it excludes scheduled delay, pause time and padding
+after the song ends. It does not reset at loops. It saturates at `u64::MAX`.
+The accompanying frame is on the wrapping mixer timeline. These are render
+positions, not device playback timestamps: queued audio can still be audible
+after a pause, and a snapshot can be ahead of [`PlaybackClock::output_frames`].
+Position requests share the bounded command queue; handle `QueueFull` and avoid
+submitting requests faster than the Worker can process them.
+
+Gain automation, crossfades, and a scheduled crossfade stop continue on the
+shared mixer timeline while a song is paused. Audio already queued is not
+changed. For screen synchronization, `Paused` and `Resumed` give the mixer
+frame and song position of each transition; compare them with the decoder
+clock while accounting for device latency and underruns.
+
 ### Consecutive playback
 
 Prepare the next song before the current song ends and schedule it on the
@@ -603,7 +655,7 @@ device latency. These 32-bit counters wrap; use [`frame_difference`] to compare
 frames less than half the counter range apart. State and write events can arrive
 before audible output.
 
-Song-level pause and seek are not exposed by this plugin.
+Song-level seek is not exposed by this plugin.
 [`WebAudio::pause`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
 pauses the entire browser output, not an individual song. The native output
 path allocates and uses standard channels, so it is not real-time safe. A
@@ -673,7 +725,7 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 
 | Example | Command | Purpose |
 | --- | --- | --- |
-| [`piano_roll`](examples/piano_roll.rs) | `cargo run -p chipstream-bevy --example piano_roll` | Display a 3D piano roll, then repeat the bundled VGM with 20 seconds between plays, a moving camera, note shadows, and glow. |
+| [`piano_roll`](examples/piano_roll.rs) | `cargo run -p chipstream-bevy --example piano_roll` | Display a 3D piano roll and repeat the bundled VGM with 20 seconds between plays; left-click to pause or resume. |
 | [`vgm_streaming`](examples/vgm_streaming.rs) | `cargo run -p chipstream-bevy --example vgm_streaming -- song.vgm` | Stream VGM; add `--render-only` for device-free rendering. |
 | [`mdx_asset_loading`](examples/mdx_asset_loading.rs) | `cargo run -p chipstream-bevy --example mdx_asset_loading -- music/song.mdx` | Load MDX and its referenced PDX. |
 | [`vgm_channel_mute`](examples/vgm_channel_mute.rs) | `cargo run -p chipstream-bevy --example vgm_channel_mute -- song.vgm` | Change a YM2151 key-on filter during playback. |
@@ -718,6 +770,8 @@ workspace profiles are unchanged.
 | [`schedule_configured_with_factories(song, gain, frame, factories, configure)`](Chipstream::schedule_configured_with_factories) | Prepare a song for a future mixer frame. |
 | [`with_sequencer(channel, operation)`](Chipstream::with_sequencer) | Queue a sequencer operation and return its ID. |
 | [`set_gain(channel, gain, duration_frames)`](Chipstream::set_gain) | Fade a song to the target gain. |
+| [`pause(channel)`](Chipstream::pause) / [`resume(channel)`](Chipstream::resume) | Pause or resume rendering one song. |
+| [`request_position(channel)`](Chipstream::request_position) | Request the song's rendered position and state. |
 | [`stop(channel)`](Chipstream::stop) | Stop rendering a song. |
 | [`crossfade(outgoing, incoming, gain, duration_frames)`](Chipstream::crossfade) | Crossfade without stopping the outgoing song. |
 | [`crossfade_and_stop(outgoing, incoming, gain, duration_frames)`](Chipstream::crossfade_and_stop) | Crossfade, then stop the outgoing song. |
@@ -767,12 +821,13 @@ workspace profiles are unchanged.
 | Type | Description |
 | --- | --- |
 | [`SongChannel`] | Identifies a song instance for the lifetime of a [`Chipstream`] resource. |
+| [`SongPlaybackState`] | Whether a song is scheduled, playing, or paused on the render Worker. |
 | [`EffectChannel`] | Identifies an independent effect chip. |
 | [`SequencerOperationId`] | Identifies a queued sequencer operation. |
 | [`SequencerOperationResult`] | Result type returned from a sequencer operation. |
 | [`SequencerAlreadyStarted`] | A tracker or callback was configured after rendering began. |
 | [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, or `OperationIdsExhausted`. |
-| [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
+| [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Paused`, `Resumed`, `Position`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | [`AudioError`], [`Gain`], [`NativeEffect`], [`StereoBalance`], [`StereoBlock`], [`StereoEffect`], [`SampleRate`]. |
 | Sequencer re-exports | [`Chip`], [`Instance`], [`NativeOutput`], [`EffectId`], [`OutputGroupId`]. |
 | Write re-exports | [`ChipRegisterWrite`], [`Ym2151Spec`], [`PsgSpec`], and all chip specs in [`chip_specs`]. |

@@ -430,6 +430,97 @@ fn scheduled_song_starts_on_exact_frame_and_retains_its_first_samples() {
 }
 
 #[test]
+fn paused_song_preserves_pending_samples_and_resumes_at_same_position() {
+    let mut baseline = Mixer::new().unwrap();
+    baseline
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        expected.extend_from_slice(baseline.render().unwrap().0.frames());
+    }
+
+    let mut mixer = Mixer::new().unwrap();
+    let channel = SongChannel(1);
+    mixer
+        .apply(Command::ScheduleWithFactories(
+            channel,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            37,
+            Box::new(|_| {}),
+            Box::new(|_| Ok(())),
+        ))
+        .unwrap();
+    assert!(
+        matches!(mixer.apply(Command::Position(channel)), Ok(PlaybackEvent::Position { channel: id, frame: 0, position: 0, state: SongPlaybackState::Scheduled }) if id == channel)
+    );
+    assert!(mixer.apply(Command::Pause(channel)).is_err());
+    let first = mixer.render().unwrap().0;
+    assert_eq!(&first.frames()[37..], &expected[..CHUNK - 37]);
+    assert!(
+        matches!(mixer.apply(Command::Pause(channel)), Ok(PlaybackEvent::Paused { channel: id, frame: 256, position: 219 }) if id == channel)
+    );
+    for _ in 0..2 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .all(|frame| *frame == [0.0; 2])
+        );
+    }
+    assert!(
+        matches!(mixer.apply(Command::Position(channel)), Ok(PlaybackEvent::Position { channel: id, frame: 768, position: 219, state: SongPlaybackState::Paused }) if id == channel)
+    );
+    assert!(
+        matches!(mixer.apply(Command::Resume(channel)), Ok(PlaybackEvent::Resumed { channel: id, frame: 768, position: 219 }) if id == channel)
+    );
+    let resumed = mixer.render().unwrap().0;
+    assert_eq!(resumed.frames(), &expected[CHUNK - 37..CHUNK * 2 - 37]);
+    assert!(
+        matches!(mixer.apply(Command::Position(channel)), Ok(PlaybackEvent::Position { channel: id, frame: 1024, position: 475, state: SongPlaybackState::Playing }) if id == channel)
+    );
+    mixer.apply(Command::Stop(channel)).unwrap();
+    assert!(mixer.apply(Command::Position(channel)).is_err());
+}
+
+#[test]
+fn paused_song_does_not_block_other_songs_or_scheduled_crossfade_stop() {
+    let (mut control, worker) = Chipstream::new();
+    let mut mixer = Mixer::new().unwrap();
+    let song = ChipSong::vgm(VGM);
+    let paused = control.play(&song, 1.0).unwrap();
+    let playing = control.play(&song, 1.0).unwrap();
+    for _ in 0..2 {
+        mixer.apply(worker.commands.try_recv().unwrap()).unwrap();
+    }
+    control.pause(paused).unwrap();
+    mixer.apply(worker.commands.try_recv().unwrap()).unwrap();
+    mixer.render().unwrap();
+    control.request_position(paused).unwrap();
+    control.request_position(playing).unwrap();
+    assert!(
+        matches!(mixer.apply(worker.commands.try_recv().unwrap()), Ok(PlaybackEvent::Position { channel, position: 0, state: SongPlaybackState::Paused, .. }) if channel == paused)
+    );
+    assert!(
+        matches!(mixer.apply(worker.commands.try_recv().unwrap()), Ok(PlaybackEvent::Position { channel, position, state: SongPlaybackState::Playing, .. }) if channel == playing && position == CHUNK as u64)
+    );
+    control
+        .crossfade_and_stop(paused, playing, 1.0, CHUNK as u32)
+        .unwrap();
+    mixer.apply(worker.commands.try_recv().unwrap()).unwrap();
+    let (_, events) = mixer.render().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Stopped(channel) if *channel == paused))
+    );
+}
+
+#[test]
 fn scheduled_song_can_be_cancelled_and_rejects_missed_deadline() {
     let mut mixer = Mixer::new().unwrap();
     assert!(

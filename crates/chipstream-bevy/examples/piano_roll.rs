@@ -1,8 +1,9 @@
 //! Play the bundled YM2151 song with a 3D piano roll.
 //!
 //! `cargo run -p chipstream-bevy --example piano_roll`
+//! Left-click the window to pause or resume playback.
 
-use std::{cell::RefCell, error::Error, num::NonZeroUsize, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, error::Error, num::NonZeroUsize, rc::Rc};
 
 use bevy::{
     light::{CascadeShadowConfigBuilder, NotShadowCaster},
@@ -122,7 +123,96 @@ struct RepeatPlayback {
     period: Option<u32>,
     current: Option<SongChannel>,
     next: Option<(SongChannel, u32)>,
+    active: Option<SongChannel>,
+    cancelled: Vec<SongChannel>,
+    pending_control: Option<SongChannel>,
+    worker_paused: bool,
     failed: bool,
+    paused: bool,
+}
+
+#[derive(Resource, Default, Clone)]
+struct RollClock {
+    physical: u32,
+    logical: u32,
+    running: bool,
+    transitions: VecDeque<(u32, bool)>,
+}
+
+impl RollClock {
+    fn new(frame: u32) -> Self {
+        Self {
+            physical: frame,
+            logical: frame,
+            running: true,
+            transitions: VecDeque::new(),
+        }
+    }
+
+    fn set_running(&mut self, frame: u32, running: bool) {
+        let last = self
+            .transitions
+            .back()
+            .map_or(self.physical, |event| event.0);
+        let frame = if frame_difference(frame, last) < 0 {
+            last
+        } else {
+            frame
+        };
+        self.transitions.push_back((frame, running));
+    }
+
+    fn advance(&mut self, frame: u32) {
+        while let Some(&(transition, running)) = self.transitions.front() {
+            if frame_difference(frame, transition) < 0 {
+                break;
+            }
+            if self.running {
+                self.logical = self
+                    .logical
+                    .wrapping_add(transition.wrapping_sub(self.physical));
+            }
+            self.physical = transition;
+            self.running = running;
+            self.transitions.pop_front();
+        }
+        if self.running {
+            self.logical = self.logical.wrapping_add(frame.wrapping_sub(self.physical));
+        }
+        self.physical = frame;
+    }
+
+    fn target_frame(&self, target: u32) -> Option<u32> {
+        let mut physical = self.physical;
+        let mut logical = self.logical;
+        let mut running = self.running;
+        for &(transition, next_running) in &self.transitions {
+            let remaining = frame_difference(target, logical);
+            let duration = transition.wrapping_sub(physical);
+            if running && remaining >= 0 && (remaining as u32) <= duration {
+                return Some(physical.wrapping_add(remaining as u32));
+            }
+            if running {
+                logical = logical.wrapping_add(duration);
+            }
+            physical = transition;
+            running = next_running;
+        }
+        let remaining = frame_difference(target, logical);
+        (running && remaining >= 0).then(|| physical.wrapping_add(remaining as u32))
+    }
+
+    fn running_after_transitions(&self) -> bool {
+        self.transitions
+            .back()
+            .map_or(self.running, |event| event.1)
+    }
+
+    fn logical_at(&self, frame: u32) -> u32 {
+        let mut clock = self.clone();
+        clock.advance(frame);
+        clock.logical
+    }
 }
 
 fn repeat_period(duration: u32, rate: u32) -> Option<u32> {
@@ -363,21 +453,71 @@ fn start_playback(
     }
 }
 
+fn toggle_playback(
+    mouse: Res<ButtonInput<MouseButton>>,
+    origin: Res<SongOrigin>,
+    mut repeat: ResMut<RepeatPlayback>,
+) {
+    if !mouse.just_pressed(MouseButton::Left) || repeat.failed || origin.frame.is_none() {
+        return;
+    }
+    repeat.paused = !repeat.paused;
+}
+
 fn repeat_playback(
     mut audio: ResMut<Chipstream>,
     mut origin: ResMut<SongOrigin>,
     clock: Res<PlaybackClock>,
+    mut roll_clock: ResMut<RollClock>,
     mut repeat: ResMut<RepeatPlayback>,
     mut events: MessageReader<PlaybackEvent>,
 ) {
     for event in events.read() {
         match event {
-            PlaybackEvent::Started { channel, frame }
-                if repeat.current == Some(*channel) && origin.frame.is_none() =>
+            PlaybackEvent::Started { channel, frame } if !repeat.cancelled.contains(channel) => {
+                if repeat.current == Some(*channel) && origin.frame.is_none() {
+                    *roll_clock = RollClock::new(clock.output_frames());
+                    origin.frame = Some(*frame);
+                }
+                repeat.active = Some(*channel);
+                repeat.worker_paused = false;
+            }
+            PlaybackEvent::Finished(channel) if repeat.active == Some(*channel) => {
+                repeat.active = None;
+                repeat.worker_paused = false;
+            }
+            PlaybackEvent::Paused { channel, frame, .. }
+                if repeat.pending_control == Some(*channel) =>
             {
-                origin.frame = Some(*frame);
+                repeat.pending_control = None;
+                repeat.worker_paused = true;
+                roll_clock.set_running(*frame, false);
+            }
+            PlaybackEvent::Resumed { channel, frame, .. }
+                if repeat.pending_control == Some(*channel) =>
+            {
+                repeat.pending_control = None;
+                repeat.worker_paused = false;
+                roll_clock.set_running(*frame, true);
+            }
+            PlaybackEvent::Stopped(channel) if repeat.cancelled.contains(channel) => {
+                repeat.cancelled.retain(|cancelled| cancelled != channel);
             }
             PlaybackEvent::Error { channel, message } => {
+                if channel.is_some_and(|channel| repeat.cancelled.contains(&channel)) {
+                    repeat
+                        .cancelled
+                        .retain(|cancelled| Some(*cancelled) != *channel);
+                    continue;
+                }
+                if channel.is_some() && *channel == repeat.pending_control {
+                    warn!("could not change playback state: {message}");
+                    repeat.pending_control = None;
+                    if repeat.active == *channel {
+                        repeat.active = None;
+                    }
+                    continue;
+                }
                 error!("playback failed: {message}");
                 if channel.is_none()
                     || *channel == repeat.current
@@ -393,6 +533,48 @@ fn repeat_playback(
     if repeat.failed {
         return;
     }
+    if origin.frame.is_none() {
+        return;
+    }
+    let output_frame = clock.output_frames();
+    roll_clock.advance(output_frame);
+
+    if repeat.paused
+        && let Some((channel, logical_frame)) = repeat.next
+        && repeat.active != Some(channel)
+        && roll_clock.target_frame(logical_frame).is_some_and(|frame| {
+            frame_difference(frame, output_frame) > (clock.sample_rate() / 4) as i32
+        })
+    {
+        match audio.stop(channel) {
+            Ok(()) => {
+                repeat.next = None;
+                repeat.cancelled.push(channel);
+            }
+            Err(error) => warn!("could not cancel scheduled repeat: {error}"),
+        }
+    }
+
+    if repeat.pending_control.is_none() {
+        if let Some(channel) = repeat.active {
+            if repeat.paused != repeat.worker_paused {
+                let result = if repeat.paused {
+                    audio.pause(channel)
+                } else {
+                    audio.resume(channel)
+                };
+                match result {
+                    Ok(()) => repeat.pending_control = Some(channel),
+                    Err(error) => warn!("could not change playback state: {error}"),
+                }
+            }
+        } else if !(repeat.paused && repeat.next.is_some())
+            && roll_clock.running_after_transitions() == repeat.paused
+        {
+            roll_clock.set_running(output_frame, !repeat.paused);
+            roll_clock.advance(output_frame);
+        }
+    }
     let Some(mut origin_frame) = origin.frame else {
         return;
     };
@@ -400,17 +582,29 @@ fn repeat_playback(
         return;
     };
     if let Some((channel, frame)) = repeat.next
-        && frame_difference(clock.output_frames(), frame) >= 0
+        && frame_difference(roll_clock.logical, frame) >= 0
     {
         origin.frame = Some(frame);
         origin_frame = frame;
         repeat.current = Some(channel);
         repeat.next = None;
     }
-    if repeat.next.is_none() {
-        let frame = origin_frame.wrapping_add(period);
+    if repeat.next.is_none()
+        && !repeat.paused
+        && !repeat.worker_paused
+        && repeat.pending_control.is_none()
+    {
+        let mut logical_frame = origin_frame.wrapping_add(period);
+        let earliest = output_frame.wrapping_add(clock.sample_rate() / 2);
+        let frame = match roll_clock.target_frame(logical_frame) {
+            Some(frame) if frame_difference(frame, earliest) >= 0 => frame,
+            _ => {
+                logical_frame = roll_clock.logical_at(earliest);
+                earliest
+            }
+        };
         match audio.schedule(&ChipSong::vgm(SONG), 0.5, frame) {
-            Ok(channel) => repeat.next = Some((channel, frame)),
+            Ok(channel) => repeat.next = Some((channel, logical_frame)),
             Err(error) => {
                 error!("could not schedule song repeat: {error}");
                 repeat.failed = true;
@@ -452,6 +646,7 @@ fn pitch_x(pitch: u8) -> f32 {
 
 fn animate(
     clock: Res<PlaybackClock>,
+    roll_clock: Res<RollClock>,
     origin: Res<SongOrigin>,
     repeat: Res<RepeatPlayback>,
     materials: Res<NoteMaterials>,
@@ -471,11 +666,11 @@ fn animate(
     let origin_ready = origin.frame.is_some();
     let frames = origin
         .frame
-        .map_or(0, |frame| frame_difference(clock.output_frames(), frame));
+        .map_or(0, |frame| frame_difference(roll_clock.logical, frame));
     let now = frames.max(0) as f32 / clock.sample_rate() as f32;
     let next_now = repeat
         .next
-        .map(|(_, frame)| relative_seconds(clock.output_frames(), frame, clock.sample_rate()));
+        .map(|(_, frame)| relative_seconds(roll_clock.logical, frame, clock.sample_rate()));
     for (RollNote(note), mut transform, mut visibility, mut material) in &mut notes {
         let Some(((start, end), note_now)) = visible_note(note, now, next_now) else {
             *visibility = Visibility::Hidden;
@@ -520,6 +715,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .insert_resource(SongNotes(notes))
         .init_resource::<SongOrigin>()
         .init_resource::<RepeatPlayback>()
+        .init_resource::<RollClock>()
         .init_resource::<InitialRender>()
         .add_plugins(DefaultPlugins)
         // A larger queue reduces underruns, at the cost of control latency.
@@ -528,7 +724,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .add_plugins(ChipstreamPlugin)
         .add_systems(Startup, setup)
-        .add_systems(Update, (start_playback, repeat_playback, animate).chain());
+        .add_systems(
+            Update,
+            (start_playback, toggle_playback, repeat_playback, animate).chain(),
+        );
     app.sub_app_mut(RenderApp)
         .add_systems(ExtractSchedule, observe_render);
     app.run();
@@ -568,6 +767,74 @@ mod tests {
         assert!(note_is_active(&note, 1.0, true));
         assert!(note_is_active(&note, 1.99, true));
         assert!(!note_is_active(&note, 2.0, true));
+    }
+
+    #[test]
+    fn roll_clock_follows_queued_pause_and_resume_across_wrap() {
+        let origin = u32::MAX - 100;
+        let mut clock = RollClock::new(origin);
+        clock.set_running(origin.wrapping_add(50), false);
+        clock.set_running(origin.wrapping_add(150), true);
+        assert_eq!(
+            clock.target_frame(origin.wrapping_add(200)),
+            Some(origin.wrapping_add(300))
+        );
+        clock.advance(origin.wrapping_add(25));
+        assert_eq!(clock.logical, origin.wrapping_add(25));
+        clock.advance(origin.wrapping_add(100));
+        assert_eq!(clock.logical, origin.wrapping_add(50));
+        clock.advance(origin.wrapping_add(200));
+        assert_eq!(clock.logical, origin.wrapping_add(100));
+    }
+
+    #[test]
+    fn roll_clock_freezes_a_repeat_gap_until_resume() {
+        let mut clock = RollClock::new(1_000);
+        clock.advance(1_300);
+        clock.set_running(1_300, false);
+        clock.advance(5_000);
+        assert_eq!(clock.logical, 1_300);
+        assert_eq!(clock.target_frame(2_000), None);
+        clock.set_running(5_000, true);
+        assert_eq!(clock.target_frame(2_000), Some(5_700));
+        assert_eq!(clock.logical_at(5_700), 2_000);
+    }
+
+    #[test]
+    fn left_click_toggles_after_song_has_started() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<SongOrigin>()
+            .init_resource::<RepeatPlayback>()
+            .add_systems(Update, toggle_playback);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert!(!app.world().resource::<RepeatPlayback>().paused);
+        app.world_mut().resource_mut::<SongOrigin>().frame = Some(0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert!(app.world().resource::<RepeatPlayback>().paused);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert!(!app.world().resource::<RepeatPlayback>().paused);
     }
 
     #[test]

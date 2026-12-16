@@ -42,6 +42,7 @@ pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
 pub use clock::{ClockObservation, PlaybackClock, frame_difference};
 pub use playback::{
     Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
+    SongPlaybackState,
 };
 pub use sequencer::{SequencerAccess, SequencerAlreadyStarted, SequencerOperationResult};
 pub use song::ChipSong;

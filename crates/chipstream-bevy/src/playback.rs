@@ -30,6 +30,17 @@ use crate::{CHUNK, RATE};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SongChannel(u32);
 
+/// A song's state on the render worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongPlaybackState {
+    /// The song is prepared but its scheduled start has not been rendered.
+    Scheduled,
+    /// The song is rendering or ready to render.
+    Playing,
+    /// Rendering is paused.
+    Paused,
+}
+
 /// Identifies an independent effect chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EffectChannel(u32);
@@ -81,6 +92,35 @@ pub enum PlaybackEvent {
     Finished(SongChannel),
     /// A requested stop was applied.
     Stopped(SongChannel),
+    /// A song was paused at a mixer frame and song-relative position.
+    Paused {
+        /// Affected song.
+        channel: SongChannel,
+        /// Mixer output frame at which the pause takes effect.
+        frame: u32,
+        /// Song frames rendered before the pause.
+        position: u64,
+    },
+    /// A song was resumed at a mixer frame and song-relative position.
+    Resumed {
+        /// Affected song.
+        channel: SongChannel,
+        /// Mixer output frame at which playback resumes.
+        frame: u32,
+        /// Song frames rendered before resuming.
+        position: u64,
+    },
+    /// A snapshot requested with [`Chipstream::request_position`].
+    Position {
+        /// Affected song.
+        channel: SongChannel,
+        /// Mixer output frame at which the snapshot was taken.
+        frame: u32,
+        /// Song frames rendered into the mixer, including loop repetitions.
+        position: u64,
+        /// Song state at the snapshot frame.
+        state: SongPlaybackState,
+    },
     /// A gain transition was accepted.
     GainChanged(SongChannel),
     /// A worker-side sequencer operation finished or failed.
@@ -137,6 +177,9 @@ enum Command {
     ),
     SequencerOperation(SongChannel, SequencerOperationId, SequencerOperation),
     Gain(SongChannel, f32, u32),
+    Pause(SongChannel),
+    Resume(SongChannel),
+    Position(SongChannel),
     Stop(SongChannel),
     Crossfade(SongChannel, SongChannel, f32, u32, bool),
     StartEffect(EffectChannel, Chip, u32, f32),
@@ -389,6 +432,28 @@ impl Chipstream {
         self.send(Command::Gain(channel, gain, duration_frames))
     }
 
+    /// Pause a song at the next unrendered block.
+    ///
+    /// Previously rendered PCM remains queued. Scheduled songs cannot be
+    /// paused until they start; failures are reported through playback events.
+    pub fn pause(&self, channel: SongChannel) -> Result<(), ControlError> {
+        self.send(Command::Pause(channel))
+    }
+
+    /// Resume a paused song at the next unrendered block.
+    pub fn resume(&self, channel: SongChannel) -> Result<(), ControlError> {
+        self.send(Command::Resume(channel))
+    }
+
+    /// Request a song's rendered position and state from the worker.
+    ///
+    /// The result arrives as [`PlaybackEvent::Position`], or as an error if
+    /// the song is no longer active. The position is measured at the mixer,
+    /// not the decoder or audio device; queued audio can still be playing.
+    pub fn request_position(&self, channel: SongChannel) -> Result<(), ControlError> {
+        self.send(Command::Position(channel))
+    }
+
     /// Stop rendering a song; previously rendered PCM remains queued.
     pub fn stop(&self, channel: SongChannel) -> Result<(), ControlError> {
         self.send(Command::Stop(channel))
@@ -607,6 +672,8 @@ struct Track {
     scheduled: Option<u32>,
     pending: VecDeque<[f32; 2]>,
     source_ended: bool,
+    paused: bool,
+    position: u64,
 }
 
 struct Effect {
@@ -646,6 +713,9 @@ impl Mixer {
             | Command::ScheduleWithFactories(id, ..)
             | Command::SequencerOperation(id, ..)
             | Command::Gain(id, ..)
+            | Command::Pause(id)
+            | Command::Resume(id)
+            | Command::Position(id)
             | Command::Stop(id)
             | Command::Crossfade(id, ..) => CommandChannel::Song(*id),
             Command::StartEffect(id, ..)
@@ -697,6 +767,46 @@ impl Mixer {
                     let track = self.tracks.get(&id).ok_or("song channel is not playing")?;
                     Self::gain(&mut self.mixer, track.channel, gain, duration)?;
                     Ok(PlaybackEvent::GainChanged(id))
+                }
+                Command::Pause(id) | Command::Resume(id) => {
+                    let paused = matches!(command, Command::Pause(_));
+                    let track = self
+                        .tracks
+                        .get_mut(&id)
+                        .ok_or("song channel is not playing")?;
+                    if track.scheduled.is_some() {
+                        return Err("scheduled song has not started".into());
+                    }
+                    track.paused = paused;
+                    if paused {
+                        Ok(PlaybackEvent::Paused {
+                            channel: id,
+                            frame: self.output_frame,
+                            position: track.position,
+                        })
+                    } else {
+                        Ok(PlaybackEvent::Resumed {
+                            channel: id,
+                            frame: self.output_frame,
+                            position: track.position,
+                        })
+                    }
+                }
+                Command::Position(id) => {
+                    let track = self.tracks.get(&id).ok_or("song channel is not playing")?;
+                    let state = if track.scheduled.is_some() {
+                        SongPlaybackState::Scheduled
+                    } else if track.paused {
+                        SongPlaybackState::Paused
+                    } else {
+                        SongPlaybackState::Playing
+                    };
+                    Ok(PlaybackEvent::Position {
+                        channel: id,
+                        frame: self.output_frame,
+                        position: track.position,
+                        state,
+                    })
                 }
                 Command::Stop(id) => {
                     let track = self
@@ -854,6 +964,8 @@ impl Mixer {
                 scheduled,
                 pending: VecDeque::new(),
                 source_ended: false,
+                paused: false,
+                position: 0,
             },
         );
         Ok(())
@@ -884,6 +996,15 @@ impl Mixer {
         let mut ended = Vec::new();
         let mut started = Vec::new();
         for (&id, track) in &mut self.tracks {
+            if track.paused {
+                if let Some(remaining) = &mut track.stop_after {
+                    *remaining = remaining.saturating_sub(CHUNK as u32);
+                    if *remaining == 0 {
+                        ended.push((id, PlaybackEvent::Stopped(id)));
+                    }
+                }
+                continue;
+            }
             let offset = if let Some(frame) = track.scheduled {
                 let offset = frame.wrapping_sub(self.output_frame);
                 if offset >= CHUNK as u32 {
@@ -896,15 +1017,18 @@ impl Mixer {
                 0
             };
             let mut did_end = false;
+            let mut rendered_frames = 0;
             track.started = true;
             if offset == 0 && track.pending.is_empty() && !track.source_ended {
                 match track.sequencer.render() {
                     Ok(Some(block)) if block.frames().len() == CHUNK => {
+                        rendered_frames = CHUNK;
                         blocks.push((track.channel, block));
                     }
                     Ok(Some(block))
                         if !block.frames().is_empty() && block.frames().len() < CHUNK =>
                     {
+                        rendered_frames = block.frames().len();
                         let mut frames = block.frames().to_vec();
                         frames.resize(CHUNK, [0.0; 2]);
                         blocks.push((
@@ -986,12 +1110,14 @@ impl Mixer {
                         }
                     }
                 }
+                rendered_frames = cursor - offset;
                 blocks.push((
                     track.channel,
                     StereoBlock::new(SampleRate::from_hz(RATE), frames)
                         .map_err(|e| e.to_string())?,
                 ));
             }
+            track.position = track.position.saturating_add(rendered_frames as u64);
             if let Some(remaining) = &mut track.stop_after {
                 *remaining = remaining.saturating_sub(CHUNK as u32);
                 if *remaining == 0 && !did_end {
