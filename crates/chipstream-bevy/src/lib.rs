@@ -41,8 +41,8 @@ pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGr
 pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
 pub use clock::{ClockObservation, PlaybackClock, frame_difference};
 pub use playback::{
-    Chipstream, ControlError, EffectChannel, PlaybackEvent, SequencerOperationId, SongChannel,
-    SongPlaybackState,
+    Chipstream, ControlError, EffectChannel, EffectOperation, PlaybackEvent, SequencerOperationId,
+    SongChannel, SongOperation, SongPlaybackState,
 };
 pub use sequencer::{SequencerAccess, SequencerAlreadyStarted, SequencerOperationResult};
 pub use song::ChipSong;
@@ -160,6 +160,7 @@ fn dispatch_events(
             Err(error) => {
                 messages.write(PlaybackEvent::Error {
                     channel: None,
+                    operation: None,
                     message: error.to_string(),
                 });
                 *failed = true;

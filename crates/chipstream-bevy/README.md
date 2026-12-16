@@ -269,7 +269,9 @@ fn events(mut events: MessageReader<PlaybackEvent>) {
             | PlaybackEvent::Resumed { channel, frame, position } => {
                 println!("{channel:?}: {position} frames at mixer frame {frame}");
             }
-            PlaybackEvent::Error { channel, message } => eprintln!("{channel:?}: {message}"),
+            PlaybackEvent::Error { channel, operation, message } => {
+                eprintln!("{channel:?} {operation:?}: {message}");
+            }
             _ => {}
         }
     }
@@ -491,6 +493,15 @@ The command queue is bounded. An immediate [`ControlError::QueueFull`] means the
 command was not queued; retry when appropriate. Other immediate errors include
 invalid gains and a disconnected Worker. Worker-side failures are reported
 asynchronously through events.
+
+For a failed command, `Error.operation` identifies its [`SongOperation`], and
+`EffectError.operation` identifies its [`EffectOperation`]. A crossfade failure
+also identifies the incoming channel and whether it was meant to stop the
+outgoing song. `operation: None` denotes a render or worker-wide failure, not
+a command failure. Operation kinds are not unique request IDs: repeated
+commands of the same kind on the same channel cannot be distinguished by this
+field. [`PlaybackEvent::SequencerOperationFinished`] separately includes the
+ID returned by [`with_sequencer`](Chipstream::with_sequencer).
 
 ## Sequencer API
 
@@ -827,6 +838,7 @@ workspace profiles are unchanged.
 | [`SongChannel`] | Identifies a song instance for the lifetime of a [`Chipstream`] resource. |
 | [`SongPlaybackState`] | Whether a song is scheduled, playing, or paused on the render Worker. |
 | [`EffectChannel`] | Identifies an independent effect chip. |
+| [`SongOperation`] / [`EffectOperation`] | Identifies the kind of a failed song / effect command. |
 | [`SequencerOperationId`] | Identifies a queued sequencer operation. |
 | [`SequencerOperationResult`] | Result type returned from a sequencer operation. |
 | [`SequencerAlreadyStarted`] | A tracker or callback was configured after rendering began. |

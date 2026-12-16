@@ -18,7 +18,7 @@ use bevy::{
 use chipstream::sequencer::measure_vgm_duration_frames;
 use chipstream_bevy::{
     ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackClock, PlaybackEvent,
-    SongChannel, VgmSequencerOptions, frame_difference,
+    SongChannel, SongOperation, VgmSequencerOptions, frame_difference,
 };
 use soundlog::{
     chip::{Ym2151Spec, event::StateEvent},
@@ -503,14 +503,31 @@ fn repeat_playback(
             PlaybackEvent::Stopped(channel) if repeat.cancelled.contains(channel) => {
                 repeat.cancelled.retain(|cancelled| cancelled != channel);
             }
-            PlaybackEvent::Error { channel, message } => {
-                if channel.is_some_and(|channel| repeat.cancelled.contains(&channel)) {
-                    repeat
-                        .cancelled
-                        .retain(|cancelled| Some(*cancelled) != *channel);
+            PlaybackEvent::Error {
+                channel,
+                operation,
+                message,
+            } => {
+                if channel.is_some_and(|channel| repeat.cancelled.contains(&channel))
+                    && matches!(
+                        operation,
+                        Some(SongOperation::Schedule | SongOperation::Stop)
+                    )
+                {
+                    if *operation == Some(SongOperation::Stop) {
+                        repeat
+                            .cancelled
+                            .retain(|cancelled| Some(*cancelled) != *channel);
+                    }
                     continue;
                 }
-                if channel.is_some() && *channel == repeat.pending_control {
+                if channel.is_some()
+                    && *channel == repeat.pending_control
+                    && matches!(
+                        operation,
+                        Some(SongOperation::Pause | SongOperation::Resume)
+                    )
+                {
                     warn!("could not change playback state: {message}");
                     repeat.pending_control = None;
                     if repeat.active == *channel {

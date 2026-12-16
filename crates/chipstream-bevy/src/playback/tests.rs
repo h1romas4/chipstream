@@ -77,6 +77,91 @@ fn effect_writes(writes: Vec<(u32, Ym2151Spec)>) -> Vec<(u32, ChipRegisterWrite)
 }
 
 #[test]
+fn command_errors_identify_the_failed_song_operation() {
+    let (control, worker) = Chipstream::new();
+    let channel = SongChannel(42);
+    let incoming = SongChannel(43);
+    control.pause(channel).unwrap();
+    control.resume(channel).unwrap();
+    control.request_position(channel).unwrap();
+    control.set_gain(channel, 0.5, 0).unwrap();
+    control.stop(channel).unwrap();
+    control.crossfade(channel, incoming, 0.5, 0).unwrap();
+    control
+        .crossfade_and_stop(channel, incoming, 0.5, 0)
+        .unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    for operation in [
+        SongOperation::Pause,
+        SongOperation::Resume,
+        SongOperation::RequestPosition,
+        SongOperation::SetGain,
+        SongOperation::Stop,
+        SongOperation::Crossfade {
+            incoming,
+            stop_outgoing: false,
+        },
+        SongOperation::Crossfade {
+            incoming,
+            stop_outgoing: true,
+        },
+    ] {
+        assert!(worker.apply_command(&mut mixer, worker.commands.try_recv().unwrap()));
+        assert!(matches!(
+            control.try_event().unwrap(),
+            Some(PlaybackEvent::Error {
+                channel: Some(failed),
+                operation: Some(failed_operation),
+                ..
+            }) if failed == channel && failed_operation == operation
+        ));
+    }
+}
+
+#[test]
+fn command_errors_identify_the_failed_effect_operation() {
+    let (control, worker) = Chipstream::new();
+    let channel = EffectChannel(42);
+    control.write_effect(channel, Vec::new()).unwrap();
+    control.replace_effect_writes(channel, Vec::new()).unwrap();
+    control.set_effect_gain(channel, 0.5, 0).unwrap();
+    control.stop_effect(channel).unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    for operation in [
+        EffectOperation::Write,
+        EffectOperation::ReplaceWrites,
+        EffectOperation::SetGain,
+        EffectOperation::Stop,
+    ] {
+        assert!(worker.apply_command(&mut mixer, worker.commands.try_recv().unwrap()));
+        assert!(matches!(
+            control.try_event().unwrap(),
+            Some(PlaybackEvent::EffectError {
+                channel: failed,
+                operation: Some(failed_operation),
+                ..
+            }) if failed == channel && failed_operation == operation
+        ));
+    }
+}
+
+#[test]
+fn scheduled_song_errors_identify_the_schedule_operation() {
+    let (mut control, worker) = Chipstream::new();
+    let channel = control.schedule(&ChipSong::vgm(VGM), 0.5, 0).unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    assert!(worker.apply_command(&mut mixer, worker.commands.try_recv().unwrap()));
+    assert!(matches!(
+        control.try_event().unwrap(),
+        Some(PlaybackEvent::Error {
+            channel: Some(failed),
+            operation: Some(SongOperation::Schedule),
+            ..
+        }) if failed == channel
+    ));
+}
+
+#[test]
 fn immediate_song_start_reports_mixer_frame() {
     let mut mixer = Mixer::new().unwrap();
     mixer.output_frame = u32::MAX - 10;
@@ -187,7 +272,10 @@ fn assert_format_uses_factories(song: ChipSong, chip: Chip) {
     ));
     assert!(matches!(
         error,
-        Err((CommandChannel::Song(SongChannel(0)), _))
+        Err((
+            CommandChannel::Song(SongChannel(0), Some(SongOperation::Play)),
+            _
+        ))
     ));
     assert_eq!(called.load(Ordering::Relaxed), 1);
 }
@@ -259,6 +347,27 @@ fn s98_song_plays_and_honors_command_limit() {
     };
     let mut sequencer = Sequencer::new(ChipSong::s98_with_options(bytes, options).0).unwrap();
     assert!(sequencer.render().is_err());
+}
+
+#[cfg(feature = "s98")]
+#[test]
+fn song_render_errors_have_no_command_operation() {
+    use chipstream::sequencer::S98SequencerOptions;
+
+    let song = ChipSong::s98_with_options(
+        crate::song::tests::s98_fixture(),
+        S98SequencerOptions {
+            max_commands_without_wait: Some(0),
+            ..Default::default()
+        },
+    );
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer.apply(Command::Start(channel, song.0, 0.5)).unwrap();
+    let (_, events) = mixer.render().unwrap();
+    assert!(
+        matches!(events.as_slice(), [PlaybackEvent::Error { channel: Some(failed), operation: None, .. }] if *failed == channel)
+    );
 }
 
 #[cfg(any(feature = "xgm", feature = "s98"))]
@@ -899,7 +1008,10 @@ fn factory_setup_runs_before_sequencer_creation_and_reports_errors() {
     ));
     assert!(matches!(
         result,
-        Err((CommandChannel::Song(SongChannel(0)), _))
+        Err((
+            CommandChannel::Song(SongChannel(0), Some(SongOperation::Play)),
+            _
+        ))
     ));
     assert_eq!(configured.load(Ordering::Relaxed), 1);
 }
@@ -1354,7 +1466,7 @@ fn worker_reports_sequencer_operations_and_keeps_playing_after_errors() {
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(matches!(
         control.try_event().unwrap(),
-        Some(PlaybackEvent::Error { channel: Some(id), message }) if id == invalid && message == "setup failed"
+        Some(PlaybackEvent::Error { channel: Some(id), operation: Some(SongOperation::Play), message }) if id == invalid && message == "setup failed"
     ));
     assert!(
         matches!(control.try_event().unwrap(), Some(PlaybackEvent::Started { channel: id, .. }) if id == mdx)
@@ -1631,10 +1743,10 @@ fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
             .any(|sample| sample.abs() > 0.001)
     );
     assert!(
-        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == unsupported && message.contains("unsupported"))
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, operation: Some(EffectOperation::Create), message }) if channel == unsupported && message.contains("unsupported"))
     );
     assert!(
-        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == bad_clock && message.contains("clock"))
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, operation: Some(EffectOperation::Create), message }) if channel == bad_clock && message.contains("clock"))
     );
     assert!(
         matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectStarted(id)) if id == effect)
@@ -1643,7 +1755,7 @@ fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
         matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectWritesScheduled(id)) if id == effect)
     );
     assert!(
-        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, message }) if channel == effect && message.contains("does not match"))
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel, operation: Some(EffectOperation::ReplaceWrites), message }) if channel == effect && message.contains("does not match"))
     );
     drop(rx);
     handle.join().unwrap();

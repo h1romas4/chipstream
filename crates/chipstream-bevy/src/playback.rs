@@ -46,6 +46,47 @@ pub struct EffectChannel(u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SequencerOperationId(u32);
 
+/// A song command that can fail asynchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongOperation {
+    /// Start a song, including any initial configuration.
+    Play,
+    /// Prepare a song for a scheduled start.
+    Schedule,
+    /// Change a song's gain.
+    SetGain,
+    /// Pause a song.
+    Pause,
+    /// Resume a song.
+    Resume,
+    /// Request a position snapshot.
+    RequestPosition,
+    /// Stop a song.
+    Stop,
+    /// Crossfade from the event's song channel to another song.
+    Crossfade {
+        /// Channel fading in.
+        incoming: SongChannel,
+        /// Whether the outgoing song should stop after the fade.
+        stop_outgoing: bool,
+    },
+}
+
+/// An independent effect command that can fail asynchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectOperation {
+    /// Create an effect chip.
+    Create,
+    /// Append effect writes.
+    Write,
+    /// Replace pending effect writes.
+    ReplaceWrites,
+    /// Change an effect's gain.
+    SetGain,
+    /// Stop an effect.
+    Stop,
+}
+
 /// An immediate control error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {
@@ -74,6 +115,8 @@ impl Error for ControlError {}
 /// An asynchronous result from the render worker.
 ///
 /// Events describe rendering, not the time at which audio reaches a device.
+/// Error operation kinds distinguish commands, not individual invocations;
+/// repeated commands of the same kind do not have unique identifiers.
 #[derive(Debug, Message)]
 pub enum PlaybackEvent {
     /// An immediate song was initialized, or a scheduled song began rendering.
@@ -148,6 +191,8 @@ pub enum PlaybackEvent {
     EffectError {
         /// Affected effect chip.
         channel: EffectChannel,
+        /// Failed command, or `None` for a chip render failure.
+        operation: Option<EffectOperation>,
         /// Description of the underlying error.
         message: String,
     },
@@ -155,6 +200,8 @@ pub enum PlaybackEvent {
     Error {
         /// Affected song, when known.
         channel: Option<SongChannel>,
+        /// Failed command, or `None` for a render or worker-wide failure.
+        operation: Option<SongOperation>,
         /// Description of the underlying error.
         message: String,
     },
@@ -192,8 +239,8 @@ type FactorySetup = Box<dyn FnOnce(&mut ChipFactoryRegistry) + Send + 'static>;
 
 #[derive(Debug, Clone, Copy)]
 enum CommandChannel {
-    Song(SongChannel),
-    Effect(EffectChannel),
+    Song(SongChannel, Option<SongOperation>),
+    Effect(EffectChannel, EffectOperation),
 }
 
 /// Sends non-blocking controls to the audio worker.
@@ -708,20 +755,34 @@ impl Mixer {
         let id = match &command {
             Command::Start(id, ..)
             | Command::StartConfigured(id, ..)
-            | Command::StartWithFactories(id, ..)
-            | Command::ScheduleWithFactories(id, ..)
-            | Command::SequencerOperation(id, ..)
-            | Command::Gain(id, ..)
-            | Command::Pause(id)
-            | Command::Resume(id)
-            | Command::Position(id)
-            | Command::Stop(id)
-            | Command::Crossfade(id, ..) => CommandChannel::Song(*id),
-            Command::StartEffect(id, ..)
-            | Command::EffectWrites(id, ..)
-            | Command::ReplaceEffectWrites(id, ..)
-            | Command::EffectGain(id, ..)
-            | Command::StopEffect(id) => CommandChannel::Effect(*id),
+            | Command::StartWithFactories(id, ..) => {
+                CommandChannel::Song(*id, Some(SongOperation::Play))
+            }
+            Command::ScheduleWithFactories(id, ..) => {
+                CommandChannel::Song(*id, Some(SongOperation::Schedule))
+            }
+            Command::SequencerOperation(id, ..) => CommandChannel::Song(*id, None),
+            Command::Gain(id, ..) => CommandChannel::Song(*id, Some(SongOperation::SetGain)),
+            Command::Pause(id) => CommandChannel::Song(*id, Some(SongOperation::Pause)),
+            Command::Resume(id) => CommandChannel::Song(*id, Some(SongOperation::Resume)),
+            Command::Position(id) => {
+                CommandChannel::Song(*id, Some(SongOperation::RequestPosition))
+            }
+            Command::Stop(id) => CommandChannel::Song(*id, Some(SongOperation::Stop)),
+            Command::Crossfade(id, incoming, _, _, stop_outgoing) => CommandChannel::Song(
+                *id,
+                Some(SongOperation::Crossfade {
+                    incoming: *incoming,
+                    stop_outgoing: *stop_outgoing,
+                }),
+            ),
+            Command::StartEffect(id, ..) => CommandChannel::Effect(*id, EffectOperation::Create),
+            Command::EffectWrites(id, ..) => CommandChannel::Effect(*id, EffectOperation::Write),
+            Command::ReplaceEffectWrites(id, ..) => {
+                CommandChannel::Effect(*id, EffectOperation::ReplaceWrites)
+            }
+            Command::EffectGain(id, ..) => CommandChannel::Effect(*id, EffectOperation::SetGain),
+            Command::StopEffect(id) => CommandChannel::Effect(*id, EffectOperation::Stop),
         };
         let operation = || -> Result<PlaybackEvent, String> {
             match command {
@@ -1042,6 +1103,7 @@ impl Mixer {
                             id,
                             PlaybackEvent::Error {
                                 channel: Some(id),
+                                operation: None,
                                 message: "sequencer returned an invalid audio block".into(),
                             },
                         ));
@@ -1056,6 +1118,7 @@ impl Mixer {
                             id,
                             PlaybackEvent::Error {
                                 channel: Some(id),
+                                operation: None,
                                 message,
                             },
                         ));
@@ -1090,6 +1153,7 @@ impl Mixer {
                                 id,
                                 PlaybackEvent::Error {
                                     channel: Some(id),
+                                    operation: None,
                                     message: "sequencer returned an empty audio block".into(),
                                 },
                             ));
@@ -1102,6 +1166,7 @@ impl Mixer {
                                 id,
                                 PlaybackEvent::Error {
                                     channel: Some(id),
+                                    operation: None,
                                     message,
                                 },
                             ));
@@ -1157,6 +1222,7 @@ impl Mixer {
                 .map_err(|e| e.to_string())?;
             events.push(PlaybackEvent::EffectError {
                 channel: id,
+                operation: None,
                 message,
             });
         }
@@ -1204,6 +1270,7 @@ impl Worker {
             eprintln!("chipstream worker failed: {message}");
             let _ = self.events.send(PlaybackEvent::Error {
                 channel: None,
+                operation: None,
                 message: message.clone(),
             });
             let _ = output.send(Err(message));
@@ -1238,6 +1305,7 @@ impl Worker {
         }) {
             let _ = self.events.send(PlaybackEvent::Error {
                 channel: None,
+                operation: None,
                 message,
             });
         }
@@ -1246,12 +1314,17 @@ impl Worker {
     fn apply_command(&self, mixer: &mut Mixer, command: Command) -> bool {
         let event = match mixer.apply(command) {
             Ok(event) => event,
-            Err((CommandChannel::Song(channel), message)) => PlaybackEvent::Error {
+            Err((CommandChannel::Song(channel, operation), message)) => PlaybackEvent::Error {
                 channel: Some(channel),
+                operation,
                 message,
             },
-            Err((CommandChannel::Effect(channel), message)) => {
-                PlaybackEvent::EffectError { channel, message }
+            Err((CommandChannel::Effect(channel, operation), message)) => {
+                PlaybackEvent::EffectError {
+                    channel,
+                    operation: Some(operation),
+                    message,
+                }
             }
         };
         self.events.send(event).is_ok()
