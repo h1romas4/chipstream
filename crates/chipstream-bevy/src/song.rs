@@ -1,3 +1,5 @@
+//! Song assets, format-specific data, and Bevy asset loaders.
+
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -20,53 +22,82 @@ use soundlog::mdx::pdx::PdxDocument;
 
 /// Song data loaded by Bevy or supplied by the application.
 ///
-/// VGM and MDX files, and feature-enabled XGM and S98 files, can be loaded by
-/// Bevy's asset server. An MDX loader
-/// resolves a named PDX next to the MDX in the same asset source. See
-/// [`ChipstreamPlugin`](crate::ChipstreamPlugin) for the lookup rules.
+/// Bevy's asset server loads VGM and MDX files, plus feature-enabled XGM and S98
+/// files.
+///
+/// The MDX loader resolves a named PDX next to the MDX in the same asset source;
+/// see [`ChipstreamPlugin`](crate::ChipstreamPlugin) for the lookup rules.
 /// Alternatively, use [`Self::mdx`] to supply PDX bytes explicitly.
 #[derive(Asset, Clone, TypePath)]
-pub struct ChipSong(pub(crate) SongData);
+pub struct ChipSong(
+    /// Format-specific bytes and playback options shared by song instances.
+    pub(crate) SongData,
+);
 
+/// Input data used to construct an independent sequencer for each playback.
 #[derive(Clone)]
 pub(crate) enum SongData {
+    /// Uncompressed VGM data and sequencer options.
     Vgm {
+        /// VGM file bytes.
         data: Arc<[u8]>,
+        /// Options applied when constructing the sequencer.
         options: VgmSequencerOptions,
     },
+    /// MDX data and its optional PDX sample bank.
     Mdx {
+        /// Original MDX file bytes.
         mdx: Arc<[u8]>,
+        /// Referenced or explicitly supplied PDX bytes.
         pdx: Option<Arc<[u8]>>,
     },
+    /// XGM v1 data and sequencer options.
     #[cfg(feature = "xgm")]
     Xgm {
+        /// XGM file bytes.
         data: Arc<[u8]>,
+        /// Options applied when constructing the sequencer.
         options: XgmSequencerOptions,
     },
+    /// S98 data and sequencer options.
     #[cfg(feature = "s98")]
     S98 {
+        /// S98 file bytes.
         data: Arc<[u8]>,
+        /// Options applied when constructing the sequencer.
         options: S98SequencerOptions,
     },
 }
 
+/// Failure while loading an MDX asset or resolving its PDX dependency.
 #[derive(Debug)]
 pub(crate) enum MdxLoadError {
+    /// The MDX file could not be read.
     Io(std::io::Error),
+    /// The MDX contents could not be normalized or parsed.
     InvalidMdx(String),
+    /// The PDX name cannot safely identify a neighboring file.
     InvalidPdxName(String),
+    /// No candidate PDX file was found.
     MissingPdx(String),
+    /// A candidate PDX file could not be read.
     PdxRead {
+        /// Asset path that failed to read.
         path: AssetPath<'static>,
+        /// Underlying asset read error.
         source: ReadAssetBytesError,
     },
+    /// The referenced PDX file was not valid.
     InvalidPdx {
+        /// Path of the invalid asset.
         path: AssetPath<'static>,
+        /// Parser error description.
         message: String,
     },
 }
 
 impl fmt::Display for MdxLoadError {
+    /// Format an asset-loading failure for diagnostics.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "failed to read MDX: {error}"),
@@ -80,6 +111,7 @@ impl fmt::Display for MdxLoadError {
 }
 
 impl Error for MdxLoadError {
+    /// Return the underlying I/O error when one is available.
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
@@ -89,6 +121,7 @@ impl Error for MdxLoadError {
     }
 }
 
+/// Loads MDX assets and resolves their neighboring PDX dependencies.
 #[derive(Default, TypePath)]
 pub(crate) struct MdxLoader;
 
@@ -97,6 +130,7 @@ impl AssetLoader for MdxLoader {
     type Settings = ();
     type Error = MdxLoadError;
 
+    /// Read MDX bytes and validate any referenced PDX asset.
     async fn load(
         &self,
         reader: &mut dyn Reader,
@@ -147,6 +181,7 @@ impl AssetLoader for MdxLoader {
         Err(MdxLoadError::MissingPdx(name))
     }
 
+    /// Return the supported MDX filename extensions.
     fn extensions(&self) -> &[&str] {
         &["mdx", "MDX"]
     }
@@ -210,6 +245,7 @@ impl ChipSong {
     }
 }
 
+/// Loads uncompressed VGM assets.
 #[derive(Default, TypePath)]
 pub(crate) struct VgmLoader;
 
@@ -218,6 +254,7 @@ impl AssetLoader for VgmLoader {
     type Settings = ();
     type Error = std::io::Error;
 
+    /// Read VGM bytes into a song asset.
     async fn load(
         &self,
         reader: &mut dyn Reader,
@@ -229,11 +266,13 @@ impl AssetLoader for VgmLoader {
         Ok(ChipSong::vgm(bytes))
     }
 
+    /// Return the supported VGM filename extension.
     fn extensions(&self) -> &[&str] {
         &["vgm"]
     }
 }
 
+/// Loads XGM v1 song assets.
 #[cfg(feature = "xgm")]
 #[derive(Default, TypePath)]
 pub(crate) struct XgmLoader;
@@ -244,6 +283,7 @@ impl AssetLoader for XgmLoader {
     type Settings = ();
     type Error = std::io::Error;
 
+    /// Read XGM bytes into a song asset.
     async fn load(
         &self,
         reader: &mut dyn Reader,
@@ -255,11 +295,13 @@ impl AssetLoader for XgmLoader {
         Ok(ChipSong::xgm(bytes))
     }
 
+    /// Return the supported XGM filename extensions.
     fn extensions(&self) -> &[&str] {
         &["xgm", "XGM"]
     }
 }
 
+/// Loads S98 song assets.
 #[cfg(feature = "s98")]
 #[derive(Default, TypePath)]
 pub(crate) struct S98Loader;
@@ -270,6 +312,7 @@ impl AssetLoader for S98Loader {
     type Settings = ();
     type Error = std::io::Error;
 
+    /// Read S98 bytes into a song asset.
     async fn load(
         &self,
         reader: &mut dyn Reader,
@@ -281,6 +324,7 @@ impl AssetLoader for S98Loader {
         Ok(ChipSong::s98(bytes))
     }
 
+    /// Return the supported S98 filename extensions.
     fn extensions(&self) -> &[&str] {
         &["s98", "S98"]
     }
@@ -288,6 +332,8 @@ impl AssetLoader for S98Loader {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    //! Song loader tests and shared song fixtures.
+
     use super::*;
     use bevy::asset::{
         AssetApp, AssetPlugin, LoadState,
@@ -590,6 +636,8 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod processed_tests {
+    //! Processed MDX and PDX asset loading tests.
+
     use super::tests::{assert_pcm_output, load, mdx, pcm_test_inputs};
     use super::*;
     use bevy::asset::{

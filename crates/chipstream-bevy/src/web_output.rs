@@ -1,3 +1,5 @@
+//! AudioWorklet PCM decoding and underrun accounting.
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -5,13 +7,18 @@ use rtrb::Consumer;
 
 use crate::output::StreamMetrics;
 
+/// Fills browser output buffers from the render worker's stereo queue.
 pub(crate) struct WebDecoder {
+    /// Lock-free queue of rendered stereo frames.
     frames: Consumer<[f32; 2]>,
+    /// Shared output and underrun counters.
     metrics: Arc<StreamMetrics>,
+    /// Flag set when the producer has disconnected.
     worker_stopped: Arc<AtomicBool>,
 }
 
 impl WebDecoder {
+    /// Create a decoder for a worker queue and its shared state.
     pub fn new(
         frames: Consumer<[f32; 2]>,
         metrics: Arc<StreamMetrics>,
@@ -24,6 +31,7 @@ impl WebDecoder {
         }
     }
 
+    /// Fill interleaved stereo output, substituting silence on underrun.
     pub fn fill(&mut self, output: &mut [f32]) {
         output.fill(0.0);
         let mut consumed = 0;
@@ -49,6 +57,8 @@ impl WebDecoder {
 
 #[cfg(test)]
 mod tests {
+    //! Browser output decoder and underrun tests.
+
     use super::*;
     use rtrb::RingBuffer;
 

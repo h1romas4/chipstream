@@ -1,3 +1,5 @@
+//! Worker-side access to song sequencer configuration and state.
+
 use chipstream::audio::{NativeEffect, StereoEffect};
 use chipstream::sequencer::{
     Chip, EffectId, Instance, NativeOutput, OutputGroupId, VgmStateTracker, VgmWriteCallbackTarget,
@@ -19,9 +21,13 @@ pub type SequencerOperationResult = Result<(), Box<dyn Error>>;
 /// methods. Rendering and seeking remain under the plugin's control. Filters
 /// and callbacks also run on the shared worker; they must not block or panic.
 pub struct SequencerAccess<'a> {
+    /// Sequencer owned by the active song track.
     sequencer: &'a mut Sequencer,
+    /// Whether rendering has started and setup-only operations are closed.
     started: bool,
+    /// Mixer frame at which the operation is applied.
     output_frame: u32,
+    /// Whether mutable access has invalidated a repeat checkpoint.
     modified: bool,
 }
 
@@ -30,6 +36,7 @@ pub struct SequencerAccess<'a> {
 pub struct SequencerAlreadyStarted;
 
 impl fmt::Display for SequencerAlreadyStarted {
+    /// Describe why setup-only operations are unavailable.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("state tracking and callbacks must be configured before rendering")
     }
@@ -38,6 +45,7 @@ impl fmt::Display for SequencerAlreadyStarted {
 impl Error for SequencerAlreadyStarted {}
 
 impl SequencerAccess<'_> {
+    /// Create an operation view with modification tracking initially clear.
     pub(crate) fn new(
         sequencer: &mut Sequencer,
         started: bool,
@@ -51,10 +59,12 @@ impl SequencerAccess<'_> {
         }
     }
 
+    /// Report whether the operation requested mutable sequencer access.
     pub(crate) fn modified(&self) -> bool {
         self.modified
     }
 
+    /// Mark the sequencer as modified before exposing mutable access.
     fn sequencer_mut(&mut self) -> &mut Sequencer {
         self.modified = true;
         self.sequencer

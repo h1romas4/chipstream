@@ -1,3 +1,5 @@
+//! Playback controls, worker commands, and block-based song and effect mixing.
+
 use bevy::prelude::{Message, Resource};
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::{ChipRegisterWrite, SampleRate};
@@ -25,11 +27,15 @@ use crate::sequencer::{SequencerAccess, SequencerOperationResult};
 use crate::song::{ChipSong, SongData};
 use crate::{CHUNK, RATE};
 
+/// Maximum queued commands processed before the next render iteration.
 const MAX_COMMANDS_PER_BLOCK: usize = 32;
 
 /// Identifies a song instance for the lifetime of a [`Chipstream`] resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SongChannel(u32);
+pub struct SongChannel(
+    /// Identifier allocated by the control resource.
+    u32,
+);
 
 /// A song's state on the render worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,11 +50,17 @@ pub enum SongPlaybackState {
 
 /// Identifies an independent effect chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EffectChannel(u32);
+pub struct EffectChannel(
+    /// Identifier allocated by the control resource.
+    u32,
+);
 
 /// Identifies a queued sequencer operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SequencerOperationId(u32);
+pub struct SequencerOperationId(
+    /// Identifier allocated for a queued operation.
+    u32,
+);
 
 /// A song command that can fail asynchronously.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +123,7 @@ pub enum ControlError {
 }
 
 impl fmt::Display for ControlError {
+    /// Format an immediate control failure for diagnostics.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
     }
@@ -222,11 +235,17 @@ pub enum PlaybackEvent {
     },
 }
 
+/// Request sent from the control resource to the render worker.
 enum Command {
+    /// Start a song immediately.
     Start(SongChannel, SongData, f32),
+    /// Start a repeating song with a gap in output frames.
     StartRepeated(SongChannel, SongData, f32, u32),
+    /// Start a song after configuring its sequencer.
     StartConfigured(SongChannel, SongData, f32, SequencerOperation),
+    /// Start a song with custom chip factories and sequencer configuration.
     StartWithFactories(SongChannel, SongData, f32, FactorySetup, SequencerOperation),
+    /// Prepare a configured song for a future mixer frame.
     ScheduleWithFactories(
         SongChannel,
         SongData,
@@ -235,27 +254,44 @@ enum Command {
         FactorySetup,
         SequencerOperation,
     ),
+    /// Apply a queued operation to an existing song sequencer.
     SequencerOperation(SongChannel, SequencerOperationId, SequencerOperation),
+    /// Schedule a song gain transition.
     Gain(SongChannel, f32, u32),
+    /// Pause a song.
     Pause(SongChannel),
+    /// Resume a song.
     Resume(SongChannel),
+    /// Request a song position snapshot.
     Position(SongChannel),
+    /// Stop a song.
     Stop(SongChannel),
+    /// Fade between two songs, optionally stopping the outgoing one.
     Crossfade(SongChannel, SongChannel, f32, u32, bool),
+    /// Create an independent effect chip.
     StartEffect(EffectChannel, Chip, u32, f32),
+    /// Append timed effect register writes.
     EffectWrites(EffectChannel, Vec<(u32, ChipRegisterWrite)>),
+    /// Replace pending effect register writes.
     ReplaceEffectWrites(EffectChannel, Vec<(u32, ChipRegisterWrite)>),
+    /// Schedule an effect gain transition.
     EffectGain(EffectChannel, f32, u32),
+    /// Remove an effect chip.
     StopEffect(EffectChannel),
 }
 
+/// One-shot sequencer operation executed on the render worker.
 type SequencerOperation =
     Box<dyn FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static>;
+/// One-shot chip factory configuration executed before sequencer construction.
 type FactorySetup = Box<dyn FnOnce(&mut ChipFactoryRegistry) + Send + 'static>;
 
+/// Command target and operation used to report worker-side failures.
 #[derive(Debug, Clone, Copy)]
 enum CommandChannel {
+    /// A song command or song render operation.
     Song(SongChannel, Option<SongOperation>),
+    /// An independent effect command.
     Effect(EffectChannel, EffectOperation),
 }
 
@@ -263,21 +299,30 @@ enum CommandChannel {
 ///
 /// Commands affect the next unrendered block, not PCM already queued for
 /// output. The plugin dispatches asynchronous results as [`PlaybackEvent`]
-/// messages in `PreUpdate`. Commands can be processed while output is paused
-/// or its queue is full, without advancing the mixer timeline. This resource
-/// does not measure device time.
+/// messages in `PreUpdate`.
+///
+/// Commands can be processed while output is paused or its queue is full,
+/// without advancing the mixer timeline. This resource does not measure
+/// device time.
 #[derive(Resource)]
 pub struct Chipstream {
+    /// Bounded queue of commands awaiting worker processing.
     commands: Sender<Command>,
+    /// Receiver for asynchronous worker events.
     events: Receiver<PlaybackEvent>,
+    /// Next song channel identifier.
     next_id: u32,
+    /// Next effect channel identifier.
     next_effect_id: u32,
+    /// Next sequencer operation identifier.
     next_operation_id: u32,
+    /// Signals the Web worker to stop when the control resource is dropped.
     #[cfg(any(test, target_arch = "wasm32"))]
     shutdown: Arc<AtomicBool>,
 }
 
 impl Chipstream {
+    /// Create connected control and render-worker endpoints.
     pub(crate) fn new() -> (Self, Worker) {
         let (commands, command_rx) = crossbeam_channel::bounded(32);
         let (events, event_rx) = crossbeam_channel::unbounded();
@@ -303,6 +348,7 @@ impl Chipstream {
         )
     }
 
+    /// Queue a command without blocking and map channel errors to control errors.
     fn send(&self, command: Command) -> Result<(), ControlError> {
         self.commands
             .try_send(command)
@@ -322,13 +368,17 @@ impl Chipstream {
     /// Play a song repeatedly on one channel, with a gap in output frames.
     ///
     /// Pause and resume preserve both the current iteration and the gap.
+    /// Songs that do not end cannot repeat; a song with no audio frames
+    /// produces a render error. Restarts emit [`PlaybackEvent::Repeated`] on
+    /// the mixer timeline.
+    ///
     /// When supported, restarts restore the initial sequencer checkpoint.
     /// Otherwise, or after a mutating [`Self::with_sequencer`] operation, the
-    /// sequencer is recreated. Both paths run on the shared render worker, may allocate
-    /// and can delay other songs or cause an output underrun. Sequencer changes
-    /// apply only to the current iteration. Songs that do not end cannot repeat.
-    /// A song with no audio frames produces a render error. Restarts emit
-    /// [`PlaybackEvent::Repeated`] on the mixer timeline.
+    /// sequencer is recreated. Sequencer changes apply only to the current
+    /// iteration.
+    ///
+    /// Both restart paths run on the shared render worker. They may allocate,
+    /// delay other songs, or cause an output underrun.
     pub fn play_repeating(
         &mut self,
         song: &ChipSong,
@@ -420,8 +470,10 @@ impl Chipstream {
     /// The frame uses the wrapping timeline returned by
     /// [`SequencerAccess::output_frame`]. It must still be in the future when
     /// the worker processes this command and at most `i32::MAX` frames ahead.
+    ///
     /// Factory setup and configuration run when the command is processed;
     /// configuration receives the scheduled first frame as its output frame.
+    ///
     /// A successful preparation emits [`PlaybackEvent::Scheduled`], followed
     /// by [`PlaybackEvent::Started`] when rendering begins. Initialization and
     /// missed-deadline errors arrive as [`PlaybackEvent::Error`].
@@ -457,6 +509,7 @@ impl Chipstream {
         Ok(id)
     }
 
+    /// Validate and enqueue a song start, allocating its channel on success.
     fn start(
         &mut self,
         song: &ChipSong,
@@ -485,8 +538,10 @@ impl Chipstream {
     /// Completion, including a missing song or operation error, arrives as
     /// [`PlaybackEvent::SequencerOperationFinished`]. Operations execute in
     /// queue order and cannot change queued PCM. Changes made before an error
-    /// are not rolled back. The closure must not block or panic; it runs on
-    /// the shared render worker. State callbacks must be configured using
+    /// are not rolled back.
+    ///
+    /// The closure runs on the shared render worker and must not block or panic.
+    /// State callbacks must be configured using
     /// [`Self::play_configured`] before rendering starts.
     pub fn with_sequencer<F>(
         &mut self,
@@ -578,6 +633,7 @@ impl Chipstream {
         self.crossfade_command(outgoing, incoming, incoming_gain, duration_frames, true)
     }
 
+    /// Validate and enqueue a crossfade with the requested stop behavior.
     fn crossfade_command(
         &self,
         outgoing: SongChannel,
@@ -606,6 +662,7 @@ impl Chipstream {
     /// YMFM FM chips are available by default; other supported chips require
     /// their corresponding `chipstream-bevy` features. External ROM/RAM
     /// transfers and PCM-only chips are not supported by the effect API.
+    ///
     /// Unsupported chips, invalid clocks and initialization failures arrive as
     /// [`PlaybackEvent::EffectError`]. Sample-rate conversion favors low
     /// latency over high-quality filtering.
@@ -634,6 +691,7 @@ impl Chipstream {
     /// in the same block. Queued PCM cannot be changed and each command's
     /// origin is the frame at which the worker processes it, not device time.
     /// Pending writes are retained until applied or the effect chip is stopped.
+    ///
     /// A mismatched write rejects the entire batch with an
     /// [`PlaybackEvent::EffectError`]. A batch exceeding
     /// [`MAX_PENDING_EFFECT_WRITES`] is rejected immediately; if the batch
@@ -694,21 +752,28 @@ impl Chipstream {
     }
 }
 
+/// Format-specific sequencer owned by a song track.
 pub(crate) enum Sequencer {
+    /// VGM sequencer.
     Vgm(VgmSequencer<'static>),
+    /// MDX sequencer.
     Mdx(MdxSequencer<'static>),
+    /// XGM v1 sequencer.
     #[cfg(feature = "xgm")]
     Xgm(XgmSequencer<'static>),
+    /// S98 sequencer.
     #[cfg(feature = "s98")]
     S98(S98Sequencer<'static>),
 }
 
 impl Sequencer {
+    /// Construct a sequencer with default chip factories for tests.
     #[cfg(test)]
     fn new(data: SongData) -> Result<Self, String> {
         Self::with_factories(data, ChipFactoryRegistry::new())
     }
 
+    /// Construct the appropriate sequencer using the supplied chip factories.
     fn with_factories(data: SongData, factories: ChipFactoryRegistry) -> Result<Self, String> {
         match data {
             SongData::Vgm { data, options } => VgmSequencer::from_vgm_with_factories(
@@ -753,6 +818,7 @@ impl Sequencer {
         }
     }
 
+    /// Render the next song block, or return `None` at the end.
     fn render(&mut self) -> Result<Option<StereoBlock>, String> {
         match self {
             Self::Vgm(player) => player.render().map_err(|error| error.to_string()),
@@ -764,6 +830,7 @@ impl Sequencer {
         }
     }
 
+    /// Capture a checkpoint when the sequencer supports it.
     fn checkpoint(&mut self) -> Option<VgmSequencerCheckpoint> {
         match self {
             Self::Vgm(player) => player.checkpoint().ok(),
@@ -775,6 +842,7 @@ impl Sequencer {
         }
     }
 
+    /// Restore a compatible checkpoint and report whether it succeeded.
     fn restore(&mut self, checkpoint: &VgmSequencerCheckpoint) -> bool {
         match self {
             Self::Vgm(player) => player.restore_checkpoint(checkpoint).is_ok(),
@@ -787,29 +855,48 @@ impl Sequencer {
     }
 }
 
+/// Mixer and sequencer state for one active or scheduled song.
 struct Track {
+    /// Channel used to mix this song.
     channel: MixerChannelId,
+    /// Format-specific song renderer.
     sequencer: Sequencer,
+    /// Frames remaining before a scheduled crossfade stop.
     stop_after: Option<u32>,
+    /// Whether sequencer rendering has begun.
     started: bool,
+    /// Future mixer frame at which the song starts, if scheduled.
     scheduled: Option<u32>,
+    /// Rendered song frames not yet submitted to the mixer.
     pending: VecDeque<[f32; 2]>,
+    /// Whether the sequencer has ended while pending frames remain.
     source_ended: bool,
+    /// Whether song rendering is paused.
     paused: bool,
+    /// Cumulative song frames submitted to the mixer, excluding gaps.
     position: u64,
+    /// Repeat state for a repeating song.
     repeat: Option<RepeatTrack>,
 }
 
+/// State required to restart a song and insert gaps between iterations.
 struct RepeatTrack {
+    /// Original song data used when checkpoint restoration is unavailable.
     song: SongData,
+    /// Initial sequencer checkpoint, if available and still valid.
     checkpoint: Option<VgmSequencerCheckpoint>,
+    /// Configured silence between iterations in output frames.
     gap_frames: u32,
+    /// Silence still to render before the next iteration.
     gap_remaining: u32,
+    /// Whether the current iteration has reached its end.
     ended: bool,
+    /// Song frames rendered in the current iteration.
     iteration_frames: u64,
 }
 
 impl Track {
+    /// Render a block across repeat boundaries and report restarts and song frames.
     fn render_repeated(
         &mut self,
         channel: SongChannel,
@@ -875,26 +962,36 @@ impl Track {
     }
 }
 
+/// Mixer channel and chip voice for one independent effect.
 struct Effect {
+    /// Channel used to mix the effect.
     channel: MixerChannelId,
+    /// Effect chip and scheduled register writes.
     voice: EffectVoice,
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
 impl Drop for Chipstream {
+    /// Signal the Web worker to stop when its control resource is dropped.
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
     }
 }
 
+/// Owns song tracks, effect voices, and the shared output timeline.
 struct Mixer {
+    /// Timeline mixer used for gain automation and summation.
     mixer: TimelineMixer,
+    /// Active and scheduled song tracks by public channel.
     tracks: BTreeMap<SongChannel, Track>,
+    /// Active effect voices by public channel.
     effects: BTreeMap<EffectChannel, Effect>,
+    /// Wrapping frame position of the next output block.
     output_frame: u32,
 }
 
 impl Mixer {
+    /// Create an empty mixer at the plugin's output sample rate.
     fn new() -> Result<Self, String> {
         Ok(Self {
             mixer: TimelineMixer::new(SampleRate::from_hz(RATE)).map_err(|e| e.to_string())?,
@@ -904,6 +1001,7 @@ impl Mixer {
         })
     }
 
+    /// Apply a control command and return its event or target-specific failure.
     fn apply(&mut self, command: Command) -> Result<PlaybackEvent, (CommandChannel, String)> {
         let id = match &command {
             Command::Start(id, ..)
@@ -1145,6 +1243,7 @@ impl Mixer {
         operation().map_err(|error| (id, error))
     }
 
+    /// Prepare a song and report its immediate start frame.
     fn start(
         &mut self,
         id: SongChannel,
@@ -1160,6 +1259,7 @@ impl Mixer {
         })
     }
 
+    /// Construct, configure, and register a song for immediate or scheduled playback.
     fn prepare(
         &mut self,
         id: SongChannel,
@@ -1207,6 +1307,7 @@ impl Mixer {
         Ok(())
     }
 
+    /// Replace pending gain automation with a transition at the current position.
     fn gain(
         mixer: &mut TimelineMixer,
         channel: MixerChannelId,
@@ -1224,6 +1325,7 @@ impl Mixer {
             .map_err(|e| e.to_string())
     }
 
+    /// Mix one output block and collect song and effect lifecycle events.
     fn render(&mut self) -> Result<(StereoBlock, Vec<PlaybackEvent>), String> {
         if self.mixer.position_frames() > u32::MAX - CHUNK as u32 {
             self.mixer.rebase();
@@ -1436,24 +1538,32 @@ impl Mixer {
     }
 }
 
+/// Processes commands and renders mixed PCM on the dedicated worker thread.
 pub(crate) struct Worker {
+    /// Incoming control commands.
     commands: Receiver<Command>,
+    /// Outgoing asynchronous playback events.
     events: Sender<PlaybackEvent>,
+    /// Counters shared with output and clock observation.
     metrics: Arc<StreamMetrics>,
+    /// Cooperative shutdown flag used by Web output and tests.
     #[cfg(any(test, target_arch = "wasm32"))]
     shutdown: Arc<AtomicBool>,
 }
 
 impl Worker {
+    /// Return the counters shared with output consumers.
     pub(crate) fn metrics(&self) -> Arc<StreamMetrics> {
         Arc::clone(&self.metrics)
     }
 
+    /// Return the cooperative Web worker shutdown flag.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn shutdown_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.shutdown)
     }
 
+    /// Render to the native PCM channel while handling output backpressure.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn run(self, output: Sender<Result<StereoBlock, String>>) {
         if let Err(message) = self.run_inner(|block, mixer| {
@@ -1482,6 +1592,7 @@ impl Worker {
         }
     }
 
+    /// Render to the Web PCM ring while handling output backpressure.
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn run_web(self, mut output: rtrb::Producer<[f32; 2]>) {
         if let Err(message) = self.run_inner(|block, mixer| {
@@ -1516,6 +1627,7 @@ impl Worker {
         }
     }
 
+    /// Apply a command and send its success or target-specific error event.
     fn apply_command(&self, mixer: &mut Mixer, command: Command) -> bool {
         let event = match mixer.apply(command) {
             Ok(event) => event,
@@ -1535,6 +1647,7 @@ impl Worker {
         self.events.send(event).is_ok()
     }
 
+    /// Alternate bounded command processing with rendering and output delivery.
     fn run_inner(
         &self,
         mut output: impl FnMut(StereoBlock, &mut Mixer) -> bool,
@@ -1568,6 +1681,8 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    //! Playback mixer, command handling, and worker tests.
+
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

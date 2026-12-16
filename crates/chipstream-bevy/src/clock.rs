@@ -1,3 +1,5 @@
+//! Mixer output clock observation and optional native drift correction.
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,9 +26,13 @@ pub fn frame_difference(frame: u32, origin: u32) -> i32 {
 /// stays within half that range. This does not observe device playback.
 #[derive(Default)]
 struct ClockObserver {
+    /// Virtual time of the previous observation, once output has started.
     last_game_time: Option<Duration>,
+    /// Consumed frame count at the observation origin.
     origin_consumed: u32,
+    /// Expected whole output frames since the origin.
     expected: u32,
+    /// Fractional frame carried into the next observation.
     fraction: f32,
 }
 
@@ -52,11 +58,13 @@ pub struct ClockObservation {
 #[derive(Default)]
 #[cfg(not(target_arch = "wasm32"))]
 struct DriftCorrection {
+    /// Current speed adjustment relative to normal playback.
     speed_delta: f32,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl DriftCorrection {
+    /// Move the playback speed toward the drift-based target at a bounded rate.
     pub fn step(&mut self, drift_frames: i32, delta_secs: f32) -> f32 {
         const DEADBAND: i32 = (RATE / 200) as i32;
         const MAX_OFFSET: f32 = 0.01;
@@ -71,12 +79,14 @@ impl DriftCorrection {
         1.0 + self.speed_delta
     }
 
+    /// Clear the speed adjustment.
     pub fn reset(&mut self) {
         self.speed_delta = 0.0;
     }
 }
 
 impl ClockObserver {
+    /// Compare elapsed virtual time with output counters after playback starts.
     pub fn observe(
         &mut self,
         game_time: Duration,
@@ -117,26 +127,36 @@ impl ClockObserver {
 /// On native targets, optional experimental correction adjusts the entire
 /// output speed by at most 1%, changing pitch as well. It is disabled by
 /// default and cannot guarantee screen synchronization because the hardware
-/// clock is unknown. Web output supports observation only. Observation and
-/// correction require Bevy's `Time<Virtual>` resource.
+/// clock is unknown. Web output supports observation only.
+///
+/// Observation and correction require Bevy's `Time<Virtual>` resource.
 #[derive(Resource)]
 pub struct PlaybackClock {
+    /// Counters shared with rendering and output.
     metrics: Arc<StreamMetrics>,
+    /// Accumulates elapsed virtual time relative to output.
     observer: ClockObserver,
+    /// Computes native output speed adjustments.
     #[cfg(not(target_arch = "wasm32"))]
     correction: DriftCorrection,
+    /// Most recent successful clock observation.
     observation: Option<ClockObservation>,
+    /// Whether experimental correction is requested.
     #[cfg(not(target_arch = "wasm32"))]
     sync: bool,
+    /// Whether correction has taken control of an output sink.
     #[cfg(not(target_arch = "wasm32"))]
     applied_sync: bool,
+    /// Whether correction paused the sink for virtual time.
     #[cfg(not(target_arch = "wasm32"))]
     paused_by_sync: bool,
+    /// Latest speed requested from the sink.
     #[cfg(not(target_arch = "wasm32"))]
     speed: f32,
 }
 
 impl PlaybackClock {
+    /// Create a clock backed by the worker's shared output counters.
     pub(crate) fn new(metrics: Arc<StreamMetrics>) -> Self {
         Self {
             metrics,
@@ -195,6 +215,7 @@ impl PlaybackClock {
         self.speed
     }
 
+    /// Restore normal sink speed and undo any pause applied by correction.
     #[cfg(not(target_arch = "wasm32"))]
     fn release_control(&mut self, sink: Option<&AudioSink>) {
         if self.applied_sync
@@ -212,6 +233,7 @@ impl PlaybackClock {
     }
 }
 
+/// Observe virtual time and apply optional correction to the native sink.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn update_clock(
     time: Option<Res<Time<Virtual>>>,
@@ -282,6 +304,7 @@ pub(crate) fn update_clock(
     }
 }
 
+/// Observe virtual time without speed correction on Web output.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn update_clock(
     time: Option<Res<Time<Virtual>>>,
@@ -311,6 +334,8 @@ pub(crate) fn update_clock(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    //! Clock observation and native correction tests.
+
     use super::*;
     use crate::output::MixerDecoder;
     use chipstream::audio::StereoBlock;

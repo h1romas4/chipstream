@@ -1,3 +1,5 @@
+//! Browser AudioWorklet lifecycle and render-worker integration.
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,19 +15,33 @@ use crate::playback::Worker;
 use crate::web_output::WebDecoder;
 use crate::{CHUNK, RATE};
 
+/// Main-thread state shared by clones of the browser output handle.
 struct WebAudioState {
+    /// PCM consumer awaiting attachment to an output stream.
     frames: Option<Consumer<[f32; 2]>>,
+    /// Counters shared with the worker and decoder.
     metrics: Option<Arc<StreamMetrics>>,
+    /// Active AudioWorklet stream, if started.
     stream: Option<cpal::Stream>,
+    /// Receiver for asynchronous output failures.
     errors: Receiver<String>,
+    /// Sender captured by the AudioWorklet error callback.
     error_sender: Sender<String>,
+    /// Flag indicating that the render producer disconnected.
     worker_stopped: Arc<AtomicBool>,
+    /// Whether the worker stop has already been reported.
     worker_stop_reported: bool,
+    /// Shutdown flag shared with the render worker.
     shutdown: Option<Arc<AtomicBool>>,
+    /// Previous generated and requested frame counts for stall detection.
     last_progress: Option<(u32, u32)>,
+    /// Time at which output requests stopped receiving new frames.
     stalled_since: Option<Instant>,
+    /// Whether the current stall has already been reported.
     stall_reported: bool,
+    /// Whether a plugin has attached its worker.
     attached: bool,
+    /// Whether this handle has been permanently shut down.
     closed: bool,
 }
 
@@ -35,9 +51,13 @@ struct WebAudioState {
 /// Call `start` directly from a browser user-gesture handler and retain this
 /// handle for as long as playback is needed.
 #[derive(Clone)]
-pub struct WebAudio(Rc<RefCell<WebAudioState>>);
+pub struct WebAudio(
+    /// State shared by handles on the browser main thread.
+    Rc<RefCell<WebAudioState>>,
+);
 
 impl Default for WebAudio {
+    /// Create an unattached browser output handle.
     fn default() -> Self {
         Self::new()
     }
@@ -64,6 +84,7 @@ impl WebAudio {
         })))
     }
 
+    /// Start the render worker and attach its PCM queue to this handle.
     pub(crate) fn attach(&self, worker: Worker, metrics: Arc<StreamMetrics>) -> Result<(), String> {
         let mut state = self.0.borrow_mut();
         if state.attached || state.closed {

@@ -51,7 +51,9 @@ pub use soundlog::chip::{self as chip_specs, PsgSpec, Ym2151Spec};
 #[cfg(target_arch = "wasm32")]
 pub use web::WebAudio;
 
+/// Mixer output rate in stereo frames per second.
 const RATE: u32 = 48_000;
+/// Number of stereo frames rendered per mixer block.
 const CHUNK: usize = 256;
 
 /// Native output queue configuration, read when [`ChipstreamPlugin`] is added.
@@ -69,6 +71,7 @@ pub struct NativeOutputConfig {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Default for NativeOutputConfig {
+    /// Use a four-block native PCM queue.
     fn default() -> Self {
         Self {
             buffer_blocks: NonZeroUsize::new(4).expect("four is nonzero"),
@@ -79,24 +82,29 @@ impl Default for NativeOutputConfig {
 /// Registers song assets and worker-backed audio output.
 ///
 /// On native targets, add Bevy's asset and audio plugins before this plugin.
-/// On WebAssembly, add the asset plugin and insert a `WebAudio` non-send
-/// resource first; Bevy Audio must not be enabled. This first version
-/// supports VGM and MDX playback and gain control, with optional XGM v1 and
-/// S98 playback. MDX PDX references use the
-/// final path component, in the same directory and asset source. The exact
-/// spelling is tried first; when no extension is present, `.pdx` then `.PDX`
-/// are tried. Case matching depends on the asset source; no directory-wide
-/// case-insensitive search is performed. Missing or invalid PDX data fails
-/// the MDX asset load. PDX is tracked as a loader dependency; existing song
-/// instances retain the bytes they started with. Processed asset deployments
-/// must include the referenced PDX files alongside their MDX files.
-/// Independent effects support YMFM chips and feature-gated non-PCM backends.
+/// On WebAssembly, add the asset plugin and insert a `WebAudio` non-send resource
+/// first; Bevy Audio must not be enabled.
+///
+/// Supports VGM and MDX playback and gain control, with optional XGM v1 and S98
+/// playback. Independent effects support YMFM chips and feature-gated non-PCM
+/// backends.
+///
+/// MDX PDX references use the final path component in the same directory and
+/// asset source. The exact spelling is tried first; when no extension is present,
+/// `.pdx` then `.PDX` are tried. Case matching depends on the asset source; no
+/// directory-wide case-insensitive search is performed.
+///
+/// Missing or invalid PDX data fails the MDX asset load. PDX is tracked as a
+/// loader dependency; existing song instances retain their original bytes.
+/// Processed asset deployments must include referenced PDX files alongside MDX.
+///
 /// Optional experimental speed correction changes pitch and does not
 /// guarantee device synchronization. Native output uses channels and is not
 /// real-time safe; the Web AudioWorklet uses a bounded PCM queue.
 pub struct ChipstreamPlugin;
 
 impl Plugin for ChipstreamPlugin {
+    /// Register assets, start the render worker, and install output systems.
     fn build(&self, app: &mut App) {
         #[cfg(not(target_arch = "wasm32"))]
         assert!(
@@ -144,6 +152,7 @@ impl Plugin for ChipstreamPlugin {
     }
 }
 
+/// Forward worker events to Bevy messages and report a disconnected worker once.
 fn dispatch_events(
     audio: Res<Chipstream>,
     mut messages: MessageWriter<PlaybackEvent>,

@@ -1,3 +1,5 @@
+//! Independent sound-chip effects, timed writes, and sample-rate conversion.
+
 use std::collections::VecDeque;
 use std::error::Error;
 
@@ -34,21 +36,33 @@ use crate::RATE;
 /// Maximum pending register writes for one effect channel or one command.
 pub const MAX_PENDING_EFFECT_WRITES: usize = 4_096;
 
+/// Result for effect initialization, scheduling, and rendering failures.
 type ResultAny<T> = Result<T, Box<dyn Error>>;
 
+/// A chip voice with ordered writes and reusable conversion buffers.
 pub struct EffectVoice {
+    /// Chip backend and native sample capture.
     capture: ChipCapture<Box<dyn SoundChip>>,
+    /// Native-output routing into stereo.
     matrix: StereoMatrix,
+    /// Pending register writes ordered by output-frame offset.
     writes: VecDeque<(u32, ChipRegisterWrite)>,
+    /// Native chip sample rate at initialization.
     rate: SampleRate,
+    /// Fractional native-sample position carried between render spans.
     phase: u64,
+    /// Most recent stereo sample, held when no native sample is generated.
     last_frame: [f32; 2],
+    /// Native sample counts for each output frame in the current span.
     counts: Vec<usize>,
+    /// Reusable interleaved native sample buffer.
     raw: Vec<i32>,
+    /// Reusable converted stereo sample buffer.
     stereo: Vec<[f32; 2]>,
 }
 
 impl EffectVoice {
+    /// Construct a supported effect chip at the given clock rate in hertz.
     pub fn new(chip: Chip, clock: u32) -> ResultAny<Self> {
         let backend: Box<dyn SoundChip> = match chip {
             Chip::Ym2151
@@ -91,6 +105,7 @@ impl EffectVoice {
         Self::from_chip(backend)
     }
 
+    /// Initialize capture and stereo routing for a chip backend.
     fn from_chip(chip: Box<dyn SoundChip>) -> ResultAny<Self> {
         let rate = chip.sample_rate_ratio();
         if rate.numerator() == 0 {
@@ -157,6 +172,8 @@ impl EffectVoice {
         })
     }
 
+    /// Append or replace pending register writes after validating the batch.
+    ///
     /// Offsets are relative to the next output frame; equal offsets retain
     /// insertion order, including across successive calls.
     pub fn schedule(
@@ -211,6 +228,7 @@ impl EffectVoice {
         Ok(())
     }
 
+    /// Render output frames while applying writes at their scheduled offsets.
     pub fn render(&mut self, frames: usize) -> ResultAny<StereoBlock> {
         let frame_count = u32::try_from(frames)?;
         let mut output = Vec::with_capacity(frames);
@@ -237,6 +255,7 @@ impl EffectVoice {
         Ok(StereoBlock::new(SampleRate::from_hz(RATE), output)?)
     }
 
+    /// Capture and resample a span with no intervening register writes.
     fn render_span(&mut self, frames: usize, output: &mut Vec<[f32; 2]>) -> ResultAny<()> {
         let chip = self.capture.chip();
         if chip.sample_rate_ratio() != self.rate {
@@ -289,6 +308,8 @@ impl EffectVoice {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    //! Effect chip rendering, routing, and write scheduling tests.
+
     use super::*;
     use chipstream::chip::ChipError;
     use soundlog::chip::{self as specs, PsgSpec, Ym2151Spec};
