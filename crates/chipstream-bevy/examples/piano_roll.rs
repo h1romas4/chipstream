@@ -2,8 +2,9 @@
 //!
 //! `cargo run -p chipstream-bevy --example piano_roll`
 //! Left-click the window to pause or resume playback.
+//! Press any key to play a tap sound.
 
-use std::{cell::RefCell, collections::VecDeque, error::Error, num::NonZeroUsize, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, error::Error, rc::Rc};
 
 use bevy::{
     light::{CascadeShadowConfigBuilder, NotShadowCaster},
@@ -17,8 +18,9 @@ use bevy::{
 };
 use chipstream::sequencer::measure_vgm_duration_frames;
 use chipstream_bevy::{
-    ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackClock, PlaybackEvent,
-    SongChannel, SongOperation, VgmSequencerOptions, frame_difference,
+    Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, EffectChannel,
+    EffectOperation, PlaybackClock, PlaybackEvent, SongChannel, SongOperation, VgmSequencerOptions,
+    frame_difference,
 };
 use soundlog::{
     chip::{Ym2151Spec, event::StateEvent},
@@ -126,6 +128,72 @@ struct RepeatPlayback {
     worker_paused: bool,
     failed: bool,
     paused: bool,
+}
+
+#[derive(Resource, Default)]
+struct TapSound {
+    channel: Option<EffectChannel>,
+}
+
+fn tap_writes(sample_rate: u32) -> Vec<(u32, ChipRegisterWrite)> {
+    let mut writes = Vec::with_capacity(30);
+    let mut write = |offset, register, value| {
+        writes.push((
+            offset,
+            ChipRegisterWrite::Ym2151(Ym2151Spec { register, value }),
+        ));
+    };
+    write(0, 0x08, 0x00);
+    write(0, 0x20, 0xc7);
+    write(0, 0x28, 0x5a);
+    write(0, 0x30, 0x00);
+    for operator in [0x00, 0x08, 0x10, 0x18] {
+        write(0, 0x40 + operator, 0x01);
+        write(0, 0x60 + operator, 0x18);
+        write(0, 0x80 + operator, 0x1f);
+        write(0, 0xa0 + operator, 0x0c);
+        write(0, 0xc0 + operator, 0x00);
+        write(0, 0xe0 + operator, 0x2f);
+    }
+    write(0, 0x08, 0x78);
+    write(sample_rate / 25, 0x08, 0x00);
+    writes
+}
+
+fn setup_tap_sound(mut audio: ResMut<Chipstream>, mut tap: ResMut<TapSound>) {
+    match audio.create_effect(Chip::Ym2151, 3_072_000, 0.18) {
+        Ok(channel) => tap.channel = Some(channel),
+        Err(error) => warn!("could not create tap sound: {error}"),
+    }
+}
+
+fn play_tap_sound(
+    keys: Res<ButtonInput<KeyCode>>,
+    audio: Res<Chipstream>,
+    clock: Res<PlaybackClock>,
+    mut tap: ResMut<TapSound>,
+    mut events: MessageReader<PlaybackEvent>,
+) {
+    for event in events.read() {
+        if let PlaybackEvent::EffectError {
+            channel,
+            operation,
+            message,
+        } = event
+            && tap.channel == Some(*channel)
+        {
+            warn!("tap sound failed: {message}");
+            if *operation == Some(EffectOperation::Create) || operation.is_none() {
+                tap.channel = None;
+            }
+        }
+    }
+    if keys.get_just_pressed().next().is_some()
+        && let Some(channel) = tap.channel
+        && let Err(error) = audio.replace_effect_writes(channel, tap_writes(clock.sample_rate()))
+    {
+        warn!("could not queue tap sound: {error}");
+    }
 }
 
 #[derive(Resource, Default, Clone)]
@@ -611,18 +679,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         .insert_resource(SongNotes(notes))
         .init_resource::<SongOrigin>()
         .init_resource::<RepeatPlayback>()
+        .init_resource::<TapSound>()
         .init_resource::<RollClock>()
         .init_resource::<InitialRender>()
         .add_plugins(DefaultPlugins)
-        // A larger queue reduces underruns, at the cost of control latency.
-        .insert_resource(NativeOutputConfig {
-            buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
-        })
         .add_plugins(ChipstreamPlugin)
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, setup_tap_sound))
         .add_systems(
             Update,
-            (start_playback, toggle_playback, repeat_playback, animate).chain(),
+            (
+                start_playback,
+                toggle_playback,
+                repeat_playback,
+                play_tap_sound,
+                animate,
+            )
+                .chain(),
         );
     app.sub_app_mut(RenderApp)
         .add_systems(ExtractSchedule, observe_render);
@@ -634,6 +706,100 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use soundlog::chip::event::ToneInfo;
+
+    #[test]
+    fn tap_sound_generates_short_audible_pcm() {
+        use chipstream::chip::{SoundChip, YmfmChip};
+
+        let mut chip = YmfmChip::new(Chip::Ym2151, 3_072_000).unwrap();
+        let writes = tap_writes(48_000);
+        for (_, write) in writes.iter().filter(|(offset, _)| *offset == 0) {
+            chip.apply_register_write(write.clone()).unwrap();
+        }
+        let mut attack = vec![0; 1_920 * 2];
+        chip.generate(&mut attack).unwrap();
+        assert!(attack.iter().any(|sample| *sample != 0));
+        let (_, key_off) = writes.last().unwrap();
+        assert_eq!(writes.last().unwrap().0, 1_920);
+        chip.apply_register_write(key_off.clone()).unwrap();
+        let mut release = vec![0; 9_600 * 2];
+        chip.generate(&mut release).unwrap();
+        assert!(
+            release[release.len() - 960..]
+                .iter()
+                .all(|sample| *sample == 0)
+        );
+    }
+
+    #[test]
+    fn key_presses_queue_taps_even_when_song_is_paused() {
+        use bevy::asset::AssetPlugin;
+        use bevy::audio::AudioPlugin;
+        use std::time::{Duration, Instant};
+
+        #[derive(Resource, Default)]
+        struct TapEvents {
+            writes: usize,
+            errors: usize,
+        }
+
+        fn count_events(mut events: MessageReader<PlaybackEvent>, mut counts: ResMut<TapEvents>) {
+            for event in events.read() {
+                match event {
+                    PlaybackEvent::EffectWritesScheduled(_) => counts.writes += 1,
+                    PlaybackEvent::EffectError { .. } => counts.errors += 1,
+                    _ => {}
+                }
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            AudioPlugin::default(),
+        ))
+        .add_plugins(ChipstreamPlugin)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<TapSound>()
+        .insert_resource(RepeatPlayback {
+            paused: true,
+            ..Default::default()
+        })
+        .init_resource::<TapEvents>()
+        .add_systems(Startup, setup_tap_sound)
+        .add_systems(Update, (play_tap_sound, count_events));
+        app.finish();
+        app.cleanup();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyA);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<TapEvents>().writes < 1 && Instant::now() < deadline {
+            app.update();
+            std::thread::yield_now();
+        }
+        assert_eq!(app.world().resource::<TapEvents>().writes, 1);
+        app.update();
+        assert_eq!(app.world().resource::<TapEvents>().writes, 1);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        while app.world().resource::<TapEvents>().writes < 2 && Instant::now() < deadline {
+            app.update();
+            std::thread::yield_now();
+        }
+        assert_eq!(app.world().resource::<TapEvents>().writes, 2);
+        assert_eq!(app.world().resource::<TapEvents>().errors, 0);
+    }
 
     #[test]
     fn initial_render_requires_consecutive_ready_frames() {
