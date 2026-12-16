@@ -121,11 +121,8 @@ struct SongOrigin {
 #[derive(Resource, Default)]
 struct RepeatPlayback {
     period: Option<u32>,
-    current: Option<SongChannel>,
-    next: Option<(SongChannel, u32)>,
-    active: Option<SongChannel>,
-    cancelled: Vec<SongChannel>,
-    pending_control: Option<SongChannel>,
+    channel: Option<SongChannel>,
+    pending_control: bool,
     worker_paused: bool,
     failed: bool,
     paused: bool,
@@ -134,16 +131,16 @@ struct RepeatPlayback {
 #[derive(Resource, Default, Clone)]
 struct RollClock {
     physical: u32,
-    logical: u32,
+    logical: i64,
     running: bool,
     transitions: VecDeque<(u32, bool)>,
 }
 
 impl RollClock {
-    fn new(frame: u32) -> Self {
+    fn new(frame: u32, origin: u32) -> Self {
         Self {
             physical: frame,
-            logical: frame,
+            logical: i64::from(frame_difference(frame, origin)),
             running: true,
             transitions: VecDeque::new(),
         }
@@ -168,50 +165,16 @@ impl RollClock {
                 break;
             }
             if self.running {
-                self.logical = self
-                    .logical
-                    .wrapping_add(transition.wrapping_sub(self.physical));
+                self.logical += i64::from(transition.wrapping_sub(self.physical));
             }
             self.physical = transition;
             self.running = running;
             self.transitions.pop_front();
         }
         if self.running {
-            self.logical = self.logical.wrapping_add(frame.wrapping_sub(self.physical));
+            self.logical += i64::from(frame.wrapping_sub(self.physical));
         }
         self.physical = frame;
-    }
-
-    fn target_frame(&self, target: u32) -> Option<u32> {
-        let mut physical = self.physical;
-        let mut logical = self.logical;
-        let mut running = self.running;
-        for &(transition, next_running) in &self.transitions {
-            let remaining = frame_difference(target, logical);
-            let duration = transition.wrapping_sub(physical);
-            if running && remaining >= 0 && (remaining as u32) <= duration {
-                return Some(physical.wrapping_add(remaining as u32));
-            }
-            if running {
-                logical = logical.wrapping_add(duration);
-            }
-            physical = transition;
-            running = next_running;
-        }
-        let remaining = frame_difference(target, logical);
-        (running && remaining >= 0).then(|| physical.wrapping_add(remaining as u32))
-    }
-
-    fn running_after_transitions(&self) -> bool {
-        self.transitions
-            .back()
-            .map_or(self.running, |event| event.1)
-    }
-
-    fn logical_at(&self, frame: u32) -> u32 {
-        let mut clock = self.clone();
-        clock.advance(frame);
-        clock.logical
     }
 }
 
@@ -444,10 +407,14 @@ fn start_playback(
         error!("song duration or repeat interval is outside the supported timeline");
         return;
     };
-    match audio.play(&ChipSong::vgm(SONG), 0.5) {
+    match audio.play_repeating(
+        &ChipSong::vgm(SONG),
+        0.5,
+        clock.sample_rate() * REPEAT_GAP_SECONDS,
+    ) {
         Ok(channel) => {
             repeat.period = Some(period);
-            repeat.current = Some(channel);
+            repeat.channel = Some(channel);
         }
         Err(error) => error!("could not start song: {error}"),
     }
@@ -465,7 +432,7 @@ fn toggle_playback(
 }
 
 fn repeat_playback(
-    mut audio: ResMut<Chipstream>,
+    audio: Res<Chipstream>,
     mut origin: ResMut<SongOrigin>,
     clock: Res<PlaybackClock>,
     mut roll_clock: ResMut<RollClock>,
@@ -474,158 +441,68 @@ fn repeat_playback(
 ) {
     for event in events.read() {
         match event {
-            PlaybackEvent::Started { channel, frame } if !repeat.cancelled.contains(channel) => {
-                if repeat.current == Some(*channel) && origin.frame.is_none() {
-                    *roll_clock = RollClock::new(clock.output_frames());
-                    origin.frame = Some(*frame);
-                }
-                repeat.active = Some(*channel);
-                repeat.worker_paused = false;
-            }
-            PlaybackEvent::Finished(channel) if repeat.active == Some(*channel) => {
-                repeat.active = None;
-                repeat.worker_paused = false;
+            PlaybackEvent::Started { channel, frame }
+                if repeat.channel == Some(*channel) && origin.frame.is_none() =>
+            {
+                *roll_clock = RollClock::new(clock.output_frames(), *frame);
+                origin.frame = Some(*frame);
             }
             PlaybackEvent::Paused { channel, frame, .. }
-                if repeat.pending_control == Some(*channel) =>
+                if repeat.channel == Some(*channel) && repeat.pending_control =>
             {
-                repeat.pending_control = None;
+                repeat.pending_control = false;
                 repeat.worker_paused = true;
                 roll_clock.set_running(*frame, false);
             }
             PlaybackEvent::Resumed { channel, frame, .. }
-                if repeat.pending_control == Some(*channel) =>
+                if repeat.channel == Some(*channel) && repeat.pending_control =>
             {
-                repeat.pending_control = None;
+                repeat.pending_control = false;
                 repeat.worker_paused = false;
                 roll_clock.set_running(*frame, true);
-            }
-            PlaybackEvent::Stopped(channel) if repeat.cancelled.contains(channel) => {
-                repeat.cancelled.retain(|cancelled| cancelled != channel);
             }
             PlaybackEvent::Error {
                 channel,
                 operation,
                 message,
             } => {
-                if channel.is_some_and(|channel| repeat.cancelled.contains(&channel))
-                    && matches!(
-                        operation,
-                        Some(SongOperation::Schedule | SongOperation::Stop)
-                    )
-                {
-                    if *operation == Some(SongOperation::Stop) {
-                        repeat
-                            .cancelled
-                            .retain(|cancelled| Some(*cancelled) != *channel);
-                    }
-                    continue;
-                }
                 if channel.is_some()
-                    && *channel == repeat.pending_control
+                    && *channel == repeat.channel
+                    && repeat.pending_control
                     && matches!(
                         operation,
                         Some(SongOperation::Pause | SongOperation::Resume)
                     )
                 {
                     warn!("could not change playback state: {message}");
-                    repeat.pending_control = None;
-                    if repeat.active == *channel {
-                        repeat.active = None;
-                    }
+                    repeat.pending_control = false;
+                    repeat.paused = repeat.worker_paused;
                     continue;
                 }
                 error!("playback failed: {message}");
-                if channel.is_none()
-                    || *channel == repeat.current
-                    || repeat.next.is_some_and(|(next, _)| Some(next) == *channel)
-                {
+                if channel.is_none() || *channel == repeat.channel {
                     repeat.failed = true;
-                    repeat.next = None;
                 }
             }
             _ => {}
         }
     }
-    if repeat.failed {
+    if repeat.failed || origin.frame.is_none() {
         return;
     }
-    if origin.frame.is_none() {
-        return;
-    }
-    let output_frame = clock.output_frames();
-    roll_clock.advance(output_frame);
-
-    if repeat.paused
-        && let Some((channel, logical_frame)) = repeat.next
-        && repeat.active != Some(channel)
-        && roll_clock.target_frame(logical_frame).is_some_and(|frame| {
-            frame_difference(frame, output_frame) > (clock.sample_rate() / 4) as i32
-        })
+    roll_clock.advance(clock.output_frames());
+    if !repeat.pending_control
+        && repeat.paused != repeat.worker_paused
+        && let Some(channel) = repeat.channel
     {
-        match audio.stop(channel) {
-            Ok(()) => {
-                repeat.next = None;
-                repeat.cancelled.push(channel);
-            }
-            Err(error) => warn!("could not cancel scheduled repeat: {error}"),
-        }
-    }
-
-    if repeat.pending_control.is_none() {
-        if let Some(channel) = repeat.active {
-            if repeat.paused != repeat.worker_paused {
-                let result = if repeat.paused {
-                    audio.pause(channel)
-                } else {
-                    audio.resume(channel)
-                };
-                match result {
-                    Ok(()) => repeat.pending_control = Some(channel),
-                    Err(error) => warn!("could not change playback state: {error}"),
-                }
-            }
-        } else if !(repeat.paused && repeat.next.is_some())
-            && roll_clock.running_after_transitions() == repeat.paused
-        {
-            roll_clock.set_running(output_frame, !repeat.paused);
-            roll_clock.advance(output_frame);
-        }
-    }
-    let Some(mut origin_frame) = origin.frame else {
-        return;
-    };
-    let Some(period) = repeat.period else {
-        return;
-    };
-    if let Some((channel, frame)) = repeat.next
-        && frame_difference(roll_clock.logical, frame) >= 0
-    {
-        origin.frame = Some(frame);
-        origin_frame = frame;
-        repeat.current = Some(channel);
-        repeat.next = None;
-    }
-    if repeat.next.is_none()
-        && !repeat.paused
-        && !repeat.worker_paused
-        && repeat.pending_control.is_none()
-    {
-        let mut logical_frame = origin_frame.wrapping_add(period);
-        let earliest = output_frame.wrapping_add(clock.sample_rate() / 2);
-        let frame = match roll_clock.target_frame(logical_frame) {
-            Some(frame) if frame_difference(frame, earliest) >= 0 => frame,
-            _ => {
-                logical_frame = roll_clock.logical_at(earliest);
-                earliest
-            }
+        let result = if repeat.paused {
+            audio.pause(channel)
+        } else {
+            audio.resume(channel)
         };
-        match audio.schedule(&ChipSong::vgm(SONG), 0.5, frame) {
-            Ok(channel) => repeat.next = Some((channel, logical_frame)),
-            Err(error) => {
-                error!("could not schedule song repeat: {error}");
-                repeat.failed = true;
-            }
+        match result {
+            Ok(()) => repeat.pending_control = true,
+            Err(error) => warn!("could not change playback state: {error}"),
         }
     }
 }
@@ -643,8 +520,12 @@ fn note_offsets(note: &Note, now: f32) -> Option<(f32, f32)> {
     (end > 0.0 && start < WINDOW && end > start).then_some((start.max(0.0), end.min(WINDOW)))
 }
 
-fn relative_seconds(frame: u32, origin: u32, rate: u32) -> f32 {
-    frame_difference(frame, origin) as f32 / rate as f32
+fn repeat_times(elapsed: i64, period: u32, rate: u32) -> (f32, f32) {
+    let cycle = elapsed.max(0) % i64::from(period);
+    (
+        cycle as f32 / rate as f32,
+        (cycle - i64::from(period)) as f32 / rate as f32,
+    )
 }
 
 fn visible_note(note: &Note, now: f32, next: Option<f32>) -> Option<((f32, f32), f32)> {
@@ -681,13 +562,11 @@ fn animate(
     mut camera: Query<&mut Transform, (With<RollCamera>, Without<RollNote>)>,
 ) {
     let origin_ready = origin.frame.is_some();
-    let frames = origin
-        .frame
-        .map_or(0, |frame| frame_difference(roll_clock.logical, frame));
-    let now = frames.max(0) as f32 / clock.sample_rate() as f32;
-    let next_now = repeat
-        .next
-        .map(|(_, frame)| relative_seconds(roll_clock.logical, frame, clock.sample_rate()));
+    let frames = roll_clock.logical;
+    let (now, next_now) = repeat.period.map_or((0.0, None), |period| {
+        let (now, next) = repeat_times(frames, period, clock.sample_rate());
+        (now, Some(next))
+    });
     for (RollNote(note), mut transform, mut visibility, mut material) in &mut notes {
         let Some(((start, end), note_now)) = visible_note(note, now, next_now) else {
             *visibility = Visibility::Hidden;
@@ -789,32 +668,27 @@ mod tests {
     #[test]
     fn roll_clock_follows_queued_pause_and_resume_across_wrap() {
         let origin = u32::MAX - 100;
-        let mut clock = RollClock::new(origin);
+        let mut clock = RollClock::new(origin, origin);
         clock.set_running(origin.wrapping_add(50), false);
         clock.set_running(origin.wrapping_add(150), true);
-        assert_eq!(
-            clock.target_frame(origin.wrapping_add(200)),
-            Some(origin.wrapping_add(300))
-        );
         clock.advance(origin.wrapping_add(25));
-        assert_eq!(clock.logical, origin.wrapping_add(25));
+        assert_eq!(clock.logical, 25);
         clock.advance(origin.wrapping_add(100));
-        assert_eq!(clock.logical, origin.wrapping_add(50));
+        assert_eq!(clock.logical, 50);
         clock.advance(origin.wrapping_add(200));
-        assert_eq!(clock.logical, origin.wrapping_add(100));
+        assert_eq!(clock.logical, 100);
     }
 
     #[test]
     fn roll_clock_freezes_a_repeat_gap_until_resume() {
-        let mut clock = RollClock::new(1_000);
+        let mut clock = RollClock::new(1_000, 1_000);
         clock.advance(1_300);
         clock.set_running(1_300, false);
         clock.advance(5_000);
-        assert_eq!(clock.logical, 1_300);
-        assert_eq!(clock.target_frame(2_000), None);
+        assert_eq!(clock.logical, 300);
         clock.set_running(5_000, true);
-        assert_eq!(clock.target_frame(2_000), Some(5_700));
-        assert_eq!(clock.logical_at(5_700), 2_000);
+        clock.advance(5_700);
+        assert_eq!(clock.logical, 1_000);
     }
 
     #[test]
@@ -863,22 +737,17 @@ mod tests {
             end: 88_200,
         };
         let rate = 48_000;
-        let origin = u32::MAX - rate;
         let duration = 10 * rate;
         let period = repeat_period(duration, rate).unwrap();
         assert_eq!(period - duration, 20 * rate);
         assert_eq!(repeat_period(u32::MAX, rate), None);
-        let next = origin.wrapping_add(period);
-        let now = origin.wrapping_add(24 * rate);
-        let current_time = relative_seconds(now, origin, rate);
-        let next_time = relative_seconds(now, next, rate);
+        let (current_time, next_time) = repeat_times(i64::from(24 * rate), period, rate);
         assert_eq!(
             visible_note(&note, current_time, Some(next_time)),
             Some(((7.0, 8.0), -6.0))
         );
         assert_eq!(visible_note(&note, current_time, Some(-9.0)), None);
-        let after_start = next.wrapping_add(rate);
-        let position = relative_seconds(after_start, next, rate);
+        let (position, _) = repeat_times(i64::from(period + rate), period, rate);
         assert_eq!(visible_note(&note, position, None), Some(((0.0, 1.0), 1.0)));
         assert!(note_is_active(&note, position, true));
     }

@@ -825,6 +825,285 @@ fn scheduled_song_can_be_cancelled_and_rejects_missed_deadline() {
 }
 
 #[test]
+fn repeating_song_preserves_exact_gap_and_channel() {
+    let mut baseline = Mixer::new().unwrap();
+    baseline
+        .apply(Command::Start(SongChannel(0), ChipSong::vgm(VGM).0, 1.0))
+        .unwrap();
+    let mut expected = Vec::new();
+    while baseline.tracks.contains_key(&SongChannel(0)) {
+        expected.extend_from_slice(baseline.render().unwrap().0.frames());
+    }
+    let duration = chipstream::sequencer::measure_vgm_duration_frames(
+        VGM,
+        RATE,
+        VgmSequencerOptions::default(),
+    )
+    .unwrap()
+    .finite_frames()
+    .unwrap() as usize;
+    let gap = 173;
+    let (mut control, worker) = Chipstream::new();
+    let channel = control
+        .play_repeating(&ChipSong::vgm(VGM), 1.0, gap)
+        .unwrap();
+    let mut mixer = Mixer::new().unwrap();
+    assert!(matches!(
+        mixer.apply(worker.commands.try_recv().unwrap()).unwrap(),
+        PlaybackEvent::Started { channel: started, frame: 0 } if started == channel
+    ));
+    let mut actual = Vec::new();
+    let mut events = Vec::new();
+    while actual.len() < duration + gap as usize + CHUNK {
+        let (block, emitted) = mixer.render().unwrap();
+        actual.extend_from_slice(block.frames());
+        events.extend(emitted);
+    }
+    assert_eq!(&actual[..duration], &expected[..duration]);
+    assert!(
+        actual[duration..duration + gap as usize]
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+    assert_eq!(
+        &actual[duration + gap as usize..duration + gap as usize + CHUNK],
+        &expected[..CHUNK]
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::Repeated { channel: repeated, frame, .. }
+            if *repeated == channel && *frame == (duration + gap as usize) as u32
+    )));
+}
+
+#[test]
+fn repeating_song_pauses_during_music_and_gap() {
+    let song = ChipSong::vgm(VGM);
+    let duration = chipstream::sequencer::measure_vgm_duration_frames(
+        VGM,
+        RATE,
+        VgmSequencerOptions::default(),
+    )
+    .unwrap()
+    .finite_frames()
+    .unwrap();
+    let gap = CHUNK as u32 * 3 + 17;
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(channel, song.0, 1.0, gap))
+        .unwrap();
+    mixer.render().unwrap();
+    assert!(matches!(
+        mixer.apply(Command::Pause(channel)).unwrap(),
+        PlaybackEvent::Paused { position, .. } if position == CHUNK as u64
+    ));
+    for _ in 0..2 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .all(|frame| *frame == [0.0; 2])
+        );
+    }
+    assert!(matches!(
+        mixer.apply(Command::Resume(channel)).unwrap(),
+        PlaybackEvent::Resumed { position, .. } if position == CHUNK as u64
+    ));
+    let first_pause = (2 * CHUNK) as u32;
+    while mixer.output_frame < duration + first_pause {
+        mixer.render().unwrap();
+    }
+    let gap_pause_frame = mixer.output_frame;
+    assert!(gap_pause_frame < duration + first_pause + gap);
+    assert!(matches!(
+        mixer.apply(Command::Pause(channel)).unwrap(),
+        PlaybackEvent::Paused { position, .. } if position == duration as u64
+    ));
+    for _ in 0..2 {
+        assert!(
+            mixer
+                .render()
+                .unwrap()
+                .0
+                .frames()
+                .iter()
+                .all(|frame| *frame == [0.0; 2])
+        );
+    }
+    assert!(matches!(
+        mixer.apply(Command::Resume(channel)).unwrap(),
+        PlaybackEvent::Resumed { position, .. } if position == duration as u64
+    ));
+    let expected_frame = duration + gap + (4 * CHUNK) as u32;
+    let mut repeated = None;
+    while mixer.output_frame <= expected_frame {
+        let (_, events) = mixer.render().unwrap();
+        for event in events {
+            if let PlaybackEvent::Repeated {
+                channel: repeated_channel,
+                frame,
+                position,
+            } = event
+            {
+                assert_eq!(repeated_channel, channel);
+                repeated = Some((frame, position));
+            }
+        }
+    }
+    assert_eq!(repeated, Some((expected_frame, duration as u64)));
+    assert!(
+        matches!(mixer.apply(Command::Stop(channel)), Ok(PlaybackEvent::Stopped(stopped)) if stopped == channel)
+    );
+}
+
+#[test]
+fn repeating_empty_song_reports_error_instead_of_spinning() {
+    use soundlog::vgm::VgmBuilder;
+
+    let bytes = Vec::<u8>::try_from(VgmBuilder::new().finalize()).unwrap();
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(
+            channel,
+            ChipSong::vgm(bytes).0,
+            1.0,
+            0,
+        ))
+        .unwrap();
+    let (_, events) = mixer.render().unwrap();
+    assert!(matches!(
+        events.as_slice(),
+        [PlaybackEvent::Error { channel: Some(failed), operation: None, message }]
+            if *failed == channel && message.contains("no audio frames")
+    ));
+    assert!(!mixer.tracks.contains_key(&channel));
+}
+
+fn assert_repeating_format(song: ChipSong) {
+    let mut expected = Vec::new();
+    let mut sequencer = Sequencer::new(song.0.clone()).unwrap();
+    while let Some(block) = sequencer.render().unwrap() {
+        expected.extend_from_slice(block.frames());
+        assert!(expected.len() < RATE as usize * 60, "fixture did not end");
+    }
+    assert!(expected.len() >= CHUNK);
+    let channel = SongChannel(0);
+    let gap = 37;
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(channel, song.0, 1.0, gap))
+        .unwrap();
+    let mut actual = Vec::new();
+    let mut repeat = None;
+    while actual.len() < expected.len() + gap as usize + CHUNK {
+        let (block, events) = mixer.render().unwrap();
+        actual.extend_from_slice(block.frames());
+        for event in events {
+            if let PlaybackEvent::Repeated {
+                channel: repeated,
+                frame,
+                position,
+            } = event
+            {
+                assert_eq!(repeated, channel);
+                repeat = Some((frame, position));
+            }
+        }
+    }
+    assert_eq!(&actual[..expected.len()], expected.as_slice());
+    assert!(
+        actual[expected.len()..expected.len() + gap as usize]
+            .iter()
+            .all(|frame| *frame == [0.0; 2])
+    );
+    assert_eq!(
+        &actual[expected.len() + gap as usize..expected.len() + gap as usize + CHUNK],
+        &expected[..CHUNK]
+    );
+    assert_eq!(
+        repeat,
+        Some((
+            (expected.len() + gap as usize) as u32,
+            expected.len() as u64
+        ))
+    );
+}
+
+#[test]
+fn repeating_mdx_restarts_from_the_beginning() {
+    assert_repeating_format(ChipSong::mdx(MDX, Some(Arc::from(PDX))));
+}
+
+#[cfg(feature = "xgm")]
+#[test]
+fn repeating_xgm_restarts_from_the_beginning() {
+    assert_repeating_format(ChipSong::xgm(crate::song::tests::xgm_fixture()));
+}
+
+#[cfg(feature = "s98")]
+#[test]
+fn repeating_s98_restarts_from_the_beginning() {
+    assert_repeating_format(ChipSong::s98(crate::song::tests::s98_fixture()));
+}
+
+#[test]
+fn repeating_short_song_with_no_gap_stays_sample_accurate() {
+    use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2151, Instance::Primary, 4_000_000);
+    builder.add_vgm_command(WaitSamples(44));
+    let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+    let duration = chipstream::sequencer::measure_vgm_duration_frames(
+        &bytes,
+        RATE,
+        VgmSequencerOptions::default(),
+    )
+    .unwrap()
+    .finite_frames()
+    .unwrap();
+    assert!(duration > 0 && duration < CHUNK as u32);
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer.output_frame = u32::MAX - 20;
+    let start = mixer.output_frame;
+    mixer
+        .apply(Command::StartRepeated(
+            channel,
+            ChipSong::vgm(bytes).0,
+            1.0,
+            0,
+        ))
+        .unwrap();
+    let (_, events) = mixer.render().unwrap();
+    let frames: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PlaybackEvent::Repeated {
+                channel: repeated,
+                frame,
+                position,
+            } if *repeated == channel => Some((*frame, *position)),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<_> = (1..=(CHUNK as u32 - 1) / duration)
+        .map(|iteration| {
+            (
+                start.wrapping_add(iteration * duration),
+                u64::from(iteration * duration),
+            )
+        })
+        .collect();
+    assert_eq!(frames, expected);
+}
+
+#[test]
 fn scheduled_song_follows_current_song_after_exact_gap() {
     let mut baseline = Mixer::new().unwrap();
     baseline

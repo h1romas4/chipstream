@@ -279,8 +279,9 @@ fn events(mut events: MessageReader<PlaybackEvent>) {
 ```
 
 The position counts output-rate song frames actually submitted to the mixer,
-including loop repetitions; it excludes scheduled delay, pause time and padding
-after the song ends. It does not reset at loops. It saturates at `u64::MAX`.
+including loop repetitions; it excludes scheduled delay, pause time, repeat
+gaps and padding after the song ends. It does not reset at loops. It saturates
+at `u64::MAX`.
 The accompanying frame is on the wrapping mixer timeline. These are render
 positions, not device playback timestamps: queued audio can still be audible
 after a pause, and a snapshot can be ahead of [`PlaybackClock::output_frames`].
@@ -292,6 +293,35 @@ shared mixer timeline while a song is paused. Audio already queued is not
 changed. For screen synchronization, `Paused` and `Resumed` give the mixer
 frame and song position of each transition; compare them with the decoder
 clock while accounting for device latency and underruns.
+
+### Repeating a song
+
+[`play_repeating`](Chipstream::play_repeating) starts a song on one channel
+and restarts it after an exact gap on the mixer timeline:
+
+```rust,no_run
+use chipstream_bevy::{ChipSong, Chipstream, ControlError, PlaybackClock, SongChannel};
+
+fn start_loop(
+    audio: &mut Chipstream,
+    clock: &PlaybackClock,
+    song: &ChipSong,
+) -> Result<SongChannel, ControlError> {
+    audio.play_repeating(song, 0.5, 20 * clock.sample_rate())
+}
+```
+
+The same channel can be paused, resumed, stopped, or faded across iterations.
+Pausing also freezes the gap. Each restart emits [`Repeated`](PlaybackEvent::Repeated)
+with its mixer frame and cumulative song position; gaps are excluded from that
+position. These are render frames, not device playback timestamps.
+
+The song must reach its end: an infinite embedded loop never restarts, while a
+song with no audio frames produces an error. Each restart constructs a fresh
+sequencer using the song's options and default factories on the shared render
+Worker. This can allocate or delay other playback and cause an output underrun.
+Changes made with `with_sequencer` apply only to the current iteration; custom
+factories and per-iteration configuration are not supported by this method.
 
 ### Consecutive playback
 
@@ -779,6 +809,7 @@ workspace profiles are unchanged.
 | Method | Description |
 | --- | --- |
 | [`play(song, gain)`](Chipstream::play) | Queue another song instance. |
+| [`play_repeating(song, gain, gap_frames)`](Chipstream::play_repeating) | Repeat a finite song on one channel with a gap. |
 | [`play_configured(song, gain, configure)`](Chipstream::play_configured) | Configure its sequencer before rendering. |
 | [`play_configured_with_factories(song, gain, factories, configure)`](Chipstream::play_configured_with_factories) | Configure chip factories and the sequencer before rendering. |
 | [`schedule(song, gain, frame)`](Chipstream::schedule) | Prepare a song for a future mixer frame. |
@@ -843,7 +874,7 @@ workspace profiles are unchanged.
 | [`SequencerOperationResult`] | Result type returned from a sequencer operation. |
 | [`SequencerAlreadyStarted`] | A tracker or callback was configured after rendering began. |
 | [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, or `OperationIdsExhausted`. |
-| [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Paused`, `Resumed`, `Position`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
+| [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Repeated`, `Paused`, `Resumed`, `Position`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | [`AudioError`], [`Gain`], [`NativeEffect`], [`StereoBalance`], [`StereoBlock`], [`StereoEffect`], [`SampleRate`]. |
 | Sequencer re-exports | [`Chip`], [`Instance`], [`NativeOutput`], [`EffectId`], [`OutputGroupId`]. |
 | Write re-exports | [`ChipRegisterWrite`], [`Ym2151Spec`], [`PsgSpec`], and all chip specs in [`chip_specs`]. |

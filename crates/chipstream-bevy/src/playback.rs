@@ -126,6 +126,15 @@ pub enum PlaybackEvent {
         /// First frame on the wrapping mixer output timeline, not device time.
         frame: u32,
     },
+    /// A repeating song began another iteration.
+    Repeated {
+        /// Repeating song instance.
+        channel: SongChannel,
+        /// First frame of the new iteration on the mixer output timeline.
+        frame: u32,
+        /// Total song frames rendered before this iteration, excluding gaps.
+        position: u64,
+    },
     /// A song was initialized and is waiting for its scheduled output frame.
     Scheduled(SongChannel),
     /// A song reached its end.
@@ -209,6 +218,7 @@ pub enum PlaybackEvent {
 
 enum Command {
     Start(SongChannel, SongData, f32),
+    StartRepeated(SongChannel, SongData, f32, u32),
     StartConfigured(SongChannel, SongData, f32, SequencerOperation),
     StartWithFactories(SongChannel, SongData, f32, FactorySetup, SequencerOperation),
     ScheduleWithFactories(
@@ -301,6 +311,33 @@ impl Chipstream {
     /// Initialization failures arrive as [`PlaybackEvent::Error`].
     pub fn play(&mut self, song: &ChipSong, gain: f32) -> Result<SongChannel, ControlError> {
         self.start(song, gain, None)
+    }
+
+    /// Play a song repeatedly on one channel, with a gap in output frames.
+    ///
+    /// Pause and resume preserve both the current iteration and the gap.
+    /// Each restart constructs a new sequencer on the shared render worker;
+    /// this may allocate, delay other songs, or cause an output underrun.
+    /// Sequencer changes apply only to the current iteration. Songs that do not
+    /// end cannot repeat. A song with no audio frames produces a render error.
+    /// Restarts emit [`PlaybackEvent::Repeated`] on the mixer timeline.
+    pub fn play_repeating(
+        &mut self,
+        song: &ChipSong,
+        gain: f32,
+        gap_frames: u32,
+    ) -> Result<SongChannel, ControlError> {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        let next = self
+            .next_id
+            .checked_add(1)
+            .ok_or(ControlError::ChannelIdsExhausted)?;
+        let id = SongChannel(self.next_id);
+        self.send(Command::StartRepeated(id, song.0.clone(), gain, gap_frames))?;
+        self.next_id = next;
+        Ok(id)
     }
 
     /// Start a song after configuring its sequencer on the render worker.
@@ -720,6 +757,74 @@ struct Track {
     source_ended: bool,
     paused: bool,
     position: u64,
+    repeat: Option<RepeatTrack>,
+}
+
+struct RepeatTrack {
+    song: SongData,
+    gap_frames: u32,
+    gap_remaining: u32,
+    ended: bool,
+    iteration_frames: u64,
+}
+
+impl Track {
+    fn render_repeated(
+        &mut self,
+        channel: SongChannel,
+        output_frame: u32,
+    ) -> Result<(StereoBlock, u64, Vec<PlaybackEvent>), String> {
+        let repeat = self.repeat.as_mut().expect("repeating track");
+        let mut frames = Vec::with_capacity(CHUNK);
+        let mut rendered = 0_u64;
+        let mut events = Vec::new();
+        while frames.len() < CHUNK {
+            if !self.pending.is_empty() {
+                let count = self.pending.len().min(CHUNK - frames.len());
+                frames.extend(self.pending.drain(..count));
+                rendered += count as u64;
+                repeat.iteration_frames = repeat.iteration_frames.saturating_add(count as u64);
+                continue;
+            }
+            if repeat.gap_remaining != 0 {
+                let count = (CHUNK - frames.len()).min(repeat.gap_remaining as usize);
+                frames.resize(frames.len() + count, [0.0; 2]);
+                repeat.gap_remaining -= count as u32;
+                continue;
+            }
+            if repeat.ended {
+                self.sequencer =
+                    Sequencer::with_factories(repeat.song.clone(), ChipFactoryRegistry::new())?;
+                repeat.ended = false;
+                repeat.iteration_frames = 0;
+                events.push(PlaybackEvent::Repeated {
+                    channel,
+                    frame: output_frame.wrapping_add(frames.len() as u32),
+                    position: self.position.saturating_add(rendered),
+                });
+            }
+            match self.sequencer.render()? {
+                Some(block) if !block.frames().is_empty() && block.frames().len() <= CHUNK => {
+                    let count = block.frames().len().min(CHUNK - frames.len());
+                    frames.extend_from_slice(&block.frames()[..count]);
+                    self.pending.extend(block.frames()[count..].iter().copied());
+                    rendered += count as u64;
+                    repeat.iteration_frames = repeat.iteration_frames.saturating_add(count as u64);
+                }
+                Some(_) => return Err("sequencer returned an invalid audio block".into()),
+                None if repeat.iteration_frames == 0 => {
+                    return Err("cannot repeat a song with no audio frames".into());
+                }
+                None => {
+                    repeat.ended = true;
+                    repeat.gap_remaining = repeat.gap_frames;
+                }
+            }
+        }
+        let block = StereoBlock::new(SampleRate::from_hz(RATE), frames)
+            .map_err(|error| error.to_string())?;
+        Ok((block, rendered, events))
+    }
 }
 
 struct Effect {
@@ -754,6 +859,7 @@ impl Mixer {
     fn apply(&mut self, command: Command) -> Result<PlaybackEvent, (CommandChannel, String)> {
         let id = match &command {
             Command::Start(id, ..)
+            | Command::StartRepeated(id, ..)
             | Command::StartConfigured(id, ..)
             | Command::StartWithFactories(id, ..) => {
                 CommandChannel::Song(*id, Some(SongOperation::Play))
@@ -787,6 +893,20 @@ impl Mixer {
         let operation = || -> Result<PlaybackEvent, String> {
             match command {
                 Command::Start(id, data, gain) => self.start(id, data, gain, None, None),
+                Command::StartRepeated(id, data, gain, gap_frames) => {
+                    let event = self.start(id, data.clone(), gain, None, None)?;
+                    self.tracks
+                        .get_mut(&id)
+                        .expect("started track exists")
+                        .repeat = Some(RepeatTrack {
+                        song: data,
+                        gap_frames,
+                        gap_remaining: 0,
+                        ended: false,
+                        iteration_frames: 0,
+                    });
+                    Ok(event)
+                }
                 Command::StartConfigured(id, data, gain, configure) => {
                     self.start(id, data, gain, None, Some(configure))
                 }
@@ -1026,6 +1146,7 @@ impl Mixer {
                 source_ended: false,
                 paused: false,
                 position: 0,
+                repeat: None,
             },
         );
         Ok(())
@@ -1060,6 +1181,35 @@ impl Mixer {
                 if let Some(remaining) = &mut track.stop_after {
                     *remaining = remaining.saturating_sub(CHUNK as u32);
                     if *remaining == 0 {
+                        ended.push((id, PlaybackEvent::Stopped(id)));
+                    }
+                }
+                continue;
+            }
+            if track.repeat.is_some() {
+                track.started = true;
+                let succeeded = match track.render_repeated(id, self.output_frame) {
+                    Ok((block, rendered_frames, events)) => {
+                        track.position = track.position.saturating_add(rendered_frames);
+                        blocks.push((track.channel, block));
+                        started.extend(events);
+                        true
+                    }
+                    Err(message) => {
+                        ended.push((
+                            id,
+                            PlaybackEvent::Error {
+                                channel: Some(id),
+                                operation: None,
+                                message,
+                            },
+                        ));
+                        false
+                    }
+                };
+                if let Some(remaining) = &mut track.stop_after {
+                    *remaining = remaining.saturating_sub(CHUNK as u32);
+                    if *remaining == 0 && succeeded {
                         ended.push((id, PlaybackEvent::Stopped(id)));
                     }
                 }
