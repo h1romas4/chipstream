@@ -851,6 +851,9 @@ mismatch; its effect on real devices has not been verified.
 
 ### Web build requirements
 
+Web builds must enable WebAssembly atomics for shared memory backed by
+`SharedArrayBuffer`.
+
 `chipstream-bevy` depends on `ymfm-sys` through `chipstream`. Building for
 `wasm32-unknown-unknown` requires the atomics-enabled
 `wasm32-unknown-unknown-libcxx-atomics` C++ sysroot and a rebuilt Rust standard
@@ -904,6 +907,11 @@ allocation-free.
 
 While the output callback is running, five seconds without render progress is
 reported as a Worker failure; browser throttling can also cause this warning.
+
+When deploying to itch.io, enable **SharedArrayBuffer support** under **Embed
+Options > Frame Options** on the project edit page to opt in to the required
+headers. See itch.io's [SharedArrayBuffer support announcement](https://itch.io/t/2025776/experimental-sharedarraybuffer-support)
+for browser compatibility and cross-origin restrictions.
 
 ### Running the examples
 
