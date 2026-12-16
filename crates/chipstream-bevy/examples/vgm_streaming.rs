@@ -11,38 +11,7 @@ use bevy::prelude::*;
 use chipstream::sequencer::VgmSequencer;
 use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, NativeOutputConfig, PlaybackEvent};
 
-const RATE: u32 = 48_000;
-const CHUNK: usize = 256;
-
-#[derive(Resource)]
-struct Song(ChipSong);
-
-fn setup(song: Res<Song>, mut audio: ResMut<Chipstream>) {
-    if let Err(error) = audio.play(&song.0, 1.0) {
-        eprintln!("could not queue song: {error}");
-    }
-}
-
-fn events(mut events: MessageReader<PlaybackEvent>) {
-    for event in events.read() {
-        println!("{event:?}");
-    }
-}
-
-fn render_only(data: &[u8]) -> Result<(), Box<dyn Error>> {
-    let mut sequencer = VgmSequencer::from_vgm(data, RATE, CHUNK, Default::default())?;
-    let mut frames = 0_usize;
-    let mut peak = 0.0_f32;
-    while let Some(block) = sequencer.render()? {
-        frames += block.frames().len();
-        for sample in block.frames().iter().flatten() {
-            peak = peak.max(sample.abs());
-        }
-    }
-    println!("Rendered {frames} stereo frames, peak {peak:.4}");
-    Ok(())
-}
-
+/// Load a VGM and either stream it through Bevy or render it without a device.
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let path = args.next().ok_or("expected VGM path")?;
@@ -58,6 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if render_only_mode {
         return render_only(&data);
     }
+    // Install Bevy's asset and audio plugins before the chipstream plugin.
     App::new()
         .add_plugins((
             MinimalPlugins,
@@ -73,5 +43,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         .add_systems(Startup, setup)
         .add_systems(Update, events)
         .run();
+    Ok(())
+}
+
+/// Sample rate used by the device-free renderer.
+const RATE: u32 = 48_000;
+/// Maximum frames rendered per block in device-free mode.
+const CHUNK: usize = 256;
+
+/// VGM song to start when the app is ready.
+#[derive(Resource)]
+struct Song(ChipSong);
+
+/// Queue one song instance on the audio worker.
+fn setup(song: Res<Song>, mut audio: ResMut<Chipstream>) {
+    // A successful call means the play command was queued, not completed.
+    if let Err(error) = audio.play(&song.0, 1.0) {
+        eprintln!("could not queue song: {error}");
+    }
+}
+
+/// Print asynchronous playback results and errors.
+fn events(mut events: MessageReader<PlaybackEvent>) {
+    for event in events.read() {
+        println!("{event:?}");
+    }
+}
+
+/// Render the VGM directly and report its frame count and peak amplitude.
+fn render_only(data: &[u8]) -> Result<(), Box<dyn Error>> {
+    // The underlying sequencer works without Bevy or an audio device.
+    let mut sequencer = VgmSequencer::from_vgm(data, RATE, CHUNK, Default::default())?;
+    let mut frames = 0_usize;
+    let mut peak = 0.0_f32;
+    while let Some(block) = sequencer.render()? {
+        frames += block.frames().len();
+        for sample in block.frames().iter().flatten() {
+            peak = peak.max(sample.abs());
+        }
+    }
+    println!("Rendered {frames} stereo frames, peak {peak:.4}");
     Ok(())
 }

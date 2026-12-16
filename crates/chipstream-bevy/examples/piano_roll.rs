@@ -27,12 +27,52 @@ use soundlog::{
     vgm::{VgmCallbackStream, VgmHeader, stream::StreamResult},
 };
 
+/// Analyze the bundled song, configure the scene, and start the Bevy app.
+fn main() -> Result<(), Box<dyn Error>> {
+    let notes = analyze_song()?;
+    let mut app = App::new();
+    // Install Bevy's asset and audio plugins before the chipstream plugin.
+    app.insert_resource(ClearColor(Color::srgb(0.008, 0.016, 0.037)))
+        .insert_resource(SongNotes(notes))
+        .init_resource::<SongOrigin>()
+        .init_resource::<RepeatPlayback>()
+        .init_resource::<TapSound>()
+        .init_resource::<RollClock>()
+        .init_resource::<InitialRender>()
+        .add_plugins(DefaultPlugins)
+        .add_plugins(ChipstreamPlugin)
+        .add_systems(Startup, (setup, setup_tap_sound))
+        .add_systems(
+            Update,
+            (
+                start_playback,
+                toggle_playback,
+                repeat_playback,
+                play_tap_sound,
+                animate,
+            )
+                .chain(),
+        );
+    // Wait for the render pipelines before starting the audio timeline.
+    app.sub_app_mut(RenderApp)
+        .add_systems(ExtractSchedule, observe_render);
+    app.run();
+    Ok(())
+}
+
+/// Bundled VGM analyzed and played by this example.
 const SONG: &[u8] = include_bytes!("../assets/vgm/a-little-prelude.vgm");
+/// VGM source timeline rate, independent of the output sample rate.
 const SAMPLE_RATE: f32 = 44_100.0;
+/// Duration of the visible look-ahead window in seconds.
 const WINDOW: f32 = 8.0;
+/// Distance traveled by a note per second of song time.
 const SPEED: f32 = 1.8;
+/// Width and spacing of a white piano key in world units.
 const KEY_WIDTH: f32 = 0.48;
+/// Silent gap between song iterations.
 const REPEAT_GAP_SECONDS: u32 = 20;
+/// Colors assigned to the eight YM2151 channels.
 const COLORS: [[f32; 3]; 8] = [
     [0.22, 0.95, 0.85],
     [0.26, 0.61, 1.0],
@@ -44,21 +84,34 @@ const COLORS: [[f32; 3]; 8] = [
     [0.90, 0.57, 0.95],
 ];
 
+/// A note interval in the VGM's source sample timeline.
 #[derive(Clone, Copy, Debug)]
 struct Note {
+    /// MIDI note number from A0 through C8.
     pitch: u8,
+    /// YM2151 channel used to select the note color and height.
     channel: u8,
+    /// Start position in 44.1 kHz VGM samples.
     start: usize,
+    /// End position in 44.1 kHz VGM samples.
     end: usize,
 }
 
+/// Notes extracted from the bundled VGM before the app starts.
+#[derive(Resource)]
+struct SongNotes(Vec<Note>);
+
+/// Collects YM2151 state changes into note intervals for the piano roll.
 #[derive(Default)]
 struct Notes {
+    /// Completed and currently active note intervals.
     notes: Vec<Note>,
+    /// Index of the active note on each YM2151 channel.
     active: [Option<usize>; 8],
 }
 
 impl Notes {
+    /// Start, update, or finish a note when a chip state changes.
     fn event(&mut self, sample: usize, event: StateEvent) {
         let (channel, frequency, retrigger) = match event {
             StateEvent::KeyOn { channel, tone } => (channel, tone.freq_hz, true),
@@ -89,12 +142,15 @@ impl Notes {
     }
 }
 
+/// Scan the VGM once and extract the notes displayed during playback.
 fn analyze_song() -> Result<Vec<Note>, Box<dyn Error>> {
+    // Track the chips declared in the VGM so writes produce state events.
     let header = VgmHeader::from_bytes(SONG)?;
     let mut stream = VgmCallbackStream::from_vgm(SONG)?;
     stream.track_chips(&header.chip_instances());
     let notes = Rc::new(RefCell::new(Notes::default()));
     let callback_notes = Rc::clone(&notes);
+    // Collect YM2151 key and tone changes at their source sample positions.
     stream.on_write(move |_, _: Ym2151Spec, sample, events| {
         if let Some(events) = events {
             for event in events {
@@ -102,6 +158,7 @@ fn analyze_song() -> Result<Vec<Note>, Box<dyn Error>> {
             }
         }
     });
+    // Consume the stream without playing audio to finish the analysis.
     while let Some(result) = stream.next() {
         if result? == StreamResult::NeedsMoreData {
             return Err("VGM ended before analysis was complete".into());
@@ -115,96 +172,52 @@ fn analyze_song() -> Result<Vec<Note>, Box<dyn Error>> {
     Ok(std::mem::take(&mut notes.notes))
 }
 
+/// Mixer frame at which the repeating song first started.
 #[derive(Resource, Default)]
 struct SongOrigin {
+    /// Start frame once the worker reports playback has begun.
     frame: Option<u32>,
 }
 
+/// State used to coordinate repeat playback and asynchronous pause controls.
 #[derive(Resource, Default)]
 struct RepeatPlayback {
+    /// Song duration plus the repeat gap, in output frames.
     period: Option<u32>,
+    /// Song instance controlled by this example.
     channel: Option<SongChannel>,
+    /// Whether a pause or resume command is awaiting a worker result.
     pending_control: bool,
+    /// Last pause state acknowledged by the worker.
     worker_paused: bool,
+    /// Whether a fatal playback error has occurred.
     failed: bool,
+    /// Pause state requested by the user.
     paused: bool,
 }
 
+/// Independent YM2151 channel used for the keyboard tap sound.
 #[derive(Resource, Default)]
 struct TapSound {
+    /// Effect channel returned when creation was queued.
     channel: Option<EffectChannel>,
 }
 
-fn tap_writes(sample_rate: u32) -> Vec<(u32, ChipRegisterWrite)> {
-    let mut writes = Vec::with_capacity(30);
-    let mut write = |offset, register, value| {
-        writes.push((
-            offset,
-            ChipRegisterWrite::Ym2151(Ym2151Spec { register, value }),
-        ));
-    };
-    write(0, 0x08, 0x00);
-    write(0, 0x20, 0xc7);
-    write(0, 0x28, 0x5a);
-    write(0, 0x30, 0x00);
-    for operator in [0x00, 0x08, 0x10, 0x18] {
-        write(0, 0x40 + operator, 0x01);
-        write(0, 0x60 + operator, 0x18);
-        write(0, 0x80 + operator, 0x1f);
-        write(0, 0xa0 + operator, 0x0c);
-        write(0, 0xc0 + operator, 0x00);
-        write(0, 0xe0 + operator, 0x2f);
-    }
-    write(0, 0x08, 0x78);
-    write(sample_rate / 25, 0x08, 0x00);
-    writes
-}
-
-fn setup_tap_sound(mut audio: ResMut<Chipstream>, mut tap: ResMut<TapSound>) {
-    match audio.create_effect(Chip::Ym2151, 3_072_000, 0.18) {
-        Ok(channel) => tap.channel = Some(channel),
-        Err(error) => warn!("could not create tap sound: {error}"),
-    }
-}
-
-fn play_tap_sound(
-    keys: Res<ButtonInput<KeyCode>>,
-    audio: Res<Chipstream>,
-    clock: Res<PlaybackClock>,
-    mut tap: ResMut<TapSound>,
-    mut events: MessageReader<PlaybackEvent>,
-) {
-    for event in events.read() {
-        if let PlaybackEvent::EffectError {
-            channel,
-            operation,
-            message,
-        } = event
-            && tap.channel == Some(*channel)
-        {
-            warn!("tap sound failed: {message}");
-            if *operation == Some(EffectOperation::Create) || operation.is_none() {
-                tap.channel = None;
-            }
-        }
-    }
-    if keys.get_just_pressed().next().is_some()
-        && let Some(channel) = tap.channel
-        && let Err(error) = audio.replace_effect_writes(channel, tap_writes(clock.sample_rate()))
-    {
-        warn!("could not queue tap sound: {error}");
-    }
-}
-
+/// Maps output frames to a song timeline that stops while playback is paused.
 #[derive(Resource, Default, Clone)]
 struct RollClock {
+    /// Last observed output frame on the wrapping mixer timeline.
     physical: u32,
+    /// Elapsed song frames, excluding paused intervals.
     logical: i64,
+    /// Whether logical time is currently advancing.
     running: bool,
+    /// Pause and resume changes waiting to reach the output frame.
     transitions: VecDeque<(u32, bool)>,
 }
 
 impl RollClock {
+    /// Anchor the display clock to the song's reported start frame.
     fn new(frame: u32, origin: u32) -> Self {
         Self {
             physical: frame,
@@ -214,6 +227,7 @@ impl RollClock {
         }
     }
 
+    /// Queue a worker-reported pause or resume at its mixer frame.
     fn set_running(&mut self, frame: u32, running: bool) {
         let last = self
             .transitions
@@ -227,6 +241,7 @@ impl RollClock {
         self.transitions.push_back((frame, running));
     }
 
+    /// Advance logical time through all transitions reached by the output.
     fn advance(&mut self, frame: u32) {
         while let Some(&(transition, running)) = self.transitions.front() {
             if frame_difference(frame, transition) < 0 {
@@ -246,21 +261,28 @@ impl RollClock {
     }
 }
 
+/// Calculate a repeat period that fits the wrapping frame timeline.
 fn repeat_period(duration: u32, rate: u32) -> Option<u32> {
     rate.checked_mul(REPEAT_GAP_SECONDS)
         .and_then(|gap| duration.checked_add(gap))
         .filter(|&period| period <= i32::MAX as u32)
 }
 
+/// Tracks render readiness before the first audio playback is queued.
 #[derive(Resource, Default)]
 struct InitialRender {
+    /// Consecutive frames with all render pipelines ready.
     ready_frames: u8,
+    /// Whether a screenshot has been requested as a render completion signal.
     capture_requested: bool,
+    /// Whether the initial screenshot has been captured.
     captured: bool,
+    /// Whether the one-time song start has been attempted.
     song_queued: bool,
 }
 
 impl InitialRender {
+    /// Count consecutive ready frames, resetting when pipelines are pending.
     fn observe(&mut self, ready: bool) {
         self.ready_frames = if ready {
             self.ready_frames.saturating_add(1)
@@ -270,6 +292,7 @@ impl InitialRender {
     }
 }
 
+/// Update render readiness from the render world's extraction schedule.
 fn observe_render(mut main_world: ResMut<MainWorld>, pipelines: Res<PipelineCache>) {
     let ready = pipelines.pipelines().next().is_some()
         && pipelines.waiting_pipelines().count() == 0
@@ -279,18 +302,24 @@ fn observe_render(mut main_world: ResMut<MainWorld>, pipelines: Res<PipelineCach
     main_world.resource_mut::<InitialRender>().observe(ready);
 }
 
+/// Links a visible note entity to its analyzed note interval.
 #[derive(Component)]
 struct RollNote(Note);
 
+/// Identifies the camera animated around the piano roll.
 #[derive(Component)]
 struct RollCamera;
 
+/// Normal and glowing materials indexed by YM2151 channel.
 #[derive(Resource)]
 struct NoteMaterials {
+    /// Materials for notes that are not currently sounding.
     normal: Vec<Handle<StandardMaterial>>,
+    /// Materials for notes that are currently sounding.
     active: Vec<Handle<StandardMaterial>>,
 }
 
+/// Spawn the camera, lighting, keyboard, grid, and one entity per note.
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -430,6 +459,16 @@ fn setup(
     commands.insert_resource(NoteMaterials { normal, active });
 }
 
+/// Create a YM2151 effect channel independent of the song.
+fn setup_tap_sound(mut audio: ResMut<Chipstream>, mut tap: ResMut<TapSound>) {
+    // Queue creation; the channel identifies later results and register writes.
+    match audio.create_effect(Chip::Ym2151, 3_072_000, 0.18) {
+        Ok(channel) => tap.channel = Some(channel),
+        Err(error) => warn!("could not create tap sound: {error}"),
+    }
+}
+
+/// Start repeating the song once the initial scene has been rendered.
 fn start_playback(
     mut commands: Commands,
     mut audio: ResMut<Chipstream>,
@@ -445,6 +484,7 @@ fn start_playback(
     if !initial.captured {
         if initial.ready_frames >= 5 && !initial.capture_requested {
             initial.capture_requested = true;
+            // Wait for a captured frame before starting sound and animation.
             commands.spawn(Screenshot::primary_window()).observe(
                 |_: On<ScreenshotCaptured>, mut initial: ResMut<InitialRender>| {
                     initial.captured = true;
@@ -458,6 +498,7 @@ fn start_playback(
         return;
     }
     initial.song_queued = true;
+    // Measure the finite song at the output rate to align repeat previews.
     let period = match measure_vgm_duration_frames(
         SONG,
         clock.sample_rate(),
@@ -475,6 +516,7 @@ fn start_playback(
         error!("song duration or repeat interval is outside the supported timeline");
         return;
     };
+    // Queue repeated playback with a silent gap; Started supplies its origin.
     match audio.play_repeating(
         &ChipSong::vgm(SONG),
         0.5,
@@ -488,6 +530,7 @@ fn start_playback(
     }
 }
 
+/// Toggle the desired pause state on a left click after playback starts.
 fn toggle_playback(
     mouse: Res<ButtonInput<MouseButton>>,
     origin: Res<SongOrigin>,
@@ -499,6 +542,7 @@ fn toggle_playback(
     repeat.paused = !repeat.paused;
 }
 
+/// Reconcile user controls with worker events and advance the display clock.
 fn repeat_playback(
     audio: Res<Chipstream>,
     mut origin: ResMut<SongOrigin>,
@@ -507,6 +551,7 @@ fn repeat_playback(
     mut repeat: ResMut<RepeatPlayback>,
     mut events: MessageReader<PlaybackEvent>,
 ) {
+    // Use worker-reported mixer frames rather than command submission time.
     for event in events.read() {
         match event {
             PlaybackEvent::Started { channel, frame }
@@ -558,11 +603,13 @@ fn repeat_playback(
     if repeat.failed || origin.frame.is_none() {
         return;
     }
+    // Advance against consumed output frames, applying pause and resume changes.
     roll_clock.advance(clock.output_frames());
     if !repeat.pending_control
         && repeat.paused != repeat.worker_paused
         && let Some(channel) = repeat.channel
     {
+        // Only one pause or resume is in flight until the worker acknowledges it.
         let result = if repeat.paused {
             audio.pause(channel)
         } else {
@@ -575,19 +622,78 @@ fn repeat_playback(
     }
 }
 
-#[derive(Resource)]
-struct SongNotes(Vec<Note>);
+/// Trigger the independent effect on key presses and report worker errors.
+fn play_tap_sound(
+    keys: Res<ButtonInput<KeyCode>>,
+    audio: Res<Chipstream>,
+    clock: Res<PlaybackClock>,
+    mut tap: ResMut<TapSound>,
+    mut events: MessageReader<PlaybackEvent>,
+) {
+    // Effect creation and write errors arrive asynchronously from the worker.
+    for event in events.read() {
+        if let PlaybackEvent::EffectError {
+            channel,
+            operation,
+            message,
+        } = event
+            && tap.channel == Some(*channel)
+        {
+            warn!("tap sound failed: {message}");
+            if *operation == Some(EffectOperation::Create) || operation.is_none() {
+                tap.channel = None;
+            }
+        }
+    }
+    // Replace pending writes so a new tap retriggers without a stale key-off.
+    if keys.get_just_pressed().next().is_some()
+        && let Some(channel) = tap.channel
+        && let Err(error) = audio.replace_effect_writes(channel, tap_writes(clock.sample_rate()))
+    {
+        warn!("could not queue tap sound: {error}");
+    }
+}
 
+/// Build timed YM2151 register writes for a short percussive note.
+fn tap_writes(sample_rate: u32) -> Vec<(u32, ChipRegisterWrite)> {
+    let mut writes = Vec::with_capacity(30);
+    // Each typed write carries an output-frame offset relative to the command.
+    let mut write = |offset, register, value| {
+        writes.push((
+            offset,
+            ChipRegisterWrite::Ym2151(Ym2151Spec { register, value }),
+        ));
+    };
+    write(0, 0x08, 0x00);
+    write(0, 0x20, 0xc7);
+    write(0, 0x28, 0x5a);
+    write(0, 0x30, 0x00);
+    for operator in [0x00, 0x08, 0x10, 0x18] {
+        write(0, 0x40 + operator, 0x01);
+        write(0, 0x60 + operator, 0x18);
+        write(0, 0x80 + operator, 0x1f);
+        write(0, 0xa0 + operator, 0x0c);
+        write(0, 0xc0 + operator, 0x00);
+        write(0, 0xe0 + operator, 0x2f);
+    }
+    write(0, 0x08, 0x78);
+    write(sample_rate / 25, 0x08, 0x00);
+    writes
+}
+
+/// Check whether a note should glow at the given song time in seconds.
 fn note_is_active(note: &Note, now: f32, started: bool) -> bool {
     started && note.start as f32 / SAMPLE_RATE <= now && now < note.end as f32 / SAMPLE_RATE
 }
 
+/// Clip a note's time interval to the visible look-ahead window.
 fn note_offsets(note: &Note, now: f32) -> Option<(f32, f32)> {
     let start = note.start as f32 / SAMPLE_RATE - now;
     let end = note.end as f32 / SAMPLE_RATE - now;
     (end > 0.0 && start < WINDOW && end > start).then_some((start.max(0.0), end.min(WINDOW)))
 }
 
+/// Return song times for the current iteration and the next repeat preview.
 fn repeat_times(elapsed: i64, period: u32, rate: u32) -> (f32, f32) {
     let cycle = elapsed.max(0) % i64::from(period);
     (
@@ -596,12 +702,14 @@ fn repeat_times(elapsed: i64, period: u32, rate: u32) -> (f32, f32) {
     )
 }
 
+/// Find the visible part of a note in the current or next iteration.
 fn visible_note(note: &Note, now: f32, next: Option<f32>) -> Option<((f32, f32), f32)> {
     note_offsets(note, now)
         .map(|offsets| (offsets, now))
         .or_else(|| next.and_then(|next| note_offsets(note, next).map(|offsets| (offsets, next))))
 }
 
+/// Map a MIDI pitch to its horizontal position on the piano keyboard.
 fn pitch_x(pitch: u8) -> f32 {
     const BEFORE: [i32; 12] = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6];
     let white_before = |pitch: u8| i32::from(pitch / 12) * 7 + BEFORE[usize::from(pitch % 12)];
@@ -610,6 +718,7 @@ fn pitch_x(pitch: u8) -> f32 {
         * KEY_WIDTH
 }
 
+/// Animate note positions, active-note glow, and the camera.
 fn animate(
     clock: Res<PlaybackClock>,
     roll_clock: Res<RollClock>,
@@ -631,6 +740,7 @@ fn animate(
 ) {
     let origin_ready = origin.frame.is_some();
     let frames = roll_clock.logical;
+    // Convert the output-rate timeline to seconds for source-rate VGM notes.
     let (now, next_now) = repeat.period.map_or((0.0, None), |period| {
         let (now, next) = repeat_times(frames, period, clock.sample_rate());
         (now, Some(next))
@@ -672,41 +782,14 @@ fn animate(
     }
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let notes = analyze_song()?;
-    let mut app = App::new();
-    app.insert_resource(ClearColor(Color::srgb(0.008, 0.016, 0.037)))
-        .insert_resource(SongNotes(notes))
-        .init_resource::<SongOrigin>()
-        .init_resource::<RepeatPlayback>()
-        .init_resource::<TapSound>()
-        .init_resource::<RollClock>()
-        .init_resource::<InitialRender>()
-        .add_plugins(DefaultPlugins)
-        .add_plugins(ChipstreamPlugin)
-        .add_systems(Startup, (setup, setup_tap_sound))
-        .add_systems(
-            Update,
-            (
-                start_playback,
-                toggle_playback,
-                repeat_playback,
-                play_tap_sound,
-                animate,
-            )
-                .chain(),
-        );
-    app.sub_app_mut(RenderApp)
-        .add_systems(ExtractSchedule, observe_render);
-    app.run();
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    //! Checks for playback coordination, note analysis, and tap synthesis.
+
     use super::*;
     use soundlog::chip::event::ToneInfo;
 
+    /// The tap produces audio and releases after its scheduled key-off.
     #[test]
     fn tap_sound_generates_short_audible_pcm() {
         use chipstream::chip::{SoundChip, YmfmChip};
@@ -731,18 +814,21 @@ mod tests {
         );
     }
 
+    /// Keyboard taps remain available while the song is paused.
     #[test]
     fn key_presses_queue_taps_even_when_song_is_paused() {
         use bevy::asset::AssetPlugin;
         use bevy::audio::AudioPlugin;
         use std::time::{Duration, Instant};
 
+        /// Counts worker acknowledgements and errors for effect writes.
         #[derive(Resource, Default)]
         struct TapEvents {
             writes: usize,
             errors: usize,
         }
 
+        /// Record effect results delivered to the test app.
         fn count_events(mut events: MessageReader<PlaybackEvent>, mut counts: ResMut<TapEvents>) {
             for event in events.read() {
                 match event {
@@ -801,6 +887,7 @@ mod tests {
         assert_eq!(app.world().resource::<TapEvents>().errors, 0);
     }
 
+    /// Pipeline readiness must remain stable for consecutive frames.
     #[test]
     fn initial_render_requires_consecutive_ready_frames() {
         let mut initial = InitialRender::default();
@@ -816,6 +903,7 @@ mod tests {
         assert_eq!(initial.ready_frames, 5);
     }
 
+    /// Notes glow only within their sounding interval after playback starts.
     #[test]
     fn notes_glow_only_during_playback() {
         let note = Note {
@@ -831,6 +919,7 @@ mod tests {
         assert!(!note_is_active(&note, 2.0, true));
     }
 
+    /// Pause and resume transitions remain ordered across frame counter wrap.
     #[test]
     fn roll_clock_follows_queued_pause_and_resume_across_wrap() {
         let origin = u32::MAX - 100;
@@ -845,6 +934,7 @@ mod tests {
         assert_eq!(clock.logical, 100);
     }
 
+    /// Pausing freezes logical time even during the gap between repeats.
     #[test]
     fn roll_clock_freezes_a_repeat_gap_until_resume() {
         let mut clock = RollClock::new(1_000, 1_000);
@@ -857,6 +947,7 @@ mod tests {
         assert_eq!(clock.logical, 1_000);
     }
 
+    /// Clicks toggle playback only after the song has started.
     #[test]
     fn left_click_toggles_after_song_has_started() {
         let mut app = App::new();
@@ -894,6 +985,7 @@ mod tests {
         assert!(!app.world().resource::<RepeatPlayback>().paused);
     }
 
+    /// The upcoming iteration is previewed at the end of the repeat gap.
     #[test]
     fn repeat_preview_connects_to_the_scheduled_timeline() {
         let note = Note {
@@ -918,6 +1010,7 @@ mod tests {
         assert!(note_is_active(&note, position, true));
     }
 
+    /// Frequency changes within the same semitone do not split a note.
     #[test]
     fn pitch_changes_do_not_split_a_note_in_the_same_semitone() {
         let tone = |hz| ToneInfo::new(0, 0, Some(hz));
@@ -949,6 +1042,7 @@ mod tests {
         assert_eq!((notes.notes[1].start, notes.notes[1].end), (30, 40));
     }
 
+    /// The bundled VGM yields nonempty, complete note intervals.
     #[test]
     fn bundled_song_produces_complete_notes() {
         let notes = analyze_song().expect("bundled song should parse");
