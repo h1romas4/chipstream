@@ -91,8 +91,8 @@ impl Default for NativeOutputConfig {
 /// must include the referenced PDX files alongside their MDX files.
 /// Independent effects support YMFM chips and feature-gated non-PCM backends.
 /// Optional experimental speed correction changes pitch and does not
-/// guarantee device synchronization. Native output uses standard channels
-/// and is not real-time safe; the Web AudioWorklet uses a bounded PCM queue.
+/// guarantee device synchronization. Native output uses channels and is not
+/// real-time safe; the Web AudioWorklet uses a bounded PCM queue.
 pub struct ChipstreamPlugin;
 
 impl Plugin for ChipstreamPlugin {

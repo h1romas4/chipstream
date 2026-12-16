@@ -1,7 +1,6 @@
 use super::*;
 use bevy::audio::Source;
 use chipstream::chip::SampleRate as ChipRate;
-use std::sync::mpsc;
 
 #[test]
 fn configured_queue_can_supply_a_large_decoder_burst() {
@@ -31,7 +30,7 @@ fn configured_queue_can_supply_a_large_decoder_burst() {
 
 #[test]
 fn decoder_keeps_underruns_and_pcm_stereo_aligned() {
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let (sender, receiver) = crossbeam_channel::bounded(1);
     let source = MixerSource(
         Mutex::new(Some(receiver)),
         Arc::new(StreamMetrics::default()),
@@ -55,7 +54,7 @@ fn decoder_keeps_underruns_and_pcm_stereo_aligned() {
 
 #[test]
 fn finite_decoder_preserves_stereo_frames_with_preinitialized_player() {
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let (sender, receiver) = crossbeam_channel::bounded(1);
     let frames = vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
     sender
         .send(Ok(StereoBlock::new(
@@ -82,7 +81,7 @@ fn finite_decoder_preserves_stereo_frames_with_preinitialized_player() {
 
 #[test]
 fn metrics_count_completed_frames_and_separate_underruns() {
-    let (sender, receiver) = mpsc::sync_channel(1);
+    let (sender, receiver) = crossbeam_channel::bounded(1);
     let metrics = Arc::new(StreamMetrics::default());
     let mut decoder = MixerDecoder::new(receiver, Arc::clone(&metrics));
     assert_eq!(decoder.next(), Some(0.0));
@@ -112,7 +111,7 @@ fn metrics_count_completed_frames_and_separate_underruns() {
 
 #[test]
 fn decoder_reports_worker_error_after_queued_audio() {
-    let (sender, receiver) = mpsc::sync_channel(2);
+    let (sender, receiver) = crossbeam_channel::bounded(2);
     sender
         .send(Ok(StereoBlock::new(
             ChipRate::from_hz(RATE),

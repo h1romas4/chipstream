@@ -269,7 +269,7 @@ fn malformed_format_songs_report_worker_errors() {
     let xgm = control.play(&ChipSong::xgm(&b"bad"[..]), 1.0).unwrap();
     #[cfg(feature = "s98")]
     let s98 = control.play(&ChipSong::s98(&b"bad"[..]), 1.0).unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     #[cfg(feature = "xgm")]
@@ -314,6 +314,161 @@ fn vgm_song_options_control_looping_and_fadeout() {
         }
     }
     assert!((RATE as usize * 3..RATE as usize * 31 / 10).contains(&frames));
+}
+
+#[test]
+fn native_worker_processes_commands_while_output_is_blocked() {
+    let (mut control, worker) = Chipstream::new();
+    let metrics = worker.metrics();
+    let channel = control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
+    let mut expected = Mixer::new().unwrap();
+    expected
+        .apply(Command::Start(channel, ChipSong::vgm(VGM).0, 0.5))
+        .unwrap();
+    let expected_block = expected.render().unwrap().0;
+    let (output, receiver) = crossbeam_channel::bounded(0);
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        worker.run(output);
+        done.send(()).unwrap();
+    });
+
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Started { channel: started, .. } if started == channel
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while metrics.snapshot().generated < CHUNK as u32 && std::time::Instant::now() < deadline {
+        thread::yield_now();
+    }
+    assert_eq!(metrics.snapshot().generated, CHUNK as u32);
+    control.pause(channel).unwrap();
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Paused { channel: paused, frame, position }
+            if paused == channel && frame == CHUNK as u32 && position == CHUNK as u64
+    ));
+    control.request_position(channel).unwrap();
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Position { channel: current, frame, position, state: SongPlaybackState::Paused }
+            if current == channel && frame == CHUNK as u32 && position == CHUNK as u64
+    ));
+    assert_eq!(
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .frames(),
+        expected_block.frames()
+    );
+    let paused_block = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert!(
+        paused_block
+            .frames()
+            .iter()
+            .all(|frame| *frame == [0.0, 0.0])
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while metrics.snapshot().generated < (3 * CHUNK) as u32 && std::time::Instant::now() < deadline
+    {
+        thread::yield_now();
+    }
+    assert_eq!(metrics.snapshot().generated, (3 * CHUNK) as u32);
+    control.resume(channel).unwrap();
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Resumed { channel: resumed, frame, position }
+            if resumed == channel && frame == (3 * CHUNK) as u32 && position == CHUNK as u64
+    ));
+    let pending_block = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert!(
+        pending_block
+            .frames()
+            .iter()
+            .all(|frame| *frame == [0.0, 0.0])
+    );
+    let resumed_block = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        resumed_block.frames(),
+        expected.render().unwrap().0.frames()
+    );
+    drop(control);
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(receiver);
+}
+
+#[test]
+fn web_worker_processes_commands_while_output_is_blocked() {
+    let (mut control, worker) = Chipstream::new();
+    let metrics = worker.metrics();
+    let channel = control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
+    let mut expected = Mixer::new().unwrap();
+    expected
+        .apply(Command::Start(channel, ChipSong::vgm(VGM).0, 0.5))
+        .unwrap();
+    let expected_block = expected.render().unwrap().0;
+    let (producer, mut consumer) = rtrb::RingBuffer::new(1);
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        worker.run_web(producer);
+        done.send(()).unwrap();
+    });
+
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Started { channel: started, .. } if started == channel
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while (metrics.snapshot().generated < CHUNK as u32 || consumer.slots() == 0)
+        && std::time::Instant::now() < deadline
+    {
+        thread::yield_now();
+    }
+    assert_eq!(metrics.snapshot().generated, CHUNK as u32);
+    assert_eq!(consumer.slots(), 1);
+    control.pause(channel).unwrap();
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Paused { channel: paused, frame, position }
+            if paused == channel && frame == CHUNK as u32 && position == CHUNK as u64
+    ));
+    control.request_position(channel).unwrap();
+    assert!(matches!(
+        control.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PlaybackEvent::Position { channel: current, frame, position, state: SongPlaybackState::Paused }
+            if current == channel && frame == CHUNK as u32 && position == CHUNK as u64
+    ));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    for frame in expected_block.frames() {
+        loop {
+            if let Ok(actual) = consumer.pop() {
+                assert_eq!(actual, *frame);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+    }
+    loop {
+        if let Ok(frame) = consumer.pop() {
+            assert_eq!(frame, [0.0, 0.0]);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    drop(control);
+    finished.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
 #[test]
@@ -653,7 +808,7 @@ fn worker_reports_bad_song_and_continues_playing() {
     );
     let bad = control.play(&ChipSong::vgm(&b"bad"[..]), 0.5).unwrap();
     let good = control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(matches!(
@@ -945,7 +1100,7 @@ fn worker_controls_native_and_group_effects_for_vgm_and_mdx() {
                 Ok(())
             })
             .unwrap();
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = crossbeam_channel::bounded(1);
         let handle = thread::spawn(move || worker.run(tx));
         let (native, group, mute, second) = ids_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let mut muted_peak = 0.0_f32;
@@ -1194,7 +1349,7 @@ fn worker_reports_sequencer_operations_and_keeps_playing_after_errors() {
             Ok(())
         })
         .unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(matches!(
@@ -1412,7 +1567,7 @@ fn effect_commands_report_results_and_unknown_channels_without_stopping_worker()
     control
         .replace_effect_writes(other, effect_writes(beep::beep(0x51)))
         .unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(
@@ -1465,7 +1620,7 @@ fn generic_effect_api_reports_unsupported_chips_clocks_and_mismatched_writes() {
             vec![(0, ChipRegisterWrite::Psg(PsgSpec { value: 0x90 }))],
         )
         .unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(
@@ -1544,7 +1699,7 @@ fn worker_plays_scheduled_psg_effect() {
             ],
         )
         .unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     let block = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     assert!(block.frames()[..19].iter().all(|frame| *frame == [0.0; 2]));
@@ -1608,7 +1763,7 @@ fn worker_populates_metrics_consumed_by_the_output_decoder() {
     let (mut control, worker) = Chipstream::new();
     control.play(&ChipSong::vgm(VGM), 0.25).unwrap();
     let metrics = worker.metrics();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     let mut decoder = MixerDecoder::new(rx, Arc::clone(&metrics));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1636,7 +1791,7 @@ fn crossfade_and_stop_is_queued_and_reports_completion() {
     control
         .crossfade_and_stop(outgoing, incoming, 0.25, CHUNK as u32 + 1)
         .unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = crossbeam_channel::bounded(1);
     let handle = thread::spawn(move || worker.run(tx));
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();

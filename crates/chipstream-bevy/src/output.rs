@@ -1,6 +1,6 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,8 +28,8 @@ pub(crate) type PcmResult = Result<StereoBlock, String>;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn native_output_channel(
     config: NativeOutputConfig,
-) -> (SyncSender<PcmResult>, Receiver<PcmResult>) {
-    mpsc::sync_channel(config.buffer_blocks.get())
+) -> (Sender<PcmResult>, Receiver<PcmResult>) {
+    crossbeam_channel::bounded(config.buffer_blocks.get())
 }
 
 #[derive(Default)]

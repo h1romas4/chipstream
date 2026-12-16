@@ -618,6 +618,10 @@ already queued PCM cannot be changed. Larger queues may reduce underruns but
 increase control latency. Queue depth is not a device-latency guarantee.
 Underruns insert silence.
 
+The worker can process commands while output is paused or the PCM queue is
+full. They take effect at the next unrendered frame. While output remains
+stalled, queued audio is preserved and the mixer timeline does not advance.
+
 [`PlaybackClock`] compares frames delivered to the output decoder against Bevy
 `Time<Virtual>`; it does not observe the hardware playback clock. For example:
 
@@ -658,7 +662,7 @@ before audible output.
 Song-level seek is not exposed by this plugin.
 [`WebAudio::pause`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
 pauses the entire browser output, not an individual song. The native output
-path allocates and uses standard channels, so it is not real-time safe. A
+path allocates and uses channels, so it is not real-time safe. A
 device-free Rodio player test showed an initial stereo channel mismatch; its
 effect on real devices has not been verified.
 

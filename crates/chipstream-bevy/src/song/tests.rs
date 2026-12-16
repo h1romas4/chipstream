@@ -202,7 +202,7 @@ fn loads_mdx_and_pdx_from_the_same_asset_source() {
     }
     let (mut control, worker) = crate::Chipstream::new();
     let channel = control.play(&song, 0.25).unwrap();
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let (sender, receiver) = crossbeam_channel::bounded(1);
     let handle = std::thread::spawn(move || worker.run(sender));
     let mut expected = chipstream::sequencer::MdxSequencer::from_mdx(
         MDX.to_vec(),
@@ -264,7 +264,7 @@ pub(super) fn pcm_test_inputs() -> (Vec<u8>, Vec<u8>) {
 pub(super) fn assert_pcm_output(song: &ChipSong) {
     let (mut control, worker) = crate::Chipstream::new();
     let channel = control.play(song, 0.25).unwrap();
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let (sender, receiver) = crossbeam_channel::bounded(1);
     let handle = std::thread::spawn(move || worker.run(sender));
     let mut peak = 0.0_f32;
     for _ in 0..16 {

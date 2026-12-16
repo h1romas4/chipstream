@@ -315,7 +315,6 @@ mod tests {
     use crate::output::MixerDecoder;
     use chipstream::audio::StereoBlock;
     use chipstream::chip::SampleRate as ChipRate;
-    use std::sync::mpsc;
 
     fn snapshot(generated: u32, consumed: u32, underruns: u32, started: bool) -> StreamSnapshot {
         StreamSnapshot {
@@ -417,7 +416,7 @@ mod tests {
     #[test]
     fn observation_tracks_decoder_underrun_against_game_time() {
         let metrics = Arc::new(StreamMetrics::default());
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let (sender, receiver) = crossbeam_channel::bounded(1);
         metrics.generated(256);
         sender
             .send(Ok(StereoBlock::new(
@@ -461,7 +460,7 @@ mod tests {
     fn correction_reduces_lead_and_lag_through_rodio_mixer() {
         for initial_drift in [-4_800_i32, 4_800] {
             let metrics = Arc::new(StreamMetrics::default());
-            let (sender, receiver) = mpsc::sync_channel(1);
+            let (sender, receiver) = crossbeam_channel::bounded(1);
             let frames = RATE * 42;
             metrics.generated(frames);
             sender
@@ -574,7 +573,7 @@ mod tests {
     #[test]
     fn clock_system_applies_correction_to_the_plugin_decoder_sink() {
         let metrics = Arc::new(StreamMetrics::default());
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let (sender, receiver) = crossbeam_channel::bounded(1);
         metrics.generated(RATE);
         sender
             .send(Ok(StereoBlock::new(
@@ -618,7 +617,7 @@ mod tests {
 
     #[test]
     fn speed_correction_keeps_sine_continuous_across_spans() {
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let (sender, receiver) = crossbeam_channel::bounded(1);
         let frames: Vec<_> = (0..RATE * 2)
             .map(|index| {
                 let sample = (std::f32::consts::TAU * 440.0 * index as f32 / RATE as f32).sin();

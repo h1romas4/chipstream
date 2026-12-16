@@ -1,14 +1,3 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::error::Error;
-use std::fmt;
-use std::sync::Arc;
-#[cfg(any(test, target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(test)]
-use std::sync::mpsc;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc::SyncSender;
-
 use bevy::prelude::{Message, Resource};
 use chipstream::audio::{MixerChannelId, StereoBlock, TimelineMixer};
 use chipstream::chip::{ChipRegisterWrite, SampleRate};
@@ -19,6 +8,14 @@ use chipstream::sequencer::XgmSequencer;
 use chipstream::sequencer::{ChipFactoryRegistry, MdxSequencer, VgmSequencer};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use soundlog::chip::Chip;
+use std::collections::{BTreeMap, VecDeque};
+use std::error::Error;
+use std::fmt;
+use std::sync::Arc;
+#[cfg(any(test, target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::mpsc;
 
 use crate::effect::EffectVoice;
 use crate::output::StreamMetrics;
@@ -203,7 +200,9 @@ enum CommandChannel {
 ///
 /// Commands affect the next unrendered block, not PCM already queued for
 /// output. The plugin dispatches asynchronous results as [`PlaybackEvent`]
-/// messages in `PreUpdate`. This resource does not measure device time.
+/// messages in `PreUpdate`. Commands can be processed while output is paused
+/// or its queue is full, without advancing the mixer timeline. This resource
+/// does not measure device time.
 #[derive(Resource)]
 pub struct Chipstream {
     commands: Sender<Command>,
@@ -1185,8 +1184,23 @@ impl Worker {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn run(self, output: SyncSender<Result<StereoBlock, String>>) {
-        if let Err(message) = self.run_inner(|block| output.send(Ok(block)).is_ok()) {
+    pub(crate) fn run(self, output: Sender<Result<StereoBlock, String>>) {
+        if let Err(message) = self.run_inner(|block, mixer| {
+            let pending = Ok(block);
+            loop {
+                crossbeam_channel::select! {
+                    send(output, pending) -> result => return result.is_ok(),
+                    recv(self.commands) -> command => match command {
+                        Ok(command) => {
+                            if !self.apply_command(mixer, command) {
+                                return false;
+                            }
+                        }
+                        Err(_) => return false,
+                    },
+                }
+            }
+        }) {
             eprintln!("chipstream worker failed: {message}");
             let _ = self.events.send(PlaybackEvent::Error {
                 channel: None,
@@ -1198,7 +1212,7 @@ impl Worker {
 
     #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn run_web(self, mut output: rtrb::Producer<[f32; 2]>) {
-        if let Err(message) = self.run_inner(|block| {
+        if let Err(message) = self.run_inner(|block, mixer| {
             for frame in block.frames() {
                 loop {
                     if output.is_abandoned() || self.shutdown.load(Ordering::Acquire) {
@@ -1207,7 +1221,17 @@ impl Worker {
                     if output.push(*frame).is_ok() {
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    match self.commands.try_recv() {
+                        Ok(command) => {
+                            if !self.apply_command(mixer, command) {
+                                return false;
+                            }
+                        }
+                        Err(TryRecvError::Empty) => {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        Err(TryRecvError::Disconnected) => return false,
+                    }
                 }
             }
             true
@@ -1219,7 +1243,24 @@ impl Worker {
         }
     }
 
-    fn run_inner(&self, mut output: impl FnMut(StereoBlock) -> bool) -> Result<(), String> {
+    fn apply_command(&self, mixer: &mut Mixer, command: Command) -> bool {
+        let event = match mixer.apply(command) {
+            Ok(event) => event,
+            Err((CommandChannel::Song(channel), message)) => PlaybackEvent::Error {
+                channel: Some(channel),
+                message,
+            },
+            Err((CommandChannel::Effect(channel), message)) => {
+                PlaybackEvent::EffectError { channel, message }
+            }
+        };
+        self.events.send(event).is_ok()
+    }
+
+    fn run_inner(
+        &self,
+        mut output: impl FnMut(StereoBlock, &mut Mixer) -> bool,
+    ) -> Result<(), String> {
         let mut mixer = Mixer::new()?;
         loop {
             loop {
@@ -1228,17 +1269,7 @@ impl Worker {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return Ok(()),
                 };
-                let event = match mixer.apply(command) {
-                    Ok(event) => event,
-                    Err((CommandChannel::Song(channel), message)) => PlaybackEvent::Error {
-                        channel: Some(channel),
-                        message,
-                    },
-                    Err((CommandChannel::Effect(channel), message)) => {
-                        PlaybackEvent::EffectError { channel, message }
-                    }
-                };
-                if self.events.send(event).is_err() {
+                if !self.apply_command(&mut mixer, command) {
                     return Ok(());
                 }
             }
@@ -1250,7 +1281,7 @@ impl Worker {
                 }
             }
             self.metrics.generated(CHUNK as u32);
-            if !output(block) {
+            if !output(block, &mut mixer) {
                 return Ok(());
             }
         }
