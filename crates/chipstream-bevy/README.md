@@ -1,7 +1,7 @@
 # chipstream-bevy
 
-`chipstream-bevy` integrates [chipstream](https://github.com/h1romas4/chipstream)
-playback with [Bevy](https://bevy.org/).
+`chipstream-bevy` brings retro sound chip playback to [Bevy](https://bevy.org/)
+using [chipstream](https://github.com/h1romas4/chipstream).
 
 It loads VGM songs, plus feature-enabled MDX, XGM v1, and S98 songs, and mixes
 multiple song instances and independent effect chips into one audio stream.
