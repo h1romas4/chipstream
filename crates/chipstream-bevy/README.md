@@ -437,6 +437,12 @@ A write for a different chip rejects the whole batch via
 existing pending writes unchanged. All write specifications are available
 through `chipstream_bevy::chip_specs`, for example `chip_specs::Ay8910Spec`;
 construct the corresponding [`ChipRegisterWrite`] variant for the chosen chip.
+Each command and each effect channel's pending writes are limited to
+[`MAX_PENDING_EFFECT_WRITES`] (4,096). An oversized batch returns
+`ControlError::TooManyEffectWrites` immediately. An append that would exceed
+the pending limit is rejected asynchronously via `EffectError`, without
+changing existing writes. Split large sequences and schedule later batches as
+earlier writes are consumed. The limit applies per channel, not globally.
 
 For example, with `chipstream-bevy`'s `sn76496` feature enabled:
 
@@ -882,7 +888,8 @@ workspace profiles are unchanged.
 | [`SequencerOperationId`] | Identifies a queued sequencer operation. |
 | [`SequencerOperationResult`] | Result type returned from a sequencer operation. |
 | [`SequencerAlreadyStarted`] | A tracker or callback was configured after rendering began. |
-| [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `WorkerDisconnected`, `ChannelIdsExhausted`, or `OperationIdsExhausted`. |
+| [`ControlError`] | Immediate error: `InvalidGain`, `SameChannel`, `QueueFull`, `TooManyEffectWrites`, `WorkerDisconnected`, `ChannelIdsExhausted`, or `OperationIdsExhausted`. |
+| [`MAX_PENDING_EFFECT_WRITES`] | Maximum writes in one effect command and pending on one effect channel. |
 | [`PlaybackEvent`] | Song events `Scheduled`, `Started`, `Repeated`, `Paused`, `Resumed`, `Position`, `Finished`, `Stopped`, `GainChanged`; operation events `SequencerOperationFinished`, `CrossfadeStarted`; effect events `EffectStarted`, `EffectWritesScheduled`, `EffectGainChanged`, `EffectStopped`, `EffectError`; and `Error`. |
 | Audio re-exports | [`AudioError`], [`Gain`], [`NativeEffect`], [`StereoBalance`], [`StereoBlock`], [`StereoEffect`], [`SampleRate`]. |
 | Sequencer re-exports | [`Chip`], [`Instance`], [`NativeOutput`], [`EffectId`], [`OutputGroupId`]. |

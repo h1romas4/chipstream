@@ -40,6 +40,7 @@ pub use chipstream::sequencer::XgmSequencerOptions;
 pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
 pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
 pub use clock::{ClockObservation, PlaybackClock, frame_difference};
+pub use effect::MAX_PENDING_EFFECT_WRITES;
 pub use playback::{
     Chipstream, ControlError, EffectChannel, EffectOperation, PlaybackEvent, SequencerOperationId,
     SongChannel, SongOperation, SongPlaybackState,

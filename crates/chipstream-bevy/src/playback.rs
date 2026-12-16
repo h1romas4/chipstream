@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
 
-use crate::effect::EffectVoice;
+use crate::effect::{EffectVoice, MAX_PENDING_EFFECT_WRITES};
 use crate::output::StreamMetrics;
 use crate::sequencer::{SequencerAccess, SequencerOperationResult};
 use crate::song::{ChipSong, SongData};
@@ -100,6 +100,8 @@ pub enum ControlError {
     SameChannel,
     /// The bounded command queue is full; retry later.
     QueueFull,
+    /// An effect write batch exceeds [`MAX_PENDING_EFFECT_WRITES`].
+    TooManyEffectWrites,
     /// The render worker has stopped.
     WorkerDisconnected,
     /// All channel identifiers have been used.
@@ -633,12 +635,18 @@ impl Chipstream {
     /// origin is the frame at which the worker processes it, not device time.
     /// Pending writes are retained until applied or the effect chip is stopped.
     /// A mismatched write rejects the entire batch with an
-    /// [`PlaybackEvent::EffectError`].
+    /// [`PlaybackEvent::EffectError`]. A batch exceeding
+    /// [`MAX_PENDING_EFFECT_WRITES`] is rejected immediately; if the batch
+    /// would exceed the channel's pending limit, the worker rejects it through
+    /// [`PlaybackEvent::EffectError`] without changing pending writes.
     pub fn write_effect(
         &self,
         channel: EffectChannel,
         writes: Vec<(u32, ChipRegisterWrite)>,
     ) -> Result<(), ControlError> {
+        if writes.len() > MAX_PENDING_EFFECT_WRITES {
+            return Err(ControlError::TooManyEffectWrites);
+        }
         self.send(Command::EffectWrites(channel, writes))
     }
 
@@ -646,11 +654,15 @@ impl Chipstream {
     ///
     /// A mismatched write rejects the entire batch and leaves pending writes
     /// unchanged. Offsets have the same origin as [`Self::write_effect`].
+    /// A batch exceeding [`MAX_PENDING_EFFECT_WRITES`] is rejected immediately.
     pub fn replace_effect_writes(
         &self,
         channel: EffectChannel,
         writes: Vec<(u32, ChipRegisterWrite)>,
     ) -> Result<(), ControlError> {
+        if writes.len() > MAX_PENDING_EFFECT_WRITES {
+            return Err(ControlError::TooManyEffectWrites);
+        }
         self.send(Command::ReplaceEffectWrites(channel, writes))
     }
 

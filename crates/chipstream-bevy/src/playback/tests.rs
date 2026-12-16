@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chipstream::audio::Gain;
 use chipstream::sequencer::{Chip, Instance, PlaybackOptions, VgmSequencerOptions};
-use soundlog::chip::{Ym2151Spec, state::Ym2151State};
+use soundlog::chip::{PsgSpec, Ym2151Spec, state::Ym2151State};
 
 use crate::effect::tests as beep;
 
@@ -74,6 +74,73 @@ fn effect_writes(writes: Vec<(u32, Ym2151Spec)>) -> Vec<(u32, ChipRegisterWrite)
         .into_iter()
         .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
         .collect()
+}
+
+#[test]
+fn effect_write_limit_is_checked_before_enqueue_and_on_worker() {
+    let (control, worker) = Chipstream::new();
+    let channel = EffectChannel(0);
+    let writes =
+        vec![(10_000, ChipRegisterWrite::Psg(PsgSpec { value: 1 })); MAX_PENDING_EFFECT_WRITES];
+    let mut excessive = writes.clone();
+    excessive.push((0, ChipRegisterWrite::Psg(PsgSpec { value: 2 })));
+    assert_eq!(
+        control.write_effect(channel, excessive.clone()),
+        Err(ControlError::TooManyEffectWrites)
+    );
+    assert_eq!(
+        control.replace_effect_writes(channel, excessive),
+        Err(ControlError::TooManyEffectWrites)
+    );
+    assert!(matches!(
+        worker.commands.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+    control.write_effect(channel, writes.clone()).unwrap();
+    assert!(matches!(
+        worker.commands.try_recv(),
+        Ok(Command::EffectWrites(_, _))
+    ));
+
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartEffect(channel, Chip::Ym2151, 3_072_000, 1.0))
+        .unwrap();
+    let writes = vec![
+        (
+            10_000,
+            ChipRegisterWrite::Ym2151(Ym2151Spec {
+                register: 0x08,
+                value: 0
+            })
+        );
+        MAX_PENDING_EFFECT_WRITES - 1
+    ];
+    mixer.apply(Command::EffectWrites(channel, writes)).unwrap();
+    let more = vec![
+        (
+            10_000,
+            ChipRegisterWrite::Ym2151(Ym2151Spec {
+                register: 0x08,
+                value: 0
+            })
+        );
+        2
+    ];
+    assert!(worker.apply_command(&mut mixer, Command::EffectWrites(channel, more)));
+    assert!(
+        matches!(control.try_event().unwrap(), Some(PlaybackEvent::EffectError { channel: id, operation: Some(EffectOperation::Write), message }) if id == channel && message.contains("limit"))
+    );
+    let one = vec![(
+        10_000,
+        ChipRegisterWrite::Ym2151(Ym2151Spec {
+            register: 0x08,
+            value: 0,
+        }),
+    )];
+    assert!(
+        matches!(mixer.apply(Command::EffectWrites(channel, one)), Ok(PlaybackEvent::EffectWritesScheduled(id)) if id == channel)
+    );
 }
 
 #[test]

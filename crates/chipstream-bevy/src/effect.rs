@@ -31,6 +31,9 @@ use soundlog::chip::Chip;
 
 use crate::RATE;
 
+/// Maximum pending register writes for one effect channel or one command.
+pub const MAX_PENDING_EFFECT_WRITES: usize = 4_096;
+
 type ResultAny<T> = Result<T, Box<dyn Error>>;
 
 pub struct EffectVoice {
@@ -158,9 +161,19 @@ impl EffectVoice {
     /// insertion order, including across successive calls.
     pub fn schedule(
         &mut self,
-        writes: Vec<(u32, ChipRegisterWrite)>,
+        mut writes: Vec<(u32, ChipRegisterWrite)>,
         replace_pending: bool,
     ) -> ResultAny<()> {
+        let pending = if replace_pending {
+            0
+        } else {
+            self.writes.len()
+        };
+        if writes.len() > MAX_PENDING_EFFECT_WRITES.saturating_sub(pending) {
+            return Err(
+                format!("effect write limit of {MAX_PENDING_EFFECT_WRITES} exceeded").into(),
+            );
+        }
         let chip = self.capture.chip().chip_type();
         if let Some((_, write)) = writes.iter().find(|(_, write)| !write.matches_chip(chip)) {
             return Err(format!(
@@ -169,13 +182,32 @@ impl EffectVoice {
             )
             .into());
         }
-        if replace_pending {
-            self.writes.clear();
+        if writes.is_empty() {
+            if replace_pending {
+                self.writes.clear();
+            }
+            return Ok(());
         }
-        self.writes.extend(writes);
-        self.writes
-            .make_contiguous()
-            .sort_by_key(|(offset, _)| *offset);
+        writes.sort_by_key(|(offset, _)| *offset);
+        if replace_pending || self.writes.is_empty() {
+            self.writes = writes.into();
+        } else if self.writes.back().unwrap().0 <= writes[0].0 {
+            self.writes.extend(writes);
+        } else {
+            let mut existing = std::mem::take(&mut self.writes);
+            let mut incoming = writes.into_iter().peekable();
+            let mut merged = VecDeque::with_capacity(existing.len() + incoming.len());
+            while let (Some(old), Some(new)) = (existing.front(), incoming.peek()) {
+                if old.0 <= new.0 {
+                    merged.push_back(existing.pop_front().unwrap());
+                } else {
+                    merged.push_back(incoming.next().unwrap());
+                }
+            }
+            merged.extend(existing);
+            merged.extend(incoming);
+            self.writes = merged;
+        }
         Ok(())
     }
 
@@ -720,6 +752,86 @@ pub(crate) mod tests {
                 }),
         );
         check_effect(Chip::Ymf271, 16_934_400, writes);
+    }
+
+    #[test]
+    fn pending_write_limit_rejects_without_changing_existing_writes() {
+        let mut voice = EffectVoice::from_chip(Box::new(TestChip {
+            chip: Chip::Sn76489,
+            value: 0,
+            rate: RATE,
+            channels: 1,
+        }))
+        .unwrap();
+        let writes =
+            vec![(512, ChipRegisterWrite::Psg(PsgSpec { value: 42 })); MAX_PENDING_EFFECT_WRITES];
+        voice.schedule(writes.clone(), false).unwrap();
+        assert!(
+            voice
+                .schedule(
+                    vec![(0, ChipRegisterWrite::Psg(PsgSpec { value: 7 }))],
+                    false
+                )
+                .is_err()
+        );
+        let mut excessive = writes.clone();
+        excessive.push((0, ChipRegisterWrite::Psg(PsgSpec { value: 7 })));
+        assert!(voice.schedule(excessive, true).is_err());
+        assert_eq!(voice.writes.len(), MAX_PENDING_EFFECT_WRITES);
+        assert!(voice.writes.iter().all(|(offset, write)| *offset == 512
+            && matches!(write, ChipRegisterWrite::Psg(PsgSpec { value: 42 }))));
+        voice
+            .schedule(
+                vec![(0, ChipRegisterWrite::Psg(PsgSpec { value: 9 }))],
+                true,
+            )
+            .unwrap();
+        assert_eq!(voice.render(1).unwrap().frames(), &[[9.0 / 32768.0; 2]]);
+    }
+
+    #[test]
+    fn merging_unsorted_batches_preserves_equal_offset_order() {
+        let mut voice = EffectVoice::from_chip(Box::new(TestChip {
+            chip: Chip::Sn76489,
+            value: 0,
+            rate: RATE,
+            channels: 1,
+        }))
+        .unwrap();
+        let writes = |items: &[(u32, u8)]| {
+            items
+                .iter()
+                .map(|&(offset, value)| (offset, ChipRegisterWrite::Psg(PsgSpec { value })))
+                .collect()
+        };
+        voice
+            .schedule(writes(&[(4, 1), (2, 2), (4, 3)]), false)
+            .unwrap();
+        voice
+            .schedule(writes(&[(4, 4), (1, 5), (4, 6), (2, 7)]), false)
+            .unwrap();
+        voice.schedule(writes(&[(4, 8)]), false).unwrap();
+        let actual: Vec<_> = voice
+            .writes
+            .iter()
+            .map(|(offset, write)| match write {
+                ChipRegisterWrite::Psg(spec) => (*offset, spec.value),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                (1, 5),
+                (2, 2),
+                (2, 7),
+                (4, 1),
+                (4, 3),
+                (4, 4),
+                (4, 6),
+                (4, 8)
+            ]
+        );
     }
 
     #[test]
