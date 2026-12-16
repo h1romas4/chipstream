@@ -25,6 +25,8 @@ use crate::sequencer::{SequencerAccess, SequencerOperationResult};
 use crate::song::{ChipSong, SongData};
 use crate::{CHUNK, RATE};
 
+const MAX_COMMANDS_PER_BLOCK: usize = 32;
+
 /// Identifies a song instance for the lifetime of a [`Chipstream`] resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SongChannel(u32);
@@ -1524,7 +1526,7 @@ impl Worker {
     ) -> Result<(), String> {
         let mut mixer = Mixer::new()?;
         loop {
-            loop {
+            for _ in 0..MAX_COMMANDS_PER_BLOCK {
                 let command = match self.commands.try_recv() {
                     Ok(command) => command,
                     Err(TryRecvError::Empty) => break,

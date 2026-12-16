@@ -426,6 +426,63 @@ fn vgm_song_options_control_looping_and_fadeout() {
 }
 
 #[test]
+fn worker_renders_between_continuously_replenished_commands() {
+    fn replenishing_command(
+        sender: Sender<Command>,
+        channel: SongChannel,
+        remaining: usize,
+        processed: Arc<AtomicUsize>,
+    ) -> Command {
+        Command::SequencerOperation(
+            channel,
+            SequencerOperationId(remaining as u32),
+            Box::new(move |_| {
+                processed.fetch_add(1, Ordering::SeqCst);
+                if remaining > 1 {
+                    sender
+                        .try_send(replenishing_command(
+                            sender.clone(),
+                            channel,
+                            remaining - 1,
+                            processed,
+                        ))
+                        .unwrap();
+                }
+                Ok(())
+            }),
+        )
+    }
+
+    let (mut control, worker) = Chipstream::new();
+    let channel = control.play(&ChipSong::vgm(VGM), 0.5).unwrap();
+    let processed = Arc::new(AtomicUsize::new(0));
+    control
+        .commands
+        .try_send(replenishing_command(
+            control.commands.clone(),
+            channel,
+            64,
+            processed.clone(),
+        ))
+        .unwrap();
+    let mut counts = Vec::new();
+    worker
+        .run_inner(|_, mixer| {
+            counts.push((mixer.output_frame, processed.load(Ordering::SeqCst)));
+            counts.len() < 3
+        })
+        .unwrap();
+    assert_eq!(
+        counts,
+        [
+            (CHUNK as u32, 31),
+            (2 * CHUNK as u32, 63),
+            (3 * CHUNK as u32, 64)
+        ]
+    );
+}
+
+#[test]
 fn native_worker_processes_commands_while_output_is_blocked() {
     let (mut control, worker) = Chipstream::new();
     let metrics = worker.metrics();

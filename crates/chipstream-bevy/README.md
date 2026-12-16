@@ -529,6 +529,9 @@ The command queue is bounded. An immediate [`ControlError::QueueFull`] means the
 command was not queued; retry when appropriate. Other immediate errors include
 invalid gains and a disconnected Worker. Worker-side failures are reported
 asynchronously through events.
+At the start of each render iteration, the Worker processes at most 32 queued
+commands; under sustained load, remaining commands may take effect on a later
+block. Additional commands can still be processed while output is blocked.
 
 For a failed command, `Error.operation` identifies its [`SongOperation`], and
 `EffectError.operation` identifies its [`EffectOperation`]. A crossfade failure
