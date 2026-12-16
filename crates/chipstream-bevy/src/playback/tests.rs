@@ -1110,6 +1110,132 @@ fn benchmark_repeat_initialization() {
 }
 
 #[test]
+fn repeating_read_only_operations_keep_original_sequencer() {
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(
+            channel,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            173,
+        ))
+        .unwrap();
+    let original = mixer
+        .tracks
+        .get_mut(&channel)
+        .unwrap()
+        .sequencer
+        .checkpoint()
+        .unwrap();
+    assert!(matches!(
+        mixer
+            .apply(Command::SequencerOperation(
+                channel,
+                SequencerOperationId(99),
+                Box::new(|sequencer| {
+                    sequencer.output_layout(Chip::Ym2612, Instance::Primary)?;
+                    Ok(())
+                })
+            ))
+            .unwrap(),
+        PlaybackEvent::SequencerOperationFinished { result: Err(_), .. }
+    ));
+    assert!(
+        mixer.tracks[&channel]
+            .repeat
+            .as_ref()
+            .unwrap()
+            .checkpoint
+            .is_some()
+    );
+    let mut operation_id = 0;
+    let mut repeated = false;
+    while !repeated {
+        assert!(matches!(
+            mixer
+                .apply(Command::SequencerOperation(
+                    channel,
+                    SequencerOperationId(operation_id),
+                    Box::new(|sequencer| {
+                        let _ = sequencer.output_frame();
+                        let _ = sequencer.position_frames();
+                        assert!(
+                            sequencer
+                                .chip_instances()
+                                .contains(&(Chip::Ym2151, Instance::Primary))
+                        );
+                        assert!(
+                            !sequencer
+                                .output_layout(Chip::Ym2151, Instance::Primary)?
+                                .is_empty()
+                        );
+                        Ok(())
+                    })
+                ))
+                .unwrap(),
+            PlaybackEvent::SequencerOperationFinished { result: Ok(()), .. }
+        ));
+        assert!(
+            mixer.tracks[&channel]
+                .repeat
+                .as_ref()
+                .unwrap()
+                .checkpoint
+                .is_some()
+        );
+        let (_, events) = mixer.render().unwrap();
+        repeated = events
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Repeated { .. }));
+        operation_id += 1;
+    }
+    assert!(
+        mixer
+            .tracks
+            .get_mut(&channel)
+            .unwrap()
+            .sequencer
+            .restore(&original)
+    );
+}
+
+#[test]
+fn repeating_failed_operation_still_invalidates_after_mutation() {
+    let channel = SongChannel(0);
+    let mut mixer = Mixer::new().unwrap();
+    mixer
+        .apply(Command::StartRepeated(
+            channel,
+            ChipSong::vgm(VGM).0,
+            1.0,
+            0,
+        ))
+        .unwrap();
+    assert!(matches!(
+        mixer
+            .apply(Command::SequencerOperation(
+                channel,
+                SequencerOperationId(0),
+                Box::new(|sequencer| {
+                    sequencer.set_chip_gain(Chip::Ym2151, Instance::Primary, 0.0)?;
+                    Err("failure after mutation".into())
+                })
+            ))
+            .unwrap(),
+        PlaybackEvent::SequencerOperationFinished { result: Err(_), .. }
+    ));
+    assert!(
+        mixer.tracks[&channel]
+            .repeat
+            .as_ref()
+            .unwrap()
+            .checkpoint
+            .is_none()
+    );
+}
+
+#[test]
 fn repeating_rebuilds_after_sequencer_changes() {
     let channel = SongChannel(0);
     let mut mixer = Mixer::new().unwrap();

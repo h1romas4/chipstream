@@ -323,8 +323,8 @@ impl Chipstream {
     ///
     /// Pause and resume preserve both the current iteration and the gap.
     /// When supported, restarts restore the initial sequencer checkpoint.
-    /// Otherwise, or after a [`Self::with_sequencer`] operation, the sequencer
-    /// is recreated. Both paths run on the shared render worker, may allocate
+    /// Otherwise, or after a mutating [`Self::with_sequencer`] operation, the
+    /// sequencer is recreated. Both paths run on the shared render worker, may allocate
     /// and can delay other songs or cause an output underrun. Sequencer changes
     /// apply only to the current iteration. Songs that do not end cannot repeat.
     /// A song with no audio frames produces a render error. Restarts emit
@@ -977,15 +977,18 @@ impl Mixer {
                 Command::SequencerOperation(id, operation_id, operation) => {
                     let result = match self.tracks.get_mut(&id) {
                         Some(track) => {
-                            if let Some(repeat) = &mut track.repeat {
+                            let mut access = SequencerAccess::new(
+                                &mut track.sequencer,
+                                track.started,
+                                self.output_frame,
+                            );
+                            let result = operation(&mut access).map_err(|error| error.to_string());
+                            if access.modified()
+                                && let Some(repeat) = &mut track.repeat
+                            {
                                 repeat.checkpoint = None;
                             }
-                            operation(&mut SequencerAccess {
-                                sequencer: &mut track.sequencer,
-                                started: track.started,
-                                output_frame: self.output_frame,
-                            })
-                            .map_err(|error| error.to_string())
+                            result
                         }
                         None => Err("song channel is not playing".into()),
                     };
@@ -1175,11 +1178,11 @@ impl Mixer {
         }
         let mut sequencer = Sequencer::with_factories(data, registry)?;
         if let Some(configure) = configure {
-            configure(&mut SequencerAccess {
-                sequencer: &mut sequencer,
-                started: false,
-                output_frame: scheduled.unwrap_or(self.output_frame),
-            })
+            configure(&mut SequencerAccess::new(
+                &mut sequencer,
+                false,
+                scheduled.unwrap_or(self.output_frame),
+            ))
             .map_err(|error| error.to_string())?;
         }
         let channel = self

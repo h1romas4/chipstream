@@ -19,9 +19,10 @@ pub type SequencerOperationResult = Result<(), Box<dyn Error>>;
 /// methods. Rendering and seeking remain under the plugin's control. Filters
 /// and callbacks also run on the shared worker; they must not block or panic.
 pub struct SequencerAccess<'a> {
-    pub(crate) sequencer: &'a mut Sequencer,
-    pub(crate) started: bool,
-    pub(crate) output_frame: u32,
+    sequencer: &'a mut Sequencer,
+    started: bool,
+    output_frame: u32,
+    modified: bool,
 }
 
 /// A sequencer operation cannot be performed at the current playback stage.
@@ -37,6 +38,28 @@ impl fmt::Display for SequencerAlreadyStarted {
 impl Error for SequencerAlreadyStarted {}
 
 impl SequencerAccess<'_> {
+    pub(crate) fn new(
+        sequencer: &mut Sequencer,
+        started: bool,
+        output_frame: u32,
+    ) -> SequencerAccess<'_> {
+        SequencerAccess {
+            sequencer,
+            started,
+            output_frame,
+            modified: false,
+        }
+    }
+
+    pub(crate) fn modified(&self) -> bool {
+        self.modified
+    }
+
+    fn sequencer_mut(&mut self) -> &mut Sequencer {
+        self.modified = true;
+        self.sequencer
+    }
+
     /// Mixer output frame at which this operation is applied.
     ///
     /// During `play_configured`, this is the first frame of the song on the
@@ -65,7 +88,7 @@ impl SequencerAccess<'_> {
     /// registers already written. Native output-mask chips additionally require
     /// a muted backend factory configured before the sequencer is created.
     pub fn set_channel_mute(&mut self, policy: Option<Arc<dyn ChannelMutePolicy>>) {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.set_channel_mute(policy),
             Sequencer::Mdx(player) => player.set_channel_mute(policy),
             #[cfg(feature = "xgm")]
@@ -82,7 +105,7 @@ impl SequencerAccess<'_> {
         instance: Instance,
         gain: f32,
     ) -> SequencerOperationResult {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.set_chip_gain(chip, instance, gain)?,
             Sequencer::Mdx(player) => player.set_chip_gain(chip, instance, gain)?,
             #[cfg(feature = "xgm")]
@@ -116,7 +139,7 @@ impl SequencerAccess<'_> {
         instance: Instance,
         gains: &[f32],
     ) -> SequencerOperationResult {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.set_output_gains(chip, instance, gains)?,
             Sequencer::Mdx(player) => player.set_output_gains(chip, instance, gains)?,
             #[cfg(feature = "xgm")]
@@ -135,7 +158,7 @@ impl SequencerAccess<'_> {
         output: usize,
         pan: Option<f32>,
     ) -> SequencerOperationResult {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.set_output_pan(chip, instance, output, pan)?,
             Sequencer::Mdx(player) => player.set_output_pan(chip, instance, output, pan)?,
             #[cfg(feature = "xgm")]
@@ -158,7 +181,7 @@ impl SequencerAccess<'_> {
         output: usize,
         effect: T,
     ) -> Result<EffectId<T>, Box<dyn Error>> {
-        Ok(match self.sequencer {
+        Ok(match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.add_output_effect(chip, instance, output, effect)?,
             Sequencer::Mdx(player) => player.add_output_effect(chip, instance, output, effect)?,
             #[cfg(feature = "xgm")]
@@ -175,7 +198,7 @@ impl SequencerAccess<'_> {
         instance: Instance,
         outputs: &[usize],
     ) -> Result<OutputGroupId, Box<dyn Error>> {
-        Ok(match self.sequencer {
+        Ok(match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.create_output_group(chip, instance, outputs)?,
             Sequencer::Mdx(player) => player.create_output_group(chip, instance, outputs)?,
             #[cfg(feature = "xgm")]
@@ -187,7 +210,7 @@ impl SequencerAccess<'_> {
 
     /// Remove an output group and its effects.
     pub fn remove_output_group(&mut self, group: &OutputGroupId) -> SequencerOperationResult {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.remove_output_group(group)?,
             Sequencer::Mdx(player) => player.remove_output_group(group)?,
             #[cfg(feature = "xgm")]
@@ -208,7 +231,7 @@ impl SequencerAccess<'_> {
         group: &OutputGroupId,
         effect: T,
     ) -> Result<EffectId<T>, Box<dyn Error>> {
-        Ok(match self.sequencer {
+        Ok(match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.add_group_effect(group, effect)?,
             Sequencer::Mdx(player) => player.add_group_effect(group, effect)?,
             #[cfg(feature = "xgm")]
@@ -222,7 +245,7 @@ impl SequencerAccess<'_> {
     ///
     /// Changes affect newly captured PCM, not queued audio or resampler history.
     pub fn effect_mut<T: 'static>(&mut self, id: &EffectId<T>) -> Result<&mut T, Box<dyn Error>> {
-        Ok(match self.sequencer {
+        Ok(match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.effect_mut(id)?,
             Sequencer::Mdx(player) => player.effect_mut(id)?,
             #[cfg(feature = "xgm")]
@@ -234,7 +257,7 @@ impl SequencerAccess<'_> {
 
     /// Remove an installed effect.
     pub fn remove_effect<T>(&mut self, id: &EffectId<T>) -> SequencerOperationResult {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.remove_effect(id)?,
             Sequencer::Mdx(player) => player.remove_effect(id)?,
             #[cfg(feature = "xgm")]
@@ -251,7 +274,7 @@ impl SequencerAccess<'_> {
         id: &EffectId<T>,
         position: usize,
     ) -> SequencerOperationResult {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.move_effect(id, position)?,
             Sequencer::Mdx(player) => player.move_effect(id, position)?,
             #[cfg(feature = "xgm")]
@@ -273,7 +296,7 @@ impl SequencerAccess<'_> {
         C: VgmWriteCallbackTarget,
         F: FnMut(Instance, C, usize) -> C + 'static,
     {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.filter_write(filter),
             Sequencer::Mdx(player) => player.filter_write(filter),
             #[cfg(feature = "xgm")]
@@ -294,7 +317,7 @@ impl SequencerAccess<'_> {
         if self.started {
             return Err(SequencerAlreadyStarted);
         }
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.on_write(callback),
             Sequencer::Mdx(player) => player.on_write(callback),
             #[cfg(feature = "xgm")]
@@ -314,7 +337,7 @@ impl SequencerAccess<'_> {
         if self.started {
             return Err(SequencerAlreadyStarted);
         }
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.on_state_change::<C, F>(callback),
             Sequencer::Mdx(player) => player.on_state_change::<C, F>(callback),
             #[cfg(feature = "xgm")]
@@ -334,7 +357,7 @@ impl SequencerAccess<'_> {
         if self.started {
             return Err(SequencerAlreadyStarted.into());
         }
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.track_state::<S>(instance, clock)?,
             Sequencer::Mdx(player) => player.track_state::<S>(instance, clock)?,
             #[cfg(feature = "xgm")]
@@ -352,7 +375,7 @@ impl SequencerAccess<'_> {
         if self.started {
             return Err(SequencerAlreadyStarted);
         }
-        Ok(match self.sequencer {
+        Ok(match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.track_state_with_voice_clocks::<S>(),
             Sequencer::Mdx(player) => player.track_state_with_voice_clocks::<S>(),
             #[cfg(feature = "xgm")]
@@ -364,7 +387,7 @@ impl SequencerAccess<'_> {
 
     /// Report and clear whether state-only callbacks were dropped.
     pub fn take_state_event_overflow(&mut self) -> bool {
-        match self.sequencer {
+        match self.sequencer_mut() {
             Sequencer::Vgm(player) => player.take_state_event_overflow(),
             Sequencer::Mdx(player) => player.take_state_event_overflow(),
             #[cfg(feature = "xgm")]

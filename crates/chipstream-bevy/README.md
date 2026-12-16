@@ -319,13 +319,17 @@ position. These are render frames, not device playback timestamps.
 The song must reach its end: an infinite embedded loop never restarts, while a
 song with no audio frames produces an error. When supported, the initial
 sequencer state is checkpointed and restored at each restart. If checkpointing
-or restoration is unavailable, or after a `with_sequencer` operation, the next
-restart constructs a fresh sequencer using the song's options and default
+or restoration is unavailable, or after a mutating `with_sequencer` operation,
+the next restart constructs a fresh sequencer using the song's options and default
 factories. Both restoration and reconstruction run on the shared render Worker,
 can allocate or delay other playback, and may cause an output underrun. The
 checkpoint also uses additional memory. Changes made with `with_sequencer`
 apply only to the current iteration; custom factories and per-iteration
-configuration are not supported by this method.
+configuration are not supported by this method. Read-only `with_sequencer`
+operations preserve the checkpoint, including when they return an error.
+Methods that request mutable access to the underlying sequencer invalidate it,
+including `effect_mut` even if the effect is not changed. An operation that
+returns an error after requesting mutable access also invalidates it.
 
 ### Consecutive playback
 
