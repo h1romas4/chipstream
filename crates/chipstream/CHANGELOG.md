@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.0
 
 - Add `StereoMatrix::convert_into` and `StereoBlock::into_frames` to reuse
   frame buffers across stereo conversions.
