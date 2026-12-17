@@ -22,7 +22,7 @@ nddrv
 
 Alternatively, download a prebuilt binary for Linux, Windows, or macOS from the [GitHub Releases](https://github.com/h1romas4/chipstream/releases) page.
 
-### chipstream-bevy (WIP)
+### chipstream-bevy
 
 ChipStream Player is a web-based music player built with the
 [Bevy game engine](https://bevy.org/) and `chipstream-bevy`.
@@ -105,9 +105,9 @@ Options:
 | Crate | Type | Description | Documentation | crates.io |
 | --- | --- | --- | --- | --- |
 | `chipstream` | `lib` | Sound-chip emulation and device-independent VGM, MDX, XGM v1, and S98 playback. | [README](crates/chipstream/README.md) | [0.8.0](https://crates.io/crates/chipstream) |
-| `chipstream-bevy` | `lib` | [Bevy game engine](https://bevy.org/) integration for chipstream playback, mixing, and sound effects. | [README](crates/chipstream-bevy/README.md) | 🚧 WIP |
+| `chipstream-bevy` | `lib` | [Bevy game engine](https://bevy.org/) integration for chipstream playback, mixing, and sound effects. | [README](crates/chipstream-bevy/README.md) | [0.1.0](https://crates.io/crates/chipstream-bevy) |
 | `chipstream-ndsif` | `lib` | NDSIF hardware adapters and routing for chipstream. | [README](crates/chipstream-ndsif/README.md) | [0.8.0](https://crates.io/crates/chipstream-ndsif) |
-| `chipstream-gstreamer` | `plugin` | GStreamer source for VGM, MDX, and XGM v1 playback through chipstream. | [README](crates/chipstream-gstreamer/README.md) | - |
+| `chipstream-gstreamer` | `plugin` | GStreamer source for VGM, MDX, XGM v1, and S98 playback through chipstream. | [README](crates/chipstream-gstreamer/README.md) | - |
 | `cstools` | `bin` | VGM/VGZ, MDX, MML, XGM/XGZ, and S98 player using chipstream. | [README](crates/cstools/README.md) | - |
 | `nddrv` | `bin` | Desktop VGM/VGZ, MDX, XGM/XGZ, and S98 library and player using GPUI Kit. | [README](crates/nddrv/README.md) | - |
 | `mmlx` | `lib` | MML parser and compiler; currently supports MXDRV MML input and MDX output. | [README](crates/mmlx/README.md) | [0.7.0](https://crates.io/crates/mmlx) |
@@ -119,7 +119,7 @@ Options:
 
 ### Related Repositories
 
-| Crate | Type | Description | Documentation | crates.io |
+| Project | Type | Description | Documentation | crates.io |
 | --- | --- | --- | --- | --- |
 | [ymfm-sys](https://github.com/h1romas4/ymfm-sys) | `lib` | Rust bindings to the ymfm Yamaha sound-chip emulation library. | [README](https://github.com/h1romas4/ymfm-sys#readme) | [0.6.0](https://crates.io/crates/ymfm-sys) |
 | [mmlx-lsp](https://github.com/h1romas4/mmlx-lsp) | `tool` | MML language support for VS Code and Helix. | [README](https://github.com/h1romas4/mmlx-lsp#readme) | - |
