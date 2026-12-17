@@ -1,6 +1,6 @@
 //! Play a VGM with a loop count and fade duration.
 //!
-//! `cargo run -p chipstream-bevy --example vgm_playback_options -- song.vgm`
+//! `cargo run --release -p chipstream-bevy --example vgm_playback_options -- song.vgm`
 //! Use a VGM with a loop point to hear the configured loop and fade.
 
 use std::{error::Error, fs, num::NonZeroUsize, time::Duration};

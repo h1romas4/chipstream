@@ -1,6 +1,6 @@
 //! Play two VGM songs and two effects through the plugin.
 //!
-//! `cargo run -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm [--sync]`
+//! `cargo run --release -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm [--sync]`
 //!
 //! `--sync` enables experimental decoder-clock speed correction, which changes
 //! pitch and does not guarantee synchronization with the audio device.

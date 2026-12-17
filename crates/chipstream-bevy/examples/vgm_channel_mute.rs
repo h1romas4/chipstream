@@ -1,6 +1,6 @@
 //! Toggle a YM2151 channel's key-on filter through the sequencer API.
 //!
-//! `cargo run -p chipstream-bevy --example vgm_channel_mute -- song.vgm`
+//! `cargo run --release -p chipstream-bevy --example vgm_channel_mute -- song.vgm`
 //! Channel 1 is muted after two seconds and unmuted after four seconds.
 //! Changes affect the next key-on, not notes already playing or queued PCM.
 

@@ -1,12 +1,13 @@
 //! Play the bundled YM2151 song with a 3D piano roll.
 //!
-//! `cargo run -p chipstream-bevy --example piano_roll`
+//! `cargo run --release -p chipstream-bevy --example piano_roll`
 //! Left-click the window to pause or resume playback.
 //! Press any key to play a tap sound.
 
-use std::{cell::RefCell, collections::VecDeque, error::Error, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, error::Error, num::NonZeroUsize, rc::Rc};
 
 use bevy::{
+    diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     light::{CascadeShadowConfigBuilder, NotShadowCaster},
     post_process::bloom::{Bloom, BloomPrefilter},
     prelude::*,
@@ -19,8 +20,8 @@ use bevy::{
 use chipstream::sequencer::measure_vgm_duration_frames;
 use chipstream_bevy::{
     Chip, ChipRegisterWrite, ChipSong, Chipstream, ChipstreamPlugin, EffectChannel,
-    EffectOperation, PlaybackClock, PlaybackEvent, SongChannel, SongOperation, VgmSequencerOptions,
-    frame_difference,
+    EffectOperation, NativeOutputConfig, PlaybackClock, PlaybackEvent, SongChannel, SongOperation,
+    VgmSequencerOptions, frame_difference,
 };
 use soundlog::{
     chip::{Ym2151Spec, event::StateEvent},
@@ -40,6 +41,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .init_resource::<RollClock>()
         .init_resource::<InitialRender>()
         .add_plugins(DefaultPlugins)
+        .add_plugins(FrameTimeDiagnosticsPlugin::default())
+        // A larger queue reduces underruns, at the cost of control latency.
+        .insert_resource(NativeOutputConfig {
+            buffer_blocks: NonZeroUsize::new(16).expect("16 is nonzero"),
+        })
         .add_plugins(ChipstreamPlugin)
         .add_systems(Startup, (setup, setup_tap_sound))
         .add_systems(
@@ -50,6 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 repeat_playback,
                 play_tap_sound,
                 animate,
+                update_diagnostics,
             )
                 .chain(),
         );
@@ -319,7 +326,45 @@ struct NoteMaterials {
     active: Vec<Handle<StandardMaterial>>,
 }
 
-/// Spawn the camera, lighting, keyboard, grid, and one entity per note.
+/// Identifies the on-screen frame and audio diagnostics.
+#[derive(Component)]
+struct DiagnosticsText;
+
+/// Refresh smoothed frame metrics and decoder statistics four times per second.
+fn update_diagnostics(
+    diagnostics: Res<DiagnosticsStore>,
+    clock: Res<PlaybackClock>,
+    time: Res<Time<Real>>,
+    mut last_update: Local<f64>,
+    mut text: Single<&mut Text, With<DiagnosticsText>>,
+) {
+    if time.elapsed_secs_f64() - *last_update < 0.25 {
+        return;
+    }
+    *last_update = time.elapsed_secs_f64();
+    let fps = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|value| value.smoothed())
+        .map_or_else(|| "--".to_owned(), |value| format!("{value:.1}"));
+    let frame_time = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .and_then(|value| value.smoothed())
+        .map_or_else(|| "--".to_owned(), |value| format!("{value:.1}"));
+    let audio = clock.observation().map_or_else(
+        || "Buffer  -- ms\nUnderrun  -- frames".to_owned(),
+        |observation| {
+            let buffer_ms =
+                f64::from(observation.rendered_ahead) * 1000.0 / f64::from(clock.sample_rate());
+            format!(
+                "Buffer  {buffer_ms:.1} ms\nUnderrun  {} frames",
+                observation.underrun_frames
+            )
+        },
+    );
+    **text = Text::new(format!("FPS  {fps}\nFrame  {frame_time} ms\n{audio}"));
+}
+
+/// Spawn the camera, lighting, keyboard, grid, notes, and diagnostics.
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -457,6 +502,22 @@ fn setup(
         ));
     }
     commands.insert_resource(NoteMaterials { normal, active });
+    commands.spawn((
+        Text::new("FPS  --\nFrame  -- ms\nBuffer  -- ms\nUnderrun  -- frames"),
+        TextFont {
+            font_size: FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(Color::srgba(0.7, 0.85, 0.9, 0.85)),
+        TextLayout::justify(Justify::Right),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(12),
+            right: px(16),
+            ..default()
+        },
+        DiagnosticsText,
+    ));
 }
 
 /// Create a YM2151 effect channel independent of the song.

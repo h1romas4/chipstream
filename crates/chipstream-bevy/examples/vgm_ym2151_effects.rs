@@ -1,6 +1,6 @@
 //! Play a VGM and two independent effects using the plugin.
 //!
-//! `cargo run -p chipstream-bevy --example vgm_ym2151_effects -- song.vgm`
+//! `cargo run --release -p chipstream-bevy --example vgm_ym2151_effects -- song.vgm`
 //! Press Ctrl-C to exit.
 
 use std::{error::Error, fs, num::NonZeroUsize};

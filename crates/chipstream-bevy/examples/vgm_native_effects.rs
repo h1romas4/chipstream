@@ -1,6 +1,6 @@
 //! Control native output and stereo group effects on a YM2151 VGM.
 //!
-//! `cargo run -p chipstream-bevy --example vgm_native_effects -- song.vgm`
+//! `cargo run --release -p chipstream-bevy --example vgm_native_effects -- song.vgm`
 //! Use a song longer than four seconds to hear both balance changes.
 
 use std::{

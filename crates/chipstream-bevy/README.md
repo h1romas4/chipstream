@@ -171,7 +171,7 @@ Register `load_song` at startup and `play_when_loaded` and an event-draining
 system during updates, as in the complete example:
 
 ```sh
-cargo run -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx
+cargo run --release -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx
 ```
 
 Paths are relative to the Bevy `assets` directory, unless a named asset source
@@ -921,48 +921,49 @@ are filesystem paths; the MDX path is relative to Bevy's asset directory.
 
 - [`piano_roll`](examples/piano_roll.rs): Display a 3D piano roll and repeat the
     bundled VGM with 20 seconds between plays. Left-click to pause or resume, and
-    press any key for a tap sound.
+    press any key for a tap sound. The overlay shows FPS, frame time, queued
+    audio, and cumulative decoder underruns.
 
-    `cargo run -p chipstream-bevy --example piano_roll`
+    `cargo run --release -p chipstream-bevy --example piano_roll`
 - [`vgm_streaming`](examples/vgm_streaming.rs): Stream VGM; add `--render-only`
     for device-free rendering.
 
-    `cargo run -p chipstream-bevy --example vgm_streaming -- song.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_streaming -- song.vgm`
 - [`vgm_playback_options`](examples/vgm_playback_options.rs): Play a looping VGM
     twice and fade out after the final loop boundary.
 
-    `cargo run -p chipstream-bevy --example vgm_playback_options -- song.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_playback_options -- song.vgm`
 - [`mdx_asset_loading`](examples/mdx_asset_loading.rs): Load MDX and its
     referenced PDX.
 
-    `cargo run -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx`
+    `cargo run --release -p chipstream-bevy --features mdx --example mdx_asset_loading -- music/song.mdx`
 - [`vgm_channel_mute`](examples/vgm_channel_mute.rs): Change a YM2151 key-on
     filter during playback.
 
-    `cargo run -p chipstream-bevy --example vgm_channel_mute -- song.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_channel_mute -- song.vgm`
 - [`vgm_native_effects`](examples/vgm_native_effects.rs): Configure native
     output and stereo group effects.
 
-    `cargo run -p chipstream-bevy --example vgm_native_effects -- song.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_native_effects -- song.vgm`
 - [`vgm_ym2151_effects`](examples/vgm_ym2151_effects.rs): Play a song and
     independent YM2151 effects.
 
-    `cargo run -p chipstream-bevy --example vgm_ym2151_effects -- song.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_ym2151_effects -- song.vgm`
 - [`vgm_live_crossfade`](examples/vgm_live_crossfade.rs): Crossfade, schedule
     effects, and observe the clock; optional `--sync`.
 
-    `cargo run -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_live_crossfade -- first.vgm second.vgm`
 - [`vgm_offline_crossfade`](examples/vgm_offline_crossfade.rs): Offline mixing
     with the underlying chipstream mixer, not the plugin; optional `--render-only`.
 
-    `cargo run -p chipstream-bevy --example vgm_offline_crossfade -- first.vgm second.vgm`
+    `cargo run --release -p chipstream-bevy --example vgm_offline_crossfade -- first.vgm second.vgm`
 
 The real-time examples configure a 16-block native output queue to reduce
 underruns. This increases control latency compared with the plugin's default
 four-block queue. The offline crossfade example does not use this queue.
 
-For faster native development playback, add `--profile bevy-dev` to
-`cargo run`. This optimizes workspace code at level 1 and external dependencies
+For faster native development builds, replace `--release` with
+`--profile bevy-dev`. This optimizes workspace code at level 1 and external dependencies
 at level 3. The opt-in `bevy-dist` profile uses full optimization, LTO, one
 codegen unit, and stripped symbols.
 
