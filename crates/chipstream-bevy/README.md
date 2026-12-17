@@ -25,12 +25,12 @@ and browser output uses an AudioWorklet.
 
 ### Native
 
-Use Bevy 0.20.1. For an application whose manifest is at the repository root:
+Use Bevy 0.20.1:
 
 ```toml
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_audio"] }
-chipstream-bevy = { path = "crates/chipstream-bevy" }
+chipstream-bevy = "0.1.0"
 ```
 
 Add [`ChipstreamPlugin`] after Bevy's asset and audio plugins. This example
@@ -85,7 +85,7 @@ conflict with the AudioWorklet backend.
 ```toml
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
-chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
+chipstream-bevy = "0.1.0"
 ```
 
 Insert a [`WebAudio`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
@@ -1206,12 +1206,12 @@ VGM support and YMFM chips are available without additional features. Other
 | `ymz280b` | Yamaha YMZ280B |
 
 Enable the desired features through a direct dependency on `chipstream` from
-the same source as `chipstream-bevy`. For example, with sibling checkouts:
+the same source as `chipstream-bevy`. For example, from crates.io:
 
 ```toml
 [dependencies]
-chipstream-bevy = { path = "../chipstream/crates/chipstream-bevy" }
-chipstream = { path = "../chipstream/crates/chipstream", features = ["sn76496"] }
+chipstream-bevy = "0.1.0"
+chipstream = { version = "0.8.0", features = ["sn76496"] }
 ```
 
 Cargo unifies these dependency features for song playback. To use an optional

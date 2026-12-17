@@ -1700,11 +1700,11 @@ mod tests {
 
     use crate::effect::tests as beep;
 
-    const VGM: &[u8] = include_bytes!("../../chipstream/assets/vgm/ym2151_a4.vgm");
+    const VGM: &[u8] = include_bytes!("../assets/vgm/ym2151_a4.vgm");
     #[cfg(feature = "mdx")]
-    const MDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.mdx");
+    const MDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.mdx");
     #[cfg(feature = "mdx")]
-    const PDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.pdx");
+    const PDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.pdx");
 
     #[test]
     fn worker_events_are_broadcast_to_independent_bevy_readers() {

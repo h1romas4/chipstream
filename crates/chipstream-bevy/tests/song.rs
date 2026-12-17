@@ -16,7 +16,7 @@ use chipstream_bevy::{ChipSong, ChipstreamPlugin};
 use soundlog::mdx::command::MdxVolumeUp;
 use soundlog::mdx::document::MdxBuilder;
 
-const PDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.pdx");
+const PDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.pdx");
 
 struct TestReader(MemoryAssetReader);
 

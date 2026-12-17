@@ -10,7 +10,7 @@ fn plugin_registers_vgm_loader_and_audio_controls() {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin {
-            file_path: format!("{}/../chipstream/assets", env!("CARGO_MANIFEST_DIR")),
+            file_path: format!("{}/assets", env!("CARGO_MANIFEST_DIR")),
             ..Default::default()
         },
         AudioPlugin::default(),

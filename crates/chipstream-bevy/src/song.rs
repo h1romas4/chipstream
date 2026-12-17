@@ -374,9 +374,9 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     #[cfg(feature = "mdx")]
-    const MDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.mdx");
+    const MDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.mdx");
     #[cfg(feature = "mdx")]
-    const PDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.pdx");
+    const PDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.pdx");
 
     #[cfg(feature = "xgm")]
     pub(crate) fn xgm_fixture() -> Vec<u8> {
@@ -688,7 +688,7 @@ mod processed_tests {
     use bevy::ecs::error::BevyError;
     use bevy::tasks::BoxedFuture;
 
-    const PDX: &[u8] = include_bytes!("../../chipstream/assets/mdx/mdx_fm_loop.pdx");
+    const PDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.pdx");
 
     struct TestLog;
 
