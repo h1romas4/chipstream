@@ -38,7 +38,7 @@ pub struct SequencerAlreadyStarted;
 impl fmt::Display for SequencerAlreadyStarted {
     /// Describe why setup-only operations are unavailable.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("state tracking and callbacks must be configured before rendering")
+        f.write_str("setup-only operations must be configured before rendering")
     }
 }
 
@@ -91,6 +91,29 @@ impl SequencerAccess<'_> {
             #[cfg(feature = "s98")]
             Sequencer::S98(player) => player.chip_instances().collect(),
         }
+    }
+
+    /// Supply the unbundled YM2608 rhythm ROM for a VGM chip before rendering.
+    ///
+    /// Returns an error for an empty ROM, an absent chip, a non-VGM song, or
+    /// an operation performed after rendering has started.
+    pub fn set_ym2608_rhythm_rom(
+        &mut self,
+        instance: Instance,
+        data: &[u8],
+    ) -> SequencerOperationResult {
+        if self.started {
+            return Err(SequencerAlreadyStarted.into());
+        }
+        if data.is_empty() {
+            return Err("YM2608 rhythm ROM is empty".into());
+        }
+        match self.sequencer_mut() {
+            Sequencer::Vgm(player) => player.set_ym2608_rhythm_rom(instance, data)?,
+            #[cfg(any(feature = "mdx", feature = "xgm", feature = "s98"))]
+            _ => return Err("YM2608 rhythm ROM is supported only for VGM songs".into()),
+        }
+        Ok(())
     }
 
     /// Install or clear the channel-mute write stage.

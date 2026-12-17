@@ -286,6 +286,11 @@ With MDX's default `Through` ADPCM mode, embedded fadeout does not attenuate
 legacy ADPCM; use `Resample` or `Lpf` to fade it. [`play_repeating`](Chipstream::play_repeating)
 restarts a finished song, but is separate from embedded looping and fadeout.
 
+For VGM songs using YM2608 rhythm instruments, supply the unbundled ROM with
+[`SequencerAccess::set_ym2608_rhythm_rom`] in a `play_configured` or
+`schedule_configured` setup callback, before rendering starts. Configure each
+YM2608 instance separately; the ROM is not distributed with this crate.
+
 ## Playback API
 
 The plugin inserts a [`Chipstream`] resource. [`play`](Chipstream::play)

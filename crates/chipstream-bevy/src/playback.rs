@@ -3566,6 +3566,104 @@ mod tests {
         assert!(peaks[1] < 0.00001);
     }
 
+    #[test]
+    fn ym2608_rhythm_rom_is_applied_before_immediate_and_scheduled_playback() {
+        use soundlog::chip::Ym2608Spec;
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        for instance in [Instance::Primary, Instance::Secondary] {
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(Chip::Ym2608, Instance::Primary, 8_000_000);
+            if instance == Instance::Secondary {
+                builder.register_chip(Chip::Ym2608, Instance::Secondary, 8_000_000);
+            }
+            for (register, value) in [(0x11, 0x3f), (0x18, 0xdf), (0x10, 0x01)] {
+                builder.add_chip_write(
+                    instance,
+                    Ym2608Spec {
+                        port: 0,
+                        register,
+                        value,
+                    },
+                );
+            }
+            builder.add_vgm_command(WaitSamples(4410));
+            let data: Vec<u8> = builder.finalize().try_into().unwrap();
+            for scheduled in [false, true] {
+                let mut mixer = Mixer::new().unwrap();
+                let id = SongChannel(0);
+                let data = ChipSong::vgm(data.clone()).0;
+                let configure: SequencerOperation =
+                    Box::new(move |access| access.set_ym2608_rhythm_rom(instance, &[0x77; 8192]));
+                let command = if scheduled {
+                    Command::ScheduleWithFactories(
+                        id,
+                        data,
+                        1.0,
+                        CHUNK as u32,
+                        Box::new(|_| {}),
+                        configure,
+                    )
+                } else {
+                    Command::StartConfigured(id, data, 1.0, configure)
+                };
+                mixer.apply(command).unwrap();
+                let mut peak = 0.0_f32;
+                for block in 0..24 {
+                    for sample in mixer.render().unwrap().0.frames().iter().flatten() {
+                        peak = peak.max(sample.abs());
+                    }
+                    if block == 2 {
+                        let result = mixer.apply(Command::SequencerOperation(
+                            id,
+                            SequencerOperationId(0),
+                            Box::new(move |access| {
+                                access.set_ym2608_rhythm_rom(instance, &[0x77; 8192])
+                            }),
+                        ));
+                        assert!(
+                            matches!(result, Ok(PlaybackEvent::SequencerOperationFinished { result: Err(message), .. }) if message.contains("before rendering"))
+                        );
+                    }
+                }
+                assert!(
+                    peak > 0.001,
+                    "silent for {instance:?}, scheduled={scheduled}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ym2608_rhythm_rom_rejects_empty_data_and_missing_chip() {
+        let mut sequencer = Sequencer::new(ChipSong::vgm(VGM).0).unwrap();
+        let mut access = SequencerAccess::new(&mut sequencer, false, 0);
+        assert!(
+            access
+                .set_ym2608_rhythm_rom(Instance::Primary, &[])
+                .is_err()
+        );
+        assert!(
+            access
+                .set_ym2608_rhythm_rom(Instance::Primary, &[0x77])
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "mdx")]
+    #[test]
+    fn ym2608_rhythm_rom_rejects_non_vgm_songs() {
+        let mut sequencer = Sequencer::new(ChipSong::mdx(MDX, None).0).unwrap();
+        let mut access = SequencerAccess::new(&mut sequencer, false, 0);
+        assert!(
+            access
+                .set_ym2608_rhythm_rom(Instance::Primary, &[0x77])
+                .unwrap_err()
+                .to_string()
+                .contains("only for VGM")
+        );
+    }
+
     #[cfg(feature = "mdx")]
     #[test]
     fn worker_controls_native_and_group_effects_for_vgm_and_mdx() {
