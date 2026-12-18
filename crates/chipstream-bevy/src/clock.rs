@@ -40,6 +40,7 @@ struct ClockObserver {
 ///
 /// Counters wrap at `u32::MAX`. Drift is meaningful within half that range.
 /// Decoder consumption is not a hardware playback timestamp.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct ClockObservation {
     /// Expected frames since the first observed decoder output.

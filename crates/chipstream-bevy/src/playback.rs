@@ -38,6 +38,7 @@ pub struct SongChannel(
 );
 
 /// A song's state on the render worker.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SongPlaybackState {
     /// The song is prepared but its scheduled start has not been rendered.
@@ -63,6 +64,7 @@ pub struct SequencerOperationId(
 );
 
 /// A song command that can fail asynchronously.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SongOperation {
     /// Start a song, including any initial configuration.
@@ -89,6 +91,20 @@ pub enum SongOperation {
 }
 
 /// An independent effect command that can fail asynchronously.
+///
+/// Matches must include a wildcard arm for future operation kinds.
+///
+/// ```compile_fail
+/// use chipstream_bevy::EffectOperation;
+/// fn describe(operation: EffectOperation) {
+///     match operation {
+///         EffectOperation::Create | EffectOperation::Write |
+///         EffectOperation::ReplaceWrites | EffectOperation::SetGain |
+///         EffectOperation::Stop => (),
+///     }
+/// }
+/// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectOperation {
     /// Create an effect chip.
@@ -104,6 +120,7 @@ pub enum EffectOperation {
 }
 
 /// An immediate control error.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {
     /// Gain must be finite and nonnegative.
@@ -136,6 +153,7 @@ impl Error for ControlError {}
 /// Events describe rendering, not the time at which audio reaches a device.
 /// Error operation kinds distinguish commands, not individual invocations;
 /// repeated commands of the same kind do not have unique identifiers.
+#[non_exhaustive]
 #[derive(Debug, Message)]
 pub enum PlaybackEvent {
     /// An immediate song was initialized, or a scheduled song began rendering.
