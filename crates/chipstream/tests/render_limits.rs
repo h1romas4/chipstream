@@ -1,5 +1,6 @@
 use chipstream::sequencer::{
-    Chip, Instance, VgmRenderLimits, VgmRenderResource, VgmSequencer, VgmSequencerError,
+    Chip, ChipFactoryRegistry, Instance, VgmRenderLimits, VgmRenderResource, VgmSequencer,
+    VgmSequencerError,
 };
 use soundlog::vgm::{VgmBuilder, command::WaitSamples};
 
@@ -165,6 +166,80 @@ fn seeking_uses_render_limits_and_fails_the_sequencer() {
         player.render(),
         Err(VgmSequencerError::StreamFailed)
     ));
+}
+
+#[test]
+fn factory_backend_is_checked_before_generating_samples() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use chipstream::chip::{ChipError, ChipRegisterWrite, SoundChip};
+
+    struct FastBackend {
+        clock: u32,
+        calls: Rc<Cell<usize>>,
+    }
+
+    impl SoundChip for FastBackend {
+        fn chip_type(&self) -> &Chip {
+            &Chip::Ym2151
+        }
+        fn clock(&self) -> u32 {
+            self.clock
+        }
+        fn sample_rate(&self) -> u32 {
+            10_000_000
+        }
+        fn channels(&self) -> usize {
+            2
+        }
+        fn apply_register_write(&mut self, _: ChipRegisterWrite) -> Result<(), ChipError> {
+            Ok(())
+        }
+        fn generate(&mut self, _: &mut [i32]) -> Result<(), ChipError> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(())
+        }
+        fn reset(&mut self) {}
+    }
+
+    let calls = Rc::new(Cell::new(0));
+    let observed = Rc::clone(&calls);
+    let mut factories = ChipFactoryRegistry::new();
+    factories.register(Chip::Ym2151, move |config| {
+        Ok(Box::new(FastBackend {
+            clock: config.clock(),
+            calls: Rc::clone(&observed),
+        }))
+    });
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2151, Instance::Primary, 3_579_545);
+    builder.add_vgm_command(WaitSamples(1000));
+    let mut player = VgmSequencer::new_with_factories(
+        builder.finalize(),
+        48_000,
+        256,
+        Default::default(),
+        factories,
+    )
+    .unwrap();
+    player
+        .set_render_limits(VgmRenderLimits {
+            max_native_samples_per_capture: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        player.render(),
+        Err(VgmSequencerError::ResourceLimitExceeded {
+            resource: VgmRenderResource::NativeSamplesPerCapture,
+            limit: 100,
+            attempted,
+            chip: Chip::Ym2151,
+            ..
+        }) if attempted > 100
+    ));
+    assert_eq!(calls.get(), 0);
 }
 
 #[cfg(all(feature = "gb_dmg", feature = "nes_apu"))]
