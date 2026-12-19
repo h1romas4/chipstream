@@ -40,6 +40,30 @@ include extra-header clocks, runtime clock changes, non-VGM formats, or
 representative overclocked material; some supported chips are absent entirely.
 Use additional content and workload measurements before selecting defaults.
 
+An additional collection contained 3,671 readable VGM headers. In particular,
+it contained C140 clocks of 21,333-44,100 and K054539 clocks of 48,000: these
+are legacy sample-rate representations, not effective input clocks. Of the
+extra headers examined in that collection, none declared clock overrides.
+This survey did not scan runtime clock changes or establish safe upper bounds.
+
+### Synthetic render measurements
+
+On an x86-64 development machine, a release build rendered 20 blocks of 256
+frames at 48 kHz, using one VGM voice. The table shows median render time in
+milliseconds over three separate runs; construction is excluded. GB, NES, and
+HuC6280 used a simple active channel, while YM2151 had no key-on writes.
+
+| Chip | Base clock (Hz) | Base | 4x base | 16x base |
+| --- | ---: | ---: | ---: | ---: |
+| GB DMG | 4,194,304 | 12.1 | 25.9 | 74.1 |
+| NES APU | 1,789,773 | 9.7 | 14.9 | 22.6 |
+| HuC6280 | 3,579,545 | 18.0 | 68.9 | 282.1 |
+| YM2151 | 3,579,545 | 6.4 | 10.2 | 18.8 |
+
+These are not worst-case or real-time guarantees: measurements varied between
+runs, and the test did not cover all chips, complex writes, multiple voices,
+or memory usage. Clock limits alone cannot bound the aggregate workload.
+
 ### Remaining work
 
 - Add chip-specific maximum-clock checks where internal work grows with the
