@@ -142,3 +142,103 @@ fn limits_cannot_change_after_rendering_starts() {
         Err(VgmSequencerError::RenderLimitsAfterPlayback)
     ));
 }
+
+#[test]
+fn seeking_uses_render_limits_and_fails_the_sequencer() {
+    let mut player = make_player(&[(Chip::Ym2151, 3_579_545)], 1000);
+    player
+        .set_render_limits(VgmRenderLimits {
+            max_native_samples_per_render: 0,
+            ..Default::default()
+        })
+        .unwrap();
+    let checkpoint = player.checkpoint().unwrap();
+    assert!(matches!(
+        player.seek_to_frame(&checkpoint, 1),
+        Err(VgmSequencerError::ResourceLimitExceeded {
+            resource: VgmRenderResource::NativeSamplesPerRender,
+            limit: 0,
+            ..
+        })
+    ));
+    assert!(matches!(
+        player.render(),
+        Err(VgmSequencerError::StreamFailed)
+    ));
+}
+
+#[cfg(all(feature = "gb_dmg", feature = "nes_apu"))]
+#[test]
+fn fixed_rate_chips_bound_clock_dependent_work() {
+    for (chip, normal_clock) in [(Chip::GbDmg, 4_194_304), (Chip::NesApu, 1_789_773)] {
+        let mut normal = make_player(&[(chip.clone(), normal_clock * 16)], 1000);
+        assert!(normal.render().unwrap().is_some(), "{chip:?}");
+
+        let mut extreme = make_player(&[(chip.clone(), 1_073_741_823)], 1000);
+        assert!(
+            matches!(
+                extreme.render(),
+                Err(VgmSequencerError::ResourceLimitExceeded {
+                    resource: VgmRenderResource::FixedRateClockTicksPerRender,
+                    limit: 4_194_304,
+                    chip: actual,
+                    ..
+                }) if actual == chip
+            ),
+            "{chip:?}"
+        );
+    }
+
+    let mut combined = make_player(&[(Chip::GbDmg, 4_194_304), (Chip::NesApu, 1_789_773)], 1000);
+    combined
+        .set_render_limits(VgmRenderLimits {
+            max_fixed_rate_clock_ticks_per_render: 32_000,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        combined.render(),
+        Err(VgmSequencerError::ResourceLimitExceeded {
+            resource: VgmRenderResource::FixedRateClockTicksPerRender,
+            limit: 32_000,
+            chip: Chip::NesApu,
+            ..
+        })
+    ));
+}
+
+#[cfg(feature = "gb_dmg")]
+#[test]
+fn fixed_rate_clock_tick_limit_is_inclusive() {
+    let make = || {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::GbDmg, Instance::Primary, 4_194_304);
+        builder.add_vgm_command(WaitSamples(1000));
+        VgmSequencer::new(builder.finalize(), 48_000, 1, Default::default()).unwrap()
+    };
+    let ticks = (256_usize * 4_194_304).div_ceil(44_100);
+    let mut exact = make();
+    exact
+        .set_render_limits(VgmRenderLimits {
+            max_fixed_rate_clock_ticks_per_render: ticks,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(exact.render().unwrap().is_some());
+
+    let mut below = make();
+    below
+        .set_render_limits(VgmRenderLimits {
+            max_fixed_rate_clock_ticks_per_render: ticks - 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        below.render(),
+        Err(VgmSequencerError::ResourceLimitExceeded {
+            resource: VgmRenderResource::FixedRateClockTicksPerRender,
+            attempted,
+            ..
+        }) if attempted == ticks
+    ));
+}

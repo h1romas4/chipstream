@@ -79,10 +79,10 @@ or memory usage. Clock limits alone cannot bound the aggregate workload.
   more samples, including dynamic OKIM clocks and ES550x rate changes. Cover
   generator sources and external backends. Conservative pre-scan bounds alone
   should not reject a valid stream without checking actual values.
-- Bound clock-dependent internal chip work, including GB and NES, independently
-  of PCM sample generation. Native sample and queue limits now bound capture
-  allocation and queued PCM across voices during rendering and seeking, but
-  do not bound backend execution time.
+- Review clock-dependent internal work in other chip implementations. Native
+  sample and queue limits bound capture allocation and queued PCM across voices,
+  and a clock-tick budget covers GB and NES, but these do not bound backend
+  execution time.
 - Validate the current finite render defaults against more normal and
   overclocked content. `VgmRenderLimits` is configured after construction and
   before playback; construction itself is not covered.

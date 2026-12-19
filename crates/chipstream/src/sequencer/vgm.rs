@@ -607,6 +607,7 @@ struct RenderBudget {
     limits: VgmRenderLimits,
     queued: usize,
     native_samples: usize,
+    fixed_rate_clock_ticks: usize,
 }
 
 impl RenderBudget {
@@ -934,6 +935,28 @@ impl Voice {
         if frames == 0 || self.route.chip().has_no_audio_output() {
             return Ok(());
         }
+        if matches!(self.chip, Chip::GbDmg | Chip::NesApu) {
+            let chip = self.route.chip();
+            let rate = chip.sample_rate_ratio();
+            if rate.numerator() == 0 {
+                return Err(AudioError::InvalidSampleRate.into());
+            }
+            let ticks = ((frames as u128)
+                * u128::from(chip.clock())
+                * u128::from(rate.denominator().get()))
+            .div_ceil(u128::from(rate.numerator()));
+            let attempted = ticks.saturating_add(budget.fixed_rate_clock_ticks as u128);
+            if attempted > budget.limits.max_fixed_rate_clock_ticks_per_render as u128 {
+                return Err(VgmSequencerError::ResourceLimitExceeded {
+                    resource: VgmRenderResource::FixedRateClockTicksPerRender,
+                    limit: budget.limits.max_fixed_rate_clock_ticks_per_render,
+                    attempted: usize::try_from(attempted).unwrap_or(usize::MAX),
+                    chip: self.chip.clone(),
+                    instance: self.instance,
+                });
+            }
+            budget.fixed_rate_clock_ticks = attempted as usize;
+        }
         let samples = frames
             .checked_mul(self.route.chip().channels())
             .ok_or(VgmSequencerError::DurationOverflow)?;
@@ -1149,11 +1172,12 @@ pub struct VgmSequencerOptions {
 /// Queued-frame limits apply to pending output in chip voices. Native samples
 /// count interleaved channel samples before effects and resampling. Defaults
 /// are 262,144 frames per voice, 1,048,576 frames in total, 1,048,576 native
-/// samples per capture, and 4,194,304 native samples per render step.
+/// samples per capture, 4,194,304 native samples per render step, and 4,194,304
+/// estimated GB/NES clock ticks per render step.
 ///
 /// A zero limit disallows the corresponding work. These limits do not bound
-/// time spent inside a backend, a generator, or user callbacks. In particular,
-/// chips with a fixed native output rate can still perform clock-dependent work.
+/// time spent inside a backend, a generator, or user callbacks. The clock-tick
+/// estimate covers GB and NES but is not a general backend execution limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VgmRenderLimits {
     /// Maximum queued output frames for one voice.
@@ -1164,6 +1188,8 @@ pub struct VgmRenderLimits {
     pub max_native_samples_per_capture: usize,
     /// Maximum native samples captured during one render or seek step.
     pub max_native_samples_per_render: usize,
+    /// Maximum estimated GB and NES clock ticks during one render or seek step.
+    pub max_fixed_rate_clock_ticks_per_render: usize,
 }
 
 impl Default for VgmRenderLimits {
@@ -1173,6 +1199,7 @@ impl Default for VgmRenderLimits {
             max_total_queued_frames: 1_048_576,
             max_native_samples_per_capture: 1_048_576,
             max_native_samples_per_render: 4_194_304,
+            max_fixed_rate_clock_ticks_per_render: 4_194_304,
         }
     }
 }
@@ -1188,6 +1215,8 @@ pub enum VgmRenderResource {
     NativeSamplesPerCapture,
     /// Native interleaved samples in one render or seek step.
     NativeSamplesPerRender,
+    /// Estimated GB and NES clock ticks in one render or seek step.
+    FixedRateClockTicksPerRender,
 }
 
 impl Default for VgmSequencerOptions {
@@ -3264,6 +3293,7 @@ impl<'a> VgmSequencer<'a> {
             limits: self.render_limits,
             queued,
             native_samples: 0,
+            fixed_rate_clock_ticks: 0,
         };
         loop {
             if !self.pending_output.is_empty() {
