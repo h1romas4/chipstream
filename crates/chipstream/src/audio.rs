@@ -20,6 +20,7 @@ mod mixer;
 mod resampler;
 mod route;
 mod timeline;
+mod work;
 
 pub use buffer::{AudioError, StereoBlock, StereoMatrix};
 pub use dc_blocker::DcBlocker;
@@ -29,3 +30,4 @@ pub use resampler::StereoResampler;
 pub(crate) use resampler::StereoResamplerState;
 pub use route::{ChipCapture, NativeBlock, RouteError};
 pub use timeline::{MixerChannelId, TimelineMixer, TimelineMixerError};
+pub use work::{NativeWorkBudget, NativeWorkError, NativeWorkLimits, NativeWorkResource};

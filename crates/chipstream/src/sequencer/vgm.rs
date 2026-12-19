@@ -38,8 +38,9 @@ use soundlog::xgm::XgmLoopMarker;
 use ymfm_sys::{InterfaceHandler, ffi::AccessClass};
 
 use crate::audio::{
-    AudioError, ChipCapture, NativeEffect, RouteError, StereoBlock, StereoEffect, StereoMatrix,
-    StereoMixer, StereoResampler, StereoResamplerState,
+    AudioError, ChipCapture, NativeEffect, NativeWorkBudget, NativeWorkError, NativeWorkLimits,
+    NativeWorkResource, RouteError, StereoBlock, StereoEffect, StereoMatrix, StereoMixer,
+    StereoResampler, StereoResamplerState,
 };
 #[cfg(feature = "c352")]
 use crate::chip::C352;
@@ -606,8 +607,7 @@ struct Voice {
 struct RenderBudget {
     limits: VgmRenderLimits,
     queued: usize,
-    native_samples: usize,
-    fixed_rate_clock_ticks: usize,
+    native: NativeWorkBudget,
 }
 
 impl RenderBudget {
@@ -945,54 +945,34 @@ impl Voice {
         if frames == 0 || self.route.chip().has_no_audio_output() {
             return Ok(());
         }
-        if matches!(self.chip, Chip::GbDmg | Chip::NesApu) {
-            let chip = self.route.chip();
-            let rate = chip.sample_rate_ratio();
-            if rate.numerator() == 0 {
-                return Err(AudioError::InvalidSampleRate.into());
-            }
-            let ticks = ((frames as u128)
-                * u128::from(chip.clock())
-                * u128::from(rate.denominator().get()))
-            .div_ceil(u128::from(rate.numerator()));
-            let attempted = ticks.saturating_add(budget.fixed_rate_clock_ticks as u128);
-            if attempted > budget.limits.max_fixed_rate_clock_ticks_per_render as u128 {
-                return Err(VgmSequencerError::ResourceLimitExceeded {
-                    resource: VgmRenderResource::FixedRateClockTicksPerRender,
-                    limit: budget.limits.max_fixed_rate_clock_ticks_per_render,
-                    attempted: usize::try_from(attempted).unwrap_or(usize::MAX),
+        let samples = budget
+            .native
+            .account(self.route.chip().as_ref(), frames)
+            .map_err(|error| match error {
+                NativeWorkError::InvalidSampleRate => AudioError::InvalidSampleRate.into(),
+                NativeWorkError::Overflow => VgmSequencerError::DurationOverflow,
+                NativeWorkError::LimitExceeded {
+                    resource,
+                    limit,
+                    attempted,
+                } => VgmSequencerError::ResourceLimitExceeded {
+                    resource: match resource {
+                        NativeWorkResource::SamplesPerCapture => {
+                            VgmRenderResource::NativeSamplesPerCapture
+                        }
+                        NativeWorkResource::SamplesPerOperation => {
+                            VgmRenderResource::NativeSamplesPerRender
+                        }
+                        NativeWorkResource::FixedRateClockTicksPerOperation => {
+                            VgmRenderResource::FixedRateClockTicksPerRender
+                        }
+                    },
+                    limit,
+                    attempted,
                     chip: self.chip.clone(),
                     instance: self.instance,
-                });
-            }
-            budget.fixed_rate_clock_ticks = attempted as usize;
-        }
-        let samples = frames
-            .checked_mul(self.route.chip().channels())
-            .ok_or(VgmSequencerError::DurationOverflow)?;
-        if samples > budget.limits.max_native_samples_per_capture {
-            return Err(VgmSequencerError::ResourceLimitExceeded {
-                resource: VgmRenderResource::NativeSamplesPerCapture,
-                limit: budget.limits.max_native_samples_per_capture,
-                attempted: samples,
-                chip: self.chip.clone(),
-                instance: self.instance,
-            });
-        }
-        let total = budget
-            .native_samples
-            .checked_add(samples)
-            .ok_or(VgmSequencerError::DurationOverflow)?;
-        if total > budget.limits.max_native_samples_per_render {
-            return Err(VgmSequencerError::ResourceLimitExceeded {
-                resource: VgmRenderResource::NativeSamplesPerRender,
-                limit: budget.limits.max_native_samples_per_render,
-                attempted: total,
-                chip: self.chip.clone(),
-                instance: self.instance,
-            });
-        }
-        budget.native_samples = total;
+                },
+            })?;
         self.raw_scratch.resize(samples, 0);
         self.raw_scratch.fill(0);
         let native = self.route.capture(&mut self.raw_scratch)?;
@@ -1204,18 +1184,20 @@ pub struct VgmRenderLimits {
 
 impl Default for VgmRenderLimits {
     fn default() -> Self {
+        let native = NativeWorkLimits::default();
         Self {
             max_queued_frames_per_voice: 262_144,
             max_total_queued_frames: 1_048_576,
-            max_native_samples_per_capture: 1_048_576,
-            max_native_samples_per_render: 4_194_304,
-            max_fixed_rate_clock_ticks_per_render: 4_194_304,
+            max_native_samples_per_capture: native.max_samples_per_capture,
+            max_native_samples_per_render: native.max_samples_per_operation,
+            max_fixed_rate_clock_ticks_per_render: native.max_fixed_rate_clock_ticks_per_operation,
         }
     }
 }
 
 /// Resource measured by [`VgmRenderLimits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VgmRenderResource {
     /// Queued stereo frames for one voice.
     VoiceQueuedFrames,
@@ -3302,8 +3284,13 @@ impl<'a> VgmSequencer<'a> {
         let mut budget = RenderBudget {
             limits: self.render_limits,
             queued,
-            native_samples: 0,
-            fixed_rate_clock_ticks: 0,
+            native: NativeWorkBudget::new(NativeWorkLimits {
+                max_samples_per_capture: self.render_limits.max_native_samples_per_capture,
+                max_samples_per_operation: self.render_limits.max_native_samples_per_render,
+                max_fixed_rate_clock_ticks_per_operation: self
+                    .render_limits
+                    .max_fixed_rate_clock_ticks_per_render,
+            }),
         };
         loop {
             if !self.pending_output.is_empty() {

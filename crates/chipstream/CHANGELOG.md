@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add shared native capture work accounting for audio engines.
 - Bound per-voice and aggregate queued PCM and native samples during sequencer
   rendering and seeking, including estimated clock ticks for GB and NES.
   Configure these limits with `VgmRenderLimits` before playback; limit
