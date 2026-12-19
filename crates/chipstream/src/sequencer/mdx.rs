@@ -24,8 +24,9 @@ use super::vgm::config::ChipConfiguration;
 use super::vgm::{FadeMarker, StreamFactory};
 use super::{
     Chip, EffectId, ExecutionEventReceiver, ExecutionEventSender, Instance, NativeOutput,
-    OutputGroupId, PlaybackOptions, StateEvent, VgmSequencer, VgmSequencerCheckpoint,
-    VgmSequencerError, VgmStateTracker, VgmWriteCallbackTarget, execution_event_channel,
+    OutputGroupId, PlaybackOptions, StateEvent, VgmRenderLimits, VgmSequencer,
+    VgmSequencerCheckpoint, VgmSequencerError, VgmStateTracker, VgmWriteCallbackTarget,
+    execution_event_channel,
 };
 
 fn mdx_generator(
@@ -603,6 +604,13 @@ impl<'a> MdxSequencer<'a> {
     ) -> Result<(), MdxSequencerError> {
         self.player
             .seek_to_frame_with_cancel(checkpoint, target, is_cancelled)
+            .map_err(MdxSequencerError::Playback)
+    }
+
+    /// Set render limits before rendering or seeking.
+    pub fn set_render_limits(&mut self, limits: VgmRenderLimits) -> Result<(), MdxSequencerError> {
+        self.player
+            .set_render_limits(limits)
             .map_err(MdxSequencerError::Playback)
     }
 

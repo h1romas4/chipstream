@@ -252,6 +252,21 @@ pub enum VgmSequencerError {
     StreamFailed,
     /// The playback duration exceeds supported limits.
     DurationOverflow,
+    /// Render limits cannot be changed after rendering or seeking starts.
+    RenderLimitsAfterPlayback,
+    /// A render operation exceeded a configured resource limit.
+    ResourceLimitExceeded {
+        /// Resource that reached its limit.
+        resource: VgmRenderResource,
+        /// Configured maximum.
+        limit: usize,
+        /// Amount requested.
+        attempted: usize,
+        /// Chip whose processing exceeded the limit.
+        chip: Chip,
+        /// Chip instance whose processing exceeded the limit.
+        instance: Instance,
+    },
     /// Fadeout was configured after playback began.
     FadeoutConfigurationAfterPlayback,
     /// Execution event registration must happen before playback begins.
@@ -358,6 +373,19 @@ impl fmt::Display for VgmSequencerError {
                 "sequencer cannot continue after a rendering or checkpoint restore error"
             ),
             Self::DurationOverflow => write!(f, "VGM playback duration exceeds supported limits"),
+            Self::RenderLimitsAfterPlayback => {
+                write!(f, "render limits must be set before rendering or seeking")
+            }
+            Self::ResourceLimitExceeded {
+                resource,
+                limit,
+                attempted,
+                chip,
+                instance,
+            } => write!(
+                f,
+                "{chip:?} {instance:?} exceeded {resource:?} limit {limit} (requested {attempted})"
+            ),
             Self::FadeoutConfigurationAfterPlayback => {
                 write!(f, "fadeout must be configured before rendering")
             }
@@ -575,6 +603,62 @@ struct Voice {
     write_cooldown: usize,
 }
 
+struct RenderBudget {
+    limits: VgmRenderLimits,
+    queued: usize,
+    native_samples: usize,
+}
+
+impl RenderBudget {
+    fn queue_limit(&self, voice_queued: usize) -> (usize, VgmRenderResource, usize) {
+        let total_limit = voice_queued.saturating_add(
+            self.limits
+                .max_total_queued_frames
+                .saturating_sub(self.queued),
+        );
+        if self.limits.max_queued_frames_per_voice <= total_limit {
+            (
+                self.limits.max_queued_frames_per_voice,
+                VgmRenderResource::VoiceQueuedFrames,
+                self.limits.max_queued_frames_per_voice,
+            )
+        } else {
+            (
+                total_limit,
+                VgmRenderResource::TotalQueuedFrames,
+                self.limits.max_total_queued_frames,
+            )
+        }
+    }
+
+    fn queue_result(
+        &mut self,
+        voice: &Voice,
+        before: usize,
+        resource: VgmRenderResource,
+        limit: usize,
+        result: Result<(), AudioError>,
+    ) -> Result<(), VgmSequencerError> {
+        match result {
+            Err(AudioError::OutputQueueFull { .. }) => {
+                return Err(VgmSequencerError::ResourceLimitExceeded {
+                    resource,
+                    limit,
+                    attempted: limit.saturating_add(1),
+                    chip: voice.chip.clone(),
+                    instance: voice.instance,
+                });
+            }
+            other => other?,
+        }
+        self.queued = self
+            .queued
+            .checked_add(voice.queue.len() - before)
+            .ok_or(VgmSequencerError::DurationOverflow)?;
+        Ok(())
+    }
+}
+
 /// Callback registrations and pending events shared while rendering a voice.
 struct EventContext<'a, 'callbacks> {
     /// Registered callbacks used to decide which writes need event positions.
@@ -761,6 +845,7 @@ impl Voice {
         available: usize,
         sample_frame_origin: usize,
         context: &mut EventContext<'_, '_>,
+        budget: &mut RenderBudget,
     ) -> Result<(), VgmSequencerError> {
         let rate = self.route.chip().sample_rate_ratio();
         let initial_phase = self.phase;
@@ -794,7 +879,7 @@ impl Voice {
         while rendered < frames {
             if self.write_cooldown != 0 {
                 let count = self.write_cooldown.min(frames - rendered);
-                self.capture(count)?;
+                self.capture(count, budget)?;
                 self.write_cooldown -= count;
                 rendered += count;
                 continue;
@@ -835,19 +920,46 @@ impl Voice {
             self.write_cooldown = self.write_interval;
         }
         let remaining = frames - rendered;
-        self.capture(remaining)?;
+        self.capture(remaining, budget)?;
         self.write_cooldown = self.write_cooldown.saturating_sub(remaining);
         Ok(())
     }
 
     /// Capture native frames, convert them to stereo, and queue resampled output.
-    fn capture(&mut self, frames: usize) -> Result<(), VgmSequencerError> {
+    fn capture(
+        &mut self,
+        frames: usize,
+        budget: &mut RenderBudget,
+    ) -> Result<(), VgmSequencerError> {
         if frames == 0 || self.route.chip().has_no_audio_output() {
             return Ok(());
         }
         let samples = frames
             .checked_mul(self.route.chip().channels())
             .ok_or(VgmSequencerError::DurationOverflow)?;
+        if samples > budget.limits.max_native_samples_per_capture {
+            return Err(VgmSequencerError::ResourceLimitExceeded {
+                resource: VgmRenderResource::NativeSamplesPerCapture,
+                limit: budget.limits.max_native_samples_per_capture,
+                attempted: samples,
+                chip: self.chip.clone(),
+                instance: self.instance,
+            });
+        }
+        let total = budget
+            .native_samples
+            .checked_add(samples)
+            .ok_or(VgmSequencerError::DurationOverflow)?;
+        if total > budget.limits.max_native_samples_per_render {
+            return Err(VgmSequencerError::ResourceLimitExceeded {
+                resource: VgmRenderResource::NativeSamplesPerRender,
+                limit: budget.limits.max_native_samples_per_render,
+                attempted: total,
+                chip: self.chip.clone(),
+                instance: self.instance,
+            });
+        }
+        budget.native_samples = total;
         self.raw_scratch.resize(samples, 0);
         self.raw_scratch.fill(0);
         let native = self.route.capture(&mut self.raw_scratch)?;
@@ -859,10 +971,24 @@ impl Voice {
             &self.output_gains,
             &mut self.effect_scratch,
         )?;
-        self.resampler
-            .process_queued(&stereo, &mut self.queue, usize::MAX)?;
+        let before = self.queue.len();
+        let (queue_limit, resource, limit) = budget.queue_limit(before);
+        let result = self
+            .resampler
+            .process_queued(&stereo, &mut self.queue, queue_limit);
+        budget.queue_result(self, before, resource, limit, result)?;
         self.effect_scratch.stereo = stereo.frames;
         Ok(())
+    }
+
+    fn finish(&mut self, budget: &mut RenderBudget) -> Result<(), VgmSequencerError> {
+        if self.route.chip().has_no_audio_output() {
+            return Ok(());
+        }
+        let before = self.queue.len();
+        let (queue_limit, resource, limit) = budget.queue_limit(before);
+        let result = self.resampler.finish_queued(&mut self.queue, queue_limit);
+        budget.queue_result(self, before, resource, limit, result)
     }
 }
 
@@ -920,6 +1046,8 @@ pub struct VgmSequencer<'a> {
     output_rate: u32,
     /// Maximum returned block length in output frames.
     chunk_frames: usize,
+    /// Limits on temporary render work and queued output.
+    render_limits: VgmRenderLimits,
     /// Number of output frames delivered or skipped by seeking.
     position_frames: usize,
     /// Remaining source wait in 44.1 kHz samples.
@@ -1014,6 +1142,52 @@ pub struct VgmSequencerOptions {
     /// enable intentionally disabled PWM. Synthetic writes are reported through
     /// the event API before the triggering write at the same frame offset.
     pub pwm_compatibility: bool,
+}
+
+/// Finite limits for one sequencer render or seek step.
+///
+/// Queued-frame limits apply to pending output in chip voices. Native samples
+/// count interleaved channel samples before effects and resampling. Defaults
+/// are 262,144 frames per voice, 1,048,576 frames in total, 1,048,576 native
+/// samples per capture, and 4,194,304 native samples per render step.
+///
+/// A zero limit disallows the corresponding work. These limits do not bound
+/// time spent inside a backend, a generator, or user callbacks. In particular,
+/// chips with a fixed native output rate can still perform clock-dependent work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VgmRenderLimits {
+    /// Maximum queued output frames for one voice.
+    pub max_queued_frames_per_voice: usize,
+    /// Maximum queued output frames across all voices.
+    pub max_total_queued_frames: usize,
+    /// Maximum native samples captured in a single capture.
+    pub max_native_samples_per_capture: usize,
+    /// Maximum native samples captured during one render or seek step.
+    pub max_native_samples_per_render: usize,
+}
+
+impl Default for VgmRenderLimits {
+    fn default() -> Self {
+        Self {
+            max_queued_frames_per_voice: 262_144,
+            max_total_queued_frames: 1_048_576,
+            max_native_samples_per_capture: 1_048_576,
+            max_native_samples_per_render: 4_194_304,
+        }
+    }
+}
+
+/// Resource measured by [`VgmRenderLimits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VgmRenderResource {
+    /// Queued stereo frames for one voice.
+    VoiceQueuedFrames,
+    /// Queued stereo frames across all voices.
+    TotalQueuedFrames,
+    /// Native interleaved samples in one capture.
+    NativeSamplesPerCapture,
+    /// Native interleaved samples in one render or seek step.
+    NativeSamplesPerRender,
 }
 
 impl Default for VgmSequencerOptions {
@@ -2185,6 +2359,7 @@ impl<'a> VgmSequencer<'a> {
             strict_chip_writes: false,
             output_rate,
             chunk_frames,
+            render_limits: VgmRenderLimits::default(),
             position_frames: 0,
             wait: 0,
             available: 0,
@@ -2233,6 +2408,19 @@ impl<'a> VgmSequencer<'a> {
             self.stream_settings
                 .push((self.stream_steps, StreamSetting::LoopModifier(modifier)));
         }
+        Ok(())
+    }
+
+    /// Set render limits before rendering or seeking.
+    ///
+    /// The defaults are finite. Large output chunks or unusually low native
+    /// sample rates can require larger queue limits. Limits apply to rendering
+    /// and seeking, but not to work performed during construction.
+    pub fn set_render_limits(&mut self, limits: VgmRenderLimits) -> Result<(), VgmSequencerError> {
+        if self.started {
+            return Err(VgmSequencerError::RenderLimitsAfterPlayback);
+        }
+        self.render_limits = limits;
         Ok(())
     }
 
@@ -3067,6 +3255,16 @@ impl<'a> VgmSequencer<'a> {
         &mut self,
         sample_frame_origin: usize,
     ) -> Result<Option<StereoBlock>, VgmSequencerError> {
+        let queued = self
+            .voices
+            .iter()
+            .try_fold(0_usize, |total, voice| total.checked_add(voice.queue.len()))
+            .ok_or(VgmSequencerError::DurationOverflow)?;
+        let mut budget = RenderBudget {
+            limits: self.render_limits,
+            queued,
+            native_samples: 0,
+        };
         loop {
             if !self.pending_output.is_empty() {
                 let count = self.pending_output.len().min(self.chunk_frames);
@@ -3108,11 +3306,7 @@ impl<'a> VgmSequencer<'a> {
             if self.fade_remaining == Some(0) {
                 self.flush_paced_writes(sample_frame_origin)?;
                 for voice in &mut self.voices {
-                    if !voice.route.chip().has_no_audio_output() {
-                        voice
-                            .resampler
-                            .finish_queued(&mut voice.queue, usize::MAX)?;
-                    }
+                    voice.finish(&mut budget)?;
                 }
                 self.ended = true;
                 continue;
@@ -3148,6 +3342,7 @@ impl<'a> VgmSequencer<'a> {
                             callbacks: &self.callbacks,
                             events: &mut self.events,
                         },
+                        &mut budget,
                     )?;
                 }
                 self.wait -= ticks;
@@ -3203,11 +3398,7 @@ impl<'a> VgmSequencer<'a> {
                 StreamResult::EndOfStream => {
                     self.flush_paced_writes(sample_frame_origin)?;
                     for voice in &mut self.voices {
-                        if !voice.route.chip().has_no_audio_output() {
-                            voice
-                                .resampler
-                                .finish_queued(&mut voice.queue, usize::MAX)?;
-                        }
+                        voice.finish(&mut budget)?;
                     }
                     self.ended = true;
                 }

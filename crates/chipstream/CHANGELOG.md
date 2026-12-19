@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Bound per-voice and aggregate queued PCM and native samples during sequencer
+  rendering and seeking. Configure these limits with `VgmRenderLimits` before
+  playback; limit violations fail the sequencer.
 - Add `YmfmChip` constructors for YM2413, YM2151, YM2612, and YM2610
   variants using default callbacks.
 

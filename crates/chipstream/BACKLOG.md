@@ -79,17 +79,13 @@ or memory usage. Clock limits alone cannot bound the aggregate workload.
   more samples, including dynamic OKIM clocks and ES550x rate changes. Cover
   generator sources and external backends. Conservative pre-scan bounds alone
   should not reject a valid stream without checking actual values.
-- Bound native frame allocation before capture, cumulative work per render,
-  and per-voice and aggregate queued output. Apply output limits while producing
-  resampler frames, including final draining, before queues grow. Propose
-  `VgmSequencerError::ResourceLimitExceeded` with the resource, limit, attempted
-  amount, and chip/instance where applicable. Rendering errors leave the
-  sequencer failed under the existing `StreamFailed` contract.
-- Provide finite defaults and an explicit limits configuration available at
-  construction for VGM, MDX, S98, XGM, and generators. Avoid adding fields to
-  existing publicly constructible options structs without a compatibility
-  plan; consider a separate limits type and constructors. Choose thresholds
-  after measuring normal content and legitimate overclocked use cases.
+- Bound clock-dependent internal chip work, including GB and NES, independently
+  of PCM sample generation. Native sample and queue limits now bound capture
+  allocation and queued PCM across voices during rendering and seeking, but
+  do not bound backend execution time.
+- Validate the current finite render defaults against more normal and
+  overclocked content. `VgmRenderLimits` is configured after construction and
+  before playback; construction itself is not covered.
 - Add regression tests for the reproduced low and high clocks, boundary values,
   dynamic changes, multiple voices, external factories, and normal content.
   Verify error propagation through MDX and `chipstream-bevy`, including that a
