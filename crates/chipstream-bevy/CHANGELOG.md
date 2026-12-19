@@ -1,15 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.2.0
 
 - Update the `chipstream` dependency to v0.9.0.
 - Bound native capture and GB/NES clock work when rendering effect channels;
   limit errors are reported as effect playback errors.
 - Mark `PlaybackEvent`, `SongPlaybackState`, `SongOperation`, `EffectOperation`,
-    `ControlError`, and `ClockObservation` as
+  `ControlError`, and `ClockObservation` as
   `#[non_exhaustive]`. This is a breaking change: downstream exhaustive matches
-    need a wildcard arm, and `ClockObservation` can no longer be constructed or
-    exhaustively destructured outside the crate.
+  need a wildcard arm, and `ClockObservation` can no longer be constructed or
+  exhaustively destructured outside the crate.
 - Replace the `mdx` package keyword with `bevy`.
 - Add `create_effect_with_config` and typed chip settings for YM2413, YM2151,
   YM2612, YM2610, AY-family chips, SN76489, K051649, and NES APU.
