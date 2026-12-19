@@ -3463,6 +3463,36 @@ mod tests {
         handle.join().unwrap();
     }
 
+    #[cfg(feature = "huc6280")]
+    #[test]
+    fn default_render_limits_reject_extreme_song_and_preserve_other_playback() {
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Huc6280, Instance::Primary, 1_073_741_823);
+        builder.add_vgm_command(WaitSamples(1024));
+        let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+
+        let failed = SongChannel(0);
+        let good = SongChannel(1);
+        let mut mixer = Mixer::new().unwrap();
+        mixer
+            .apply(Command::Start(failed, ChipSong::vgm(bytes).0, 0.5))
+            .unwrap();
+        mixer
+            .apply(Command::Start(good, ChipSong::vgm(VGM).0, 0.5))
+            .unwrap();
+        let (_, events) = mixer.render().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PlaybackEvent::Error { channel: Some(channel), message, .. }
+                if *channel == failed && message.contains("NativeSamplesPerCapture")
+        )));
+        assert!(!mixer.tracks.contains_key(&failed));
+        assert!(mixer.tracks.contains_key(&good));
+        assert!(mixer.render().unwrap().1.is_empty());
+    }
+
     #[test]
     fn render_limit_error_removes_only_the_failed_song() {
         use chipstream::sequencer::VgmRenderLimits;
