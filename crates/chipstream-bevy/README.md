@@ -1229,7 +1229,8 @@ VGM support and YMFM chips are available without additional features. Other
 | `ymz280b` | Yamaha YMZ280B |
 
 Enable the desired features through a direct dependency on `chipstream` from
-the same source as `chipstream-bevy`. For example, from crates.io:
+the same source and compatible version as `chipstream-bevy`. For example,
+the published `chipstream-bevy` 0.1.0 uses `chipstream` 0.8:
 
 ```toml
 [dependencies]

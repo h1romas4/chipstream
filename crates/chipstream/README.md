@@ -117,7 +117,7 @@ direct dependency when using its types, as in the examples below:
 
 ```toml
 [dependencies]
-chipstream = { version = "0.8", features = ["mdx", "xgm", "s98", "okim6258", "sn76496"] }
+chipstream = { version = "0.9", features = ["mdx", "xgm", "s98", "okim6258", "sn76496"] }
 soundlog = { version = "0.22", features = ["mdx", "xgm", "s98"] }
 ```
 
@@ -136,6 +136,12 @@ output rate. The final block can be shorter than requested. `Ok(None)` marks the
 playback. The PCM is not clipped. Rendering can read ahead and allocate and
 is not guaranteed real-time safe. Render ahead into a buffer and let the
 audio device callback read from that buffer.
+
+Rendering and seeking have finite limits on queued frames, native samples, and
+estimated GB/NES clock work. Configure [`VgmRenderLimits`](sequencer::VgmRenderLimits)
+with `set_render_limits` before playback; exceeding a limit fails the sequencer.
+These limits do not cover construction or bound time spent in backends,
+generators, or user callbacks.
 
 [`position_frames()`](sequencer::VgmSequencer::position_frames) tracks the PCM
 output timeline, not device playback. On all sequencers,

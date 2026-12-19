@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.0
 
 - Add shared native capture work accounting for audio engines.
 - Bound per-voice and aggregate queued PCM and native samples during sequencer

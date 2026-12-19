@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update the `chipstream` dependency to v0.9.0.
 - Bound native capture and GB/NES clock work when rendering effect channels;
   limit errors are reported as effect playback errors.
 - Mark `PlaybackEvent`, `SongPlaybackState`, `SongOperation`, `EffectOperation`,

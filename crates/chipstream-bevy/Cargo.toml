@@ -38,7 +38,7 @@ required-features = ["mdx"]
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset"] }
-chipstream = { path = "../chipstream", version = "0.8.0" }
+chipstream = { path = "../chipstream", version = "0.9.0" }
 soundlog = { workspace = true }
 crossbeam-channel = "0.5"
 
