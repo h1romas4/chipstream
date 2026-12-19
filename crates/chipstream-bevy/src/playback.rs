@@ -3438,6 +3438,54 @@ mod tests {
     }
 
     #[test]
+    fn render_limit_error_removes_only_the_failed_song() {
+        use chipstream::sequencer::VgmRenderLimits;
+
+        let failed = SongChannel(0);
+        let good = SongChannel(1);
+        let mut mixer = Mixer::new().unwrap();
+        mixer
+            .apply(Command::Start(failed, ChipSong::vgm(VGM).0, 0.5))
+            .unwrap();
+        mixer
+            .apply(Command::Start(good, ChipSong::vgm(VGM).0, 0.5))
+            .unwrap();
+        let Sequencer::Vgm(player) = &mut mixer.tracks.get_mut(&failed).unwrap().sequencer else {
+            panic!("expected VGM sequencer");
+        };
+        player
+            .set_render_limits(VgmRenderLimits {
+                max_native_samples_per_render: 0,
+                ..Default::default()
+            })
+            .unwrap();
+
+        let (block, events) = mixer.render().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PlaybackEvent::Error {
+                channel: Some(channel),
+                operation: None,
+                message,
+            } if *channel == failed && message.contains("NativeSamplesPerRender")
+        )));
+        assert!(!mixer.tracks.contains_key(&failed));
+        assert!(mixer.tracks.contains_key(&good));
+        let mut peak = block
+            .frames()
+            .iter()
+            .flatten()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        for _ in 0..8 {
+            let (block, _) = mixer.render().unwrap();
+            for sample in block.frames().iter().flatten() {
+                peak = peak.max(sample.abs());
+            }
+        }
+        assert!(peak > 0.001);
+    }
+
+    #[test]
     fn command_queue_reports_full_and_disconnect() {
         let (mut control, worker) = Chipstream::new();
         for _ in 0..32 {
