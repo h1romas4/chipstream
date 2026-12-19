@@ -668,6 +668,13 @@ struct EventContext<'a, 'callbacks> {
     events: &'a mut VecDeque<(usize, PendingWriteEvent)>,
 }
 
+struct VoiceRenderTiming {
+    output_rate: u32,
+    output_phase: u32,
+    available: usize,
+    sample_frame_origin: usize,
+}
+
 struct WritePosition {
     /// Frame offset used for callback delivery within the current block.
     event: usize,
@@ -841,13 +848,16 @@ impl Voice {
     fn render(
         &mut self,
         ticks: u32,
-        output_rate: u32,
-        output_phase: u32,
-        available: usize,
-        sample_frame_origin: usize,
+        timing: VoiceRenderTiming,
         context: &mut EventContext<'_, '_>,
         budget: &mut RenderBudget,
     ) -> Result<(), VgmSequencerError> {
+        let VoiceRenderTiming {
+            output_rate,
+            output_phase,
+            available,
+            sample_frame_origin,
+        } = timing;
         let rate = self.route.chip().sample_rate_ratio();
         let initial_phase = self.phase;
         let had_fraction = self.phase != 0;
@@ -3364,10 +3374,12 @@ impl<'a> VgmSequencer<'a> {
                 for voice in &mut self.voices {
                     voice.render(
                         ticks,
-                        self.output_rate,
-                        self.output_phase,
-                        self.available,
-                        sample_frame_origin,
+                        VoiceRenderTiming {
+                            output_rate: self.output_rate,
+                            output_phase: self.output_phase,
+                            available: self.available,
+                            sample_frame_origin,
+                        },
                         &mut EventContext {
                             callbacks: &self.callbacks,
                             events: &mut self.events,
