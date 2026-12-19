@@ -69,6 +69,11 @@ pub enum AudioError {
     StreamFinished,
     /// The resampled output length exceeds supported limits.
     OutputLengthOverflow,
+    /// The resampled output queue reached its configured frame limit.
+    OutputQueueFull {
+        /// Maximum queued frame count.
+        limit: usize,
+    },
     /// A frame position exceeds the supported timeline.
     TimelineOverflow,
     /// The resampler did not drain within the supported padding length.
@@ -114,6 +119,12 @@ impl fmt::Display for AudioError {
             Self::StreamFinished => write!(f, "resampler stream is already finished"),
             Self::OutputLengthOverflow => {
                 write!(f, "resampled output length exceeds supported limits")
+            }
+            Self::OutputQueueFull { limit } => {
+                write!(
+                    f,
+                    "resampled output queue reached its limit of {limit} frames"
+                )
             }
             Self::TimelineOverflow => write!(f, "audio timeline exceeds supported frame positions"),
             Self::ResamplerDrainIncomplete => write!(

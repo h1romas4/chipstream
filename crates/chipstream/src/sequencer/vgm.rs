@@ -859,7 +859,8 @@ impl Voice {
             &self.output_gains,
             &mut self.effect_scratch,
         )?;
-        self.resampler.process_queued(&stereo, &mut self.queue)?;
+        self.resampler
+            .process_queued(&stereo, &mut self.queue, usize::MAX)?;
         self.effect_scratch.stereo = stereo.frames;
         Ok(())
     }
@@ -3108,7 +3109,9 @@ impl<'a> VgmSequencer<'a> {
                 self.flush_paced_writes(sample_frame_origin)?;
                 for voice in &mut self.voices {
                     if !voice.route.chip().has_no_audio_output() {
-                        voice.resampler.finish_queued(&mut voice.queue)?;
+                        voice
+                            .resampler
+                            .finish_queued(&mut voice.queue, usize::MAX)?;
                     }
                 }
                 self.ended = true;
@@ -3201,7 +3204,9 @@ impl<'a> VgmSequencer<'a> {
                     self.flush_paced_writes(sample_frame_origin)?;
                     for voice in &mut self.voices {
                         if !voice.route.chip().has_no_audio_output() {
-                            voice.resampler.finish_queued(&mut voice.queue)?;
+                            voice
+                                .resampler
+                                .finish_queued(&mut voice.queue, usize::MAX)?;
                         }
                     }
                     self.ended = true;

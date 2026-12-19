@@ -203,7 +203,10 @@ impl StereoResampler {
     /// filter. The filter spans samples on both sides of that boundary.
     pub fn process(&mut self, input: &StereoBlock) -> Result<StereoBlock, AudioError> {
         let mut output = Vec::new();
-        self.process_frames(input, &mut |frame| output.push(frame))?;
+        self.process_frames(input, &mut |frame| {
+            output.push(frame);
+            Ok(())
+        })?;
         StereoBlock::new(SampleRate::from_hz(self.output_rate), output)
     }
 
@@ -212,16 +215,23 @@ impl StereoResampler {
         &mut self,
         input: &StereoBlock,
         output: &mut VecDeque<[f32; 2]>,
+        limit: usize,
     ) -> Result<(), AudioError> {
         let start = output.len();
-        let result = self.process_frames(input, &mut |frame| output.push_back(frame));
+        let result = self.process_frames(input, &mut |frame| {
+            if output.len() >= limit {
+                return Err(AudioError::OutputQueueFull { limit });
+            }
+            output.push_back(frame);
+            Ok(())
+        });
         Self::validate_queued(output, start, result)
     }
 
     fn process_frames(
         &mut self,
         input: &StereoBlock,
-        output: &mut impl FnMut([f32; 2]),
+        output: &mut impl FnMut([f32; 2]) -> Result<(), AudioError>,
     ) -> Result<(), AudioError> {
         if self.finished {
             return Err(AudioError::StreamFinished);
@@ -270,7 +280,10 @@ impl StereoResampler {
     /// to frames. Fixed-point rounding can differ from exact rational duration.
     pub fn finish(&mut self) -> Result<StereoBlock, AudioError> {
         let mut output = Vec::new();
-        self.finish_frames(&mut |frame| output.push(frame))?;
+        self.finish_frames(&mut |frame| {
+            output.push(frame);
+            Ok(())
+        })?;
         StereoBlock::new(SampleRate::from_hz(self.output_rate), output)
     }
 
@@ -278,13 +291,23 @@ impl StereoResampler {
     pub(crate) fn finish_queued(
         &mut self,
         output: &mut VecDeque<[f32; 2]>,
+        limit: usize,
     ) -> Result<(), AudioError> {
         let start = output.len();
-        let result = self.finish_frames(&mut |frame| output.push_back(frame));
+        let result = self.finish_frames(&mut |frame| {
+            if output.len() >= limit {
+                return Err(AudioError::OutputQueueFull { limit });
+            }
+            output.push_back(frame);
+            Ok(())
+        });
         Self::validate_queued(output, start, result)
     }
 
-    fn finish_frames(&mut self, output: &mut impl FnMut([f32; 2])) -> Result<(), AudioError> {
+    fn finish_frames(
+        &mut self,
+        output: &mut impl FnMut([f32; 2]) -> Result<(), AudioError>,
+    ) -> Result<(), AudioError> {
         if self.finished {
             return Err(AudioError::StreamFinished);
         }
@@ -386,7 +409,10 @@ impl StereoResampler {
     }
 
     /// Produce due output frames while enough input exists for the sinc window.
-    fn generate(&mut self, output: &mut impl FnMut([f32; 2])) -> Result<(), AudioError> {
+    fn generate(
+        &mut self,
+        output: &mut impl FnMut([f32; 2]) -> Result<(), AudioError>,
+    ) -> Result<(), AudioError> {
         while self.due != 0 {
             if self.pending_advance {
                 if !self.advance_position()? {
@@ -453,7 +479,7 @@ impl StereoResampler {
                 sample[0] += frame[0] * coefficient;
                 sample[1] += frame[1] * coefficient;
             }
-            output(sample);
+            output(sample)?;
             self.due -= 1;
             self.pending_advance = true;
         }
@@ -549,14 +575,16 @@ mod tests {
                     .collect();
                 let input = StereoBlock::new(SampleRate::from_hz(rate), frames).unwrap();
                 expected.extend_from_slice(owned.process(&input).unwrap().frames());
-                queued.process_queued(&input, &mut actual).unwrap();
+                queued
+                    .process_queued(&input, &mut actual, usize::MAX)
+                    .unwrap();
                 assert!(actual.iter().copied().eq(expected.iter().copied()));
             }
             expected.extend_from_slice(owned.finish().unwrap().frames());
-            queued.finish_queued(&mut actual).unwrap();
+            queued.finish_queued(&mut actual, usize::MAX).unwrap();
             assert!(actual.iter().copied().eq(expected.iter().copied()));
             assert!(matches!(
-                queued.finish_queued(&mut actual),
+                queued.finish_queued(&mut actual, usize::MAX),
                 Err(AudioError::StreamFinished)
             ));
             assert!(actual.iter().copied().eq(expected.iter().copied()));
@@ -569,7 +597,7 @@ mod tests {
         let mut queue = VecDeque::from([[2.0, 3.0]]);
         let wrong_rate = StereoBlock::new(SampleRate::from_hz(32_000), vec![[0.0; 2]]).unwrap();
         assert!(matches!(
-            resampler.process_queued(&wrong_rate, &mut queue),
+            resampler.process_queued(&wrong_rate, &mut queue, usize::MAX),
             Err(AudioError::RateOutOfRange { .. })
         ));
         assert_eq!(queue, VecDeque::from([[2.0, 3.0]]));
@@ -582,7 +610,7 @@ mod tests {
             Err(AudioError::NonFiniteSample)
         ));
         assert!(matches!(
-            resampler.process_queued(&extreme, &mut queue),
+            resampler.process_queued(&extreme, &mut queue, usize::MAX),
             Err(AudioError::NonFiniteSample)
         ));
         assert_eq!(queue, VecDeque::from([[2.0, 3.0]]));
@@ -592,12 +620,59 @@ mod tests {
         let mut owned = StereoResampler::new(48_000, 44_100, 44_100, 64).unwrap();
         let mut resampler = StereoResampler::new(48_000, 44_100, 44_100, 64).unwrap();
         owned.process(&short).unwrap();
-        resampler.process_queued(&short, &mut queue).unwrap();
+        resampler
+            .process_queued(&short, &mut queue, usize::MAX)
+            .unwrap();
         assert!(matches!(owned.finish(), Err(AudioError::NonFiniteSample)));
         assert!(matches!(
-            resampler.finish_queued(&mut queue),
+            resampler.finish_queued(&mut queue, usize::MAX),
             Err(AudioError::NonFiniteSample)
         ));
         assert_eq!(queue, VecDeque::from([[2.0, 3.0]]));
+    }
+
+    #[test]
+    fn queued_output_limits_apply_during_processing_and_finish() {
+        let input =
+            StereoBlock::new(SampleRate::from_hz(44_100), vec![[0.25, -0.25]; 300]).unwrap();
+        let make = || StereoResampler::new(48_000, 44_100, 44_100, 64).unwrap();
+        let mut reference = make();
+        let body = reference.process(&input).unwrap();
+        let tail = reference.finish().unwrap();
+        assert!(!body.frames().is_empty());
+        assert!(!tail.frames().is_empty());
+
+        let initial = VecDeque::from([[2.0, 3.0]]);
+        let body_limit = initial.len() + body.frames().len();
+        let mut queue = initial.clone();
+        let mut resampler = make();
+        resampler
+            .process_queued(&input, &mut queue, body_limit)
+            .unwrap();
+        assert_eq!(queue.len(), body_limit);
+
+        let mut overflow_queue = initial.clone();
+        let mut overflow = make();
+        assert!(matches!(
+            overflow.process_queued(&input, &mut overflow_queue, body_limit - 1),
+            Err(AudioError::OutputQueueFull { limit }) if limit == body_limit - 1
+        ));
+        assert_eq!(overflow_queue, initial);
+
+        let tail_limit = queue.len() + tail.frames().len();
+        let before_finish = queue.clone();
+        assert!(matches!(
+            resampler.finish_queued(&mut queue, tail_limit - 1),
+            Err(AudioError::OutputQueueFull { limit }) if limit == tail_limit - 1
+        ));
+        assert_eq!(queue, before_finish);
+
+        let mut resampler = make();
+        let mut queue = initial;
+        resampler
+            .process_queued(&input, &mut queue, body_limit)
+            .unwrap();
+        resampler.finish_queued(&mut queue, tail_limit).unwrap();
+        assert_eq!(queue.len(), tail_limit);
     }
 }
