@@ -10,6 +10,38 @@ An approximately 1.07 GHz HuC6280 took about 230 ms and 100 MiB for the first
 256 frames. Measurements are from a release build in a development container.
 High GB and NES clocks also increase CPU work despite their fixed output rates.
 
+### Clock survey
+
+A survey of the 46 VGM/VGZ files under the `vgm` asset directories of
+`soundlog`, `chipstream`, `chipstream-bevy`, and `chipstream-web` found 23 chip
+types in primary headers. It read clock fields only before the VGM data offset,
+masked the two flag bits, and ignored zero fields. The files are VGM 1.61 or
+1.72. All rates below are in Hz.
+
+| Chips | Observed clocks |
+| --- | --- |
+| AY8910, NES APU | 1,789,773 |
+| POKEY | 1,789,790 |
+| OKIM6295 | 2,000,000 |
+| WonderSwan | 3,072,000 |
+| HuC6280, K051649, SN76489, Y8950, YM2413, YM3526, YM3812 | 3,579,545 |
+| YM2151 | 3,579,545; 4,000,000 |
+| YM2203 | 4,000,000 |
+| GB DMG | 4,194,304 |
+| VSU | 5,000,000 |
+| YM2612 | 7,670,454 |
+| SAA1099, YM2608, YM2610 | 8,000,000 |
+| YMF262 | 14,318,180 |
+| YMF271 | 16,934,400 |
+| YMF278B | 33,868,800 |
+
+These are observed header values, not supported bounds. The survey does not
+include extra-header clocks, runtime clock changes, non-VGM formats, or
+representative overclocked material; some supported chips are absent entirely.
+Use additional content and workload measurements before selecting defaults.
+
+### Remaining work
+
 - Add chip-specific maximum-clock checks where internal work grows with the
   clock, including GB and NES. Validate constructors and clock-changing APIs;
   propose `ChipError::ClockTooHigh { chip, clock, maximum }`. Preserve
