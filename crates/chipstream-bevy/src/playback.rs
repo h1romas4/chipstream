@@ -3794,8 +3794,10 @@ mod tests {
         mixer
             .apply(Command::Start(good, ChipSong::vgm(VGM).0, 0.5))
             .unwrap();
-        let Sequencer::Vgm(player) = &mut mixer.tracks.get_mut(&failed).unwrap().sequencer else {
-            panic!("expected VGM sequencer");
+        let player = match &mut mixer.tracks.get_mut(&failed).unwrap().sequencer {
+            Sequencer::Vgm(player) => player,
+            #[cfg(any(feature = "mdx", feature = "xgm", feature = "s98"))]
+            _ => panic!("expected VGM sequencer"),
         };
         player
             .set_render_limits(VgmRenderLimits {

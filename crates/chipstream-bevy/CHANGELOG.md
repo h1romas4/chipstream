@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
 
 - Add song controls, event subscriptions, and a playback counter independent
   of Bevy updates.
