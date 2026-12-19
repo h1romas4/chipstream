@@ -20,6 +20,27 @@ pub fn frame_difference(frame: u32, origin: u32) -> i32 {
     frame.wrapping_sub(origin) as i32
 }
 
+/// Thread-safe decoder frame counter independent of Bevy's update schedule.
+///
+/// The counter wraps at `u32::MAX` and excludes device latency and silence
+/// inserted for underruns. It remains at its last value after output stops.
+#[derive(Clone)]
+pub struct PlaybackCounter {
+    metrics: Arc<StreamMetrics>,
+}
+
+impl PlaybackCounter {
+    /// Total source frames delivered to the output decoder.
+    pub fn output_frames(&self) -> u32 {
+        self.metrics.consumed()
+    }
+
+    /// Mixer output sample rate in frames per second.
+    pub fn sample_rate(&self) -> u32 {
+        RATE
+    }
+}
+
 /// Compares game elapsed time with PCM delivered to the decoder.
 ///
 /// The counters wrap at `u32::MAX`. Differences are meaningful while drift
@@ -157,6 +178,13 @@ pub struct PlaybackClock {
 }
 
 impl PlaybackClock {
+    /// Obtain a frame counter that can be read independently of Bevy updates.
+    pub fn counter(&self) -> PlaybackCounter {
+        PlaybackCounter {
+            metrics: Arc::clone(&self.metrics),
+        }
+    }
+
     /// Create a clock backed by the worker's shared output counters.
     pub(crate) fn new(metrics: Arc<StreamMetrics>) -> Self {
         Self {
@@ -356,6 +384,22 @@ mod tests {
         assert_eq!(frame_difference(3, u32::MAX - 1), 5);
         assert_eq!(frame_difference(u32::MAX - 1, 3), -5);
         assert_eq!(frame_difference(3, 3), 0);
+    }
+
+    #[test]
+    fn counter_observes_decoder_progress_without_bevy_updates() {
+        let metrics = Arc::new(StreamMetrics::default());
+        let counter = PlaybackClock::new(Arc::clone(&metrics)).counter();
+        let initial = counter.clone();
+        let reader = std::thread::spawn(move || initial.output_frames());
+        assert_eq!(reader.join().unwrap(), 0);
+        metrics.record_output(256, 64);
+        assert_eq!(
+            std::thread::spawn(move || counter.output_frames())
+                .join()
+                .unwrap(),
+            256
+        );
     }
 
     #[test]

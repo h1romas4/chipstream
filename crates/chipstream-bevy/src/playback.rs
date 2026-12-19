@@ -15,11 +15,11 @@ use soundlog::chip::Chip;
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
-use std::sync::Arc;
 #[cfg(any(test, target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, TryLockError, Weak};
 
 use crate::effect::{EffectChip, EffectChipConfig, EffectVoice, MAX_PENDING_EFFECT_WRITES, sealed};
 use crate::output::StreamMetrics;
@@ -137,6 +137,10 @@ pub enum ControlError {
     ChannelIdsExhausted,
     /// All sequencer operation identifiers have been used.
     OperationIdsExhausted,
+    /// Shared control state was poisoned by a panic.
+    ControlStatePoisoned,
+    /// Another thread is currently accessing shared control state; retry later.
+    ControlStateBusy,
 }
 
 impl fmt::Display for ControlError {
@@ -154,7 +158,7 @@ impl Error for ControlError {}
 /// Error operation kinds distinguish commands, not individual invocations;
 /// repeated commands of the same kind do not have unique identifiers.
 #[non_exhaustive]
-#[derive(Debug, Message)]
+#[derive(Debug, Clone, Message)]
 pub enum PlaybackEvent {
     /// An immediate song was initialized, or a scheduled song began rendering.
     Started {
@@ -315,6 +319,153 @@ enum CommandChannel {
     Effect(EffectChannel, EffectOperation),
 }
 
+fn send_command(commands: &Sender<Command>, command: Command) -> Result<(), ControlError> {
+    commands.try_send(command).map_err(|error| match error {
+        TrySendError::Full(_) => ControlError::QueueFull,
+        TrySendError::Disconnected(_) => ControlError::WorkerDisconnected,
+    })
+}
+
+fn send_song(
+    commands: &Sender<Command>,
+    next_id: &Mutex<u32>,
+    command: impl FnOnce(SongChannel) -> Command,
+) -> Result<SongChannel, ControlError> {
+    let mut next_id = next_id.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => ControlError::ControlStateBusy,
+        TryLockError::Poisoned(_) => ControlError::ControlStatePoisoned,
+    })?;
+    let next = next_id
+        .checked_add(1)
+        .ok_or(ControlError::ChannelIdsExhausted)?;
+    let id = SongChannel(*next_id);
+    send_command(commands, command(id))?;
+    *next_id = next;
+    Ok(id)
+}
+
+/// Thread-safe song controls that do not depend on Bevy's update schedule.
+///
+/// Clones share channel identifiers and the command queue with [`Chipstream`].
+/// Dropping the owning `Chipstream` still shuts down Web output. Control
+/// results describe rendering, not audio reaching the device.
+#[derive(Clone)]
+pub struct SongController {
+    commands: Sender<Command>,
+    next_id: Arc<Mutex<u32>>,
+    subscribers: Weak<Mutex<Vec<Sender<PlaybackEvent>>>>,
+}
+
+impl SongController {
+    /// Subscribe to worker events independently of Bevy message dispatch.
+    ///
+    /// Events emitted before this call are not replayed. Each subscriber
+    /// receives its own unbounded queue and must drain it or drop the receiver.
+    /// Broadcasting clones events on the render worker, so many subscribers
+    /// or slow allocation can delay audio rendering.
+    pub fn subscribe(&self) -> Result<PlaybackEventReceiver, ControlError> {
+        let subscribers = self
+            .subscribers
+            .upgrade()
+            .ok_or(ControlError::WorkerDisconnected)?;
+        let mut subscribers = subscribers.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => ControlError::ControlStateBusy,
+            TryLockError::Poisoned(_) => ControlError::ControlStatePoisoned,
+        })?;
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        subscribers.push(sender);
+        Ok(PlaybackEventReceiver(receiver))
+    }
+
+    /// Start a song with custom chip factories and sequencer configuration.
+    ///
+    /// Both closures execute on the render worker and must not block or panic.
+    pub fn play_configured_with_factories<F, G>(
+        &self,
+        song: &ChipSong,
+        gain: f32,
+        factories: F,
+        configure: G,
+    ) -> Result<SongChannel, ControlError>
+    where
+        F: FnOnce(&mut ChipFactoryRegistry) + Send + 'static,
+        G: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
+    {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        send_song(&self.commands, &self.next_id, |id| {
+            Command::StartWithFactories(
+                id,
+                song.0.clone(),
+                gain,
+                Box::new(factories),
+                Box::new(configure),
+            )
+        })
+    }
+
+    /// Prepare a configured song for a future mixer output frame.
+    ///
+    /// See [`Chipstream::schedule_configured_with_factories`] for timing,
+    /// closure, and asynchronous error semantics.
+    pub fn schedule_configured_with_factories<F, G>(
+        &self,
+        song: &ChipSong,
+        gain: f32,
+        frame: u32,
+        factories: F,
+        configure: G,
+    ) -> Result<SongChannel, ControlError>
+    where
+        F: FnOnce(&mut ChipFactoryRegistry) + Send + 'static,
+        G: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
+    {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        send_song(&self.commands, &self.next_id, |id| {
+            Command::ScheduleWithFactories(
+                id,
+                song.0.clone(),
+                gain,
+                frame,
+                Box::new(factories),
+                Box::new(configure),
+            )
+        })
+    }
+
+    /// Stop an active or scheduled song.
+    pub fn stop(&self, channel: SongChannel) -> Result<(), ControlError> {
+        send_command(&self.commands, Command::Stop(channel))
+    }
+
+    /// Request a song position on the render timeline.
+    pub fn request_position(&self, channel: SongChannel) -> Result<(), ControlError> {
+        send_command(&self.commands, Command::Position(channel))
+    }
+}
+
+/// Independent event stream from the render worker.
+pub struct PlaybackEventReceiver(Receiver<PlaybackEvent>);
+
+impl PlaybackEventReceiver {
+    /// Receive one event without blocking.
+    pub fn try_recv(&self) -> Result<Option<PlaybackEvent>, ControlError> {
+        match self.0.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(ControlError::WorkerDisconnected),
+        }
+    }
+
+    /// Wait for an event. Do not call this from an audio callback or UI thread.
+    pub fn recv(&self) -> Result<PlaybackEvent, ControlError> {
+        self.0.recv().map_err(|_| ControlError::WorkerDisconnected)
+    }
+}
+
 /// Sends non-blocking controls to the audio worker.
 ///
 /// Commands affect the next unrendered block, not PCM already queued for
@@ -331,11 +482,13 @@ pub struct Chipstream {
     /// Receiver for asynchronous worker events.
     events: Receiver<PlaybackEvent>,
     /// Next song channel identifier.
-    next_id: u32,
+    next_id: Arc<Mutex<u32>>,
     /// Next effect channel identifier.
     next_effect_id: u32,
     /// Next sequencer operation identifier.
     next_operation_id: u32,
+    /// Direct event subscriptions owned by the worker.
+    subscribers: Weak<Mutex<Vec<Sender<PlaybackEvent>>>>,
     /// Signals the Web worker to stop when the control resource is dropped.
     #[cfg(any(test, target_arch = "wasm32"))]
     shutdown: Arc<AtomicBool>,
@@ -346,21 +499,24 @@ impl Chipstream {
     pub(crate) fn new() -> (Self, Worker) {
         let (commands, command_rx) = crossbeam_channel::bounded(32);
         let (events, event_rx) = crossbeam_channel::unbounded();
+        let subscribers = Arc::new(Mutex::new(Vec::new()));
         #[cfg(any(test, target_arch = "wasm32"))]
         let shutdown = Arc::new(AtomicBool::new(false));
         (
             Self {
                 commands,
                 events: event_rx,
-                next_id: 0,
+                next_id: Arc::new(Mutex::new(0)),
                 next_effect_id: 0,
                 next_operation_id: 0,
+                subscribers: Arc::downgrade(&subscribers),
                 #[cfg(any(test, target_arch = "wasm32"))]
                 shutdown: shutdown.clone(),
             },
             Worker {
                 commands: command_rx,
                 events,
+                subscribers,
                 metrics: Arc::new(StreamMetrics::default()),
                 #[cfg(any(test, target_arch = "wasm32"))]
                 shutdown,
@@ -370,12 +526,20 @@ impl Chipstream {
 
     /// Queue a command without blocking and map channel errors to control errors.
     fn send(&self, command: Command) -> Result<(), ControlError> {
-        self.commands
-            .try_send(command)
-            .map_err(|error| match error {
-                TrySendError::Full(_) => ControlError::QueueFull,
-                TrySendError::Disconnected(_) => ControlError::WorkerDisconnected,
-            })
+        send_command(&self.commands, command)
+    }
+
+    /// Obtain a thread-safe song controller independent of Bevy frame updates.
+    ///
+    /// The controller does not keep the audio worker alive after this resource
+    /// is dropped. It shares song identifiers and the bounded command queue
+    /// with all other controls.
+    pub fn song_controller(&self) -> SongController {
+        SongController {
+            commands: self.commands.clone(),
+            next_id: Arc::clone(&self.next_id),
+            subscribers: self.subscribers.clone(),
+        }
     }
 
     /// Start another instance of a loaded song at the given gain.
@@ -408,14 +572,9 @@ impl Chipstream {
         if !gain.is_finite() || gain < 0.0 {
             return Err(ControlError::InvalidGain);
         }
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or(ControlError::ChannelIdsExhausted)?;
-        let id = SongChannel(self.next_id);
-        self.send(Command::StartRepeated(id, song.0.clone(), gain, gap_frames))?;
-        self.next_id = next;
-        Ok(id)
+        send_song(&self.commands, &self.next_id, |id| {
+            Command::StartRepeated(id, song.0.clone(), gain, gap_frames)
+        })
     }
 
     /// Start a song after configuring its sequencer on the render worker.
@@ -452,23 +611,8 @@ impl Chipstream {
         F: FnOnce(&mut ChipFactoryRegistry) + Send + 'static,
         G: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
     {
-        if !gain.is_finite() || gain < 0.0 {
-            return Err(ControlError::InvalidGain);
-        }
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or(ControlError::ChannelIdsExhausted)?;
-        let id = SongChannel(self.next_id);
-        self.send(Command::StartWithFactories(
-            id,
-            song.0.clone(),
-            gain,
-            Box::new(factories),
-            Box::new(configure),
-        ))?;
-        self.next_id = next;
-        Ok(id)
+        self.song_controller()
+            .play_configured_with_factories(song, gain, factories, configure)
     }
 
     /// Prepare a song and start rendering it at an absolute mixer output frame.
@@ -509,24 +653,8 @@ impl Chipstream {
         F: FnOnce(&mut ChipFactoryRegistry) + Send + 'static,
         G: FnOnce(&mut SequencerAccess<'_>) -> SequencerOperationResult + Send + 'static,
     {
-        if !gain.is_finite() || gain < 0.0 {
-            return Err(ControlError::InvalidGain);
-        }
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or(ControlError::ChannelIdsExhausted)?;
-        let id = SongChannel(self.next_id);
-        self.send(Command::ScheduleWithFactories(
-            id,
-            song.0.clone(),
-            gain,
-            frame,
-            Box::new(factories),
-            Box::new(configure),
-        ))?;
-        self.next_id = next;
-        Ok(id)
+        self.song_controller()
+            .schedule_configured_with_factories(song, gain, frame, factories, configure)
     }
 
     /// Validate and enqueue a song start, allocating its channel on success.
@@ -539,18 +667,10 @@ impl Chipstream {
         if !gain.is_finite() || gain < 0.0 {
             return Err(ControlError::InvalidGain);
         }
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or(ControlError::ChannelIdsExhausted)?;
-        let id = SongChannel(self.next_id);
-        let command = match configure {
+        send_song(&self.commands, &self.next_id, |id| match configure {
             Some(configure) => Command::StartConfigured(id, song.0.clone(), gain, configure),
             None => Command::Start(id, song.0.clone(), gain),
-        };
-        self.send(command)?;
-        self.next_id = next;
-        Ok(id)
+        })
     }
 
     /// Queue a sequencer operation for the next unrendered block.
@@ -1615,6 +1735,8 @@ pub(crate) struct Worker {
     commands: Receiver<Command>,
     /// Outgoing asynchronous playback events.
     events: Sender<PlaybackEvent>,
+    /// Direct subscribers, independent of Bevy message dispatch.
+    subscribers: Arc<Mutex<Vec<Sender<PlaybackEvent>>>>,
     /// Counters shared with output and clock observation.
     metrics: Arc<StreamMetrics>,
     /// Cooperative shutdown flag used by Web output and tests.
@@ -1654,7 +1776,7 @@ impl Worker {
             }
         }) {
             eprintln!("chipstream worker failed: {message}");
-            let _ = self.events.send(PlaybackEvent::Error {
+            self.emit(PlaybackEvent::Error {
                 channel: None,
                 operation: None,
                 message: message.clone(),
@@ -1690,12 +1812,26 @@ impl Worker {
             }
             true
         }) {
-            let _ = self.events.send(PlaybackEvent::Error {
+            self.emit(PlaybackEvent::Error {
                 channel: None,
                 operation: None,
                 message,
             });
         }
+    }
+
+    /// Broadcast a worker event without depending on Bevy's update schedule.
+    fn emit(&self, event: PlaybackEvent) -> bool {
+        let Ok(mut subscribers) = self.subscribers.lock() else {
+            let _ = self.events.send(PlaybackEvent::Error {
+                channel: None,
+                operation: None,
+                message: "Playback event subscriber state was poisoned".into(),
+            });
+            return false;
+        };
+        subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
+        self.events.send(event).is_ok()
     }
 
     /// Apply a command and send its success or target-specific error event.
@@ -1715,7 +1851,7 @@ impl Worker {
                 }
             }
         };
-        self.events.send(event).is_ok()
+        self.emit(event)
     }
 
     /// Alternate bounded command processing with rendering and output delivery.
@@ -1738,7 +1874,7 @@ impl Worker {
 
             let (block, events) = mixer.render()?;
             for event in events {
-                if self.events.send(event).is_err() {
+                if !self.emit(event) {
                     return Ok(());
                 }
             }
@@ -1771,6 +1907,158 @@ mod tests {
     const MDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.mdx");
     #[cfg(feature = "mdx")]
     const PDX: &[u8] = include_bytes!("../assets/mdx/mdx_fm_loop.pdx");
+
+    #[test]
+    fn song_controller_receives_events_without_bevy_updates() {
+        let (mut control, worker) = Chipstream::new();
+        let background = control.song_controller();
+        let first = background.subscribe().unwrap();
+        let second = background.subscribe().unwrap();
+        let song = ChipSong::vgm(VGM);
+        let immediate = control.play(&song, 0.5).unwrap();
+        let scheduled = background
+            .schedule_configured_with_factories(&song, 0.5, 37, |_| {}, |_| Ok(()))
+            .unwrap();
+        assert_ne!(immediate, scheduled);
+
+        let (producer, _consumer) = rtrb::RingBuffer::new(CHUNK * 4);
+        let thread = thread::spawn(move || worker.run_web(producer));
+        for receiver in [&first, &second] {
+            let mut saw_immediate = false;
+            let mut saw_scheduled = false;
+            let mut saw_start = false;
+            while !(saw_immediate && saw_scheduled && saw_start) {
+                match receiver.0.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    PlaybackEvent::Started { channel, .. } if channel == immediate => {
+                        saw_immediate = true;
+                    }
+                    PlaybackEvent::Scheduled(channel) if channel == scheduled => {
+                        saw_scheduled = true;
+                    }
+                    PlaybackEvent::Started { channel, frame } if channel == scheduled => {
+                        assert_eq!(frame, 37);
+                        saw_start = true;
+                    }
+                    PlaybackEvent::Error { message, .. } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        assert!(matches!(
+            control.try_event().unwrap(),
+            Some(PlaybackEvent::Started { channel, .. }) if channel == immediate
+        ));
+        drop(control);
+        thread.join().unwrap();
+        loop {
+            match first.try_recv() {
+                Ok(Some(_)) => {}
+                Err(ControlError::WorkerDisconnected) => break,
+                _ => panic!("worker event stream remained open after shutdown"),
+            }
+        }
+        assert!(matches!(
+            background.subscribe(),
+            Err(ControlError::WorkerDisconnected)
+        ));
+    }
+
+    #[test]
+    fn song_controller_allocates_unique_ids_and_preserves_ids_on_queue_full() {
+        let (control, worker) = Chipstream::new();
+        let background = control.song_controller();
+        let a = background.clone();
+        let b = background.clone();
+        let spawn = |controller: SongController| {
+            thread::spawn(move || {
+                let song = ChipSong::vgm(VGM);
+                (0..10)
+                    .map(|_| {
+                        for _ in 0..10_000 {
+                            match controller.play_configured_with_factories(
+                                &song,
+                                0.5,
+                                |_| {},
+                                |_| Ok(()),
+                            ) {
+                                Ok(id) => return id,
+                                Err(ControlError::ControlStateBusy) => thread::yield_now(),
+                                Err(error) => panic!("{error}"),
+                            }
+                        }
+                        panic!("control remained busy")
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let one = spawn(a);
+        let two = spawn(b);
+        let mut ids = one.join().unwrap();
+        ids.extend(two.join().unwrap());
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 20);
+        for _ in 0..12 {
+            background.stop(ids[0]).unwrap();
+        }
+        let song = ChipSong::vgm(VGM);
+        assert!(matches!(
+            background.play_configured_with_factories(&song, 0.5, |_| {}, |_| Ok(())),
+            Err(ControlError::QueueFull)
+        ));
+        worker.commands.try_recv().unwrap();
+        let next = background
+            .play_configured_with_factories(&song, 0.5, |_| {}, |_| Ok(()))
+            .unwrap();
+        assert_eq!(next, SongChannel(20));
+    }
+
+    #[test]
+    fn shared_control_contention_returns_without_blocking() {
+        let (mut control, worker) = Chipstream::new();
+        let background = control.song_controller();
+        let lock = Arc::clone(&control.next_id);
+        let guard = lock.lock().unwrap();
+        assert!(matches!(
+            control.play(&ChipSong::vgm(VGM), 0.5),
+            Err(ControlError::ControlStateBusy)
+        ));
+        drop(guard);
+        let subscribers = worker.subscribers.lock().unwrap();
+        assert!(matches!(
+            background.subscribe(),
+            Err(ControlError::ControlStateBusy)
+        ));
+        drop(subscribers);
+        assert!(background.subscribe().is_ok());
+    }
+
+    #[test]
+    fn song_controller_reports_worker_schedule_errors() {
+        let (control, worker) = Chipstream::new();
+        let background = control.song_controller();
+        let receiver = background.subscribe().unwrap();
+        let channel = background
+            .schedule_configured_with_factories(&ChipSong::vgm(VGM), 0.5, 0, |_| {}, |_| Ok(()))
+            .unwrap();
+        let (producer, _consumer) = rtrb::RingBuffer::new(CHUNK * 4);
+        let thread = thread::spawn(move || worker.run_web(producer));
+        let event = receiver.0.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            event,
+            PlaybackEvent::Error {
+                channel: Some(id),
+                operation: Some(SongOperation::Schedule),
+                ..
+            } if id == channel
+        ));
+        assert!(matches!(
+            control.try_event(),
+            Ok(Some(PlaybackEvent::Error { .. }))
+        ));
+        drop(control);
+        thread.join().unwrap();
+    }
 
     #[test]
     fn worker_events_are_broadcast_to_independent_bevy_readers() {

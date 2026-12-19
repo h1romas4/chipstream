@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add song controls, event subscriptions, and a playback counter independent
+  of Bevy updates.
+
 ## v0.2.0
 
 - Update the `chipstream` dependency to v0.9.0.

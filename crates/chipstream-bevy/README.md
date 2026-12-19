@@ -664,6 +664,22 @@ the same messages independently, but must run within Bevy's message retention
 period. The internal worker queue is drained on each update and is unbounded
 while the app is not updating.
 
+For a controller running outside Bevy's update loop, obtain a
+[`SongController`] with [`Chipstream::song_controller`] and subscribe with
+[`SongController::subscribe`]. This receives a separate stream directly from
+the render worker, without consuming Bevy messages. Subscribe before sending
+commands whose results are needed; earlier events are not replayed. Each
+subscription has an unbounded queue, so drain it or drop its receiver.
+[`PlaybackClock::counter`] provides a thread-safe decoder frame counter that
+also works without Bevy updates. These APIs do not keep the worker alive after
+the owning `Chipstream` is dropped on Web. Broadcasting clones events on the
+render worker; many subscribers can increase rendering cost.
+
+The controller can start, schedule, stop, and request positions for songs.
+It does not load files, manage a playlist, start browser audio, or prevent a
+browser from suspending a background page. Those responsibilities remain with
+the application. Browser audio still needs a user gesture to start.
+
 [`PlaybackEvent::Started`] confirms an immediate song was initialized or a
 scheduled song began rendering; [`Scheduled`](PlaybackEvent::Scheduled)
 confirms its preparation. [`Error`](PlaybackEvent::Error) reports song or
@@ -672,9 +688,11 @@ Worker failures. Effect operations use `EffectStarted`, `EffectWritesScheduled`,
 rendering, not when sound reaches the device.
 
 The command queue is bounded. An immediate [`ControlError::QueueFull`] means the
-command was not queued; retry when appropriate. Other immediate errors include
-invalid gains and a disconnected Worker. Worker-side failures are reported
-asynchronously through events.
+command was not queued; retry when appropriate. Song creation and subscription
+can also return [`ControlError::ControlStateBusy`] when another thread is
+accessing shared control state; retry without blocking the UI thread. Other
+immediate errors include invalid gains and a disconnected Worker. Worker-side
+failures are reported asynchronously through events.
 
 At the start of each render iteration, the Worker processes at most 32 queued
 commands; under sustained load, remaining commands may take effect on a later
