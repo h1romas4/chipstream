@@ -3349,6 +3349,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn playback_reports_render_limit_and_can_play_another_song() {
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        struct RenderingBackend;
+        impl PlaybackBackend for RenderingBackend {
+            fn play(&self, path: &Path, control: Arc<PlaybackControl>, looped: bool) -> Result<()> {
+                let mut factories = ChipFactoryRegistry::new();
+                crate::adapter::register_huc6280_mute(
+                    &mut factories,
+                    Arc::clone(&control.channel_mute),
+                );
+                let mut sequencer = Sequencer::for_playback_with_settings(
+                    path,
+                    44_100,
+                    looped,
+                    factories,
+                    RhythmRomPaths {
+                        directory: path.parent().unwrap(),
+                        configured: None,
+                    },
+                    &[],
+                    control.settings,
+                )?;
+                sequencer.filter_channel_mutes(Arc::clone(&control.channel_mute));
+                while sequencer.render()?.is_some() {}
+                Ok(())
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let make_song = |name: &str, clock| {
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(Chip::Huc6280, Instance::Primary, clock);
+            builder.add_vgm_command(WaitSamples(1024));
+            let path = directory.path().join(name);
+            std::fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+            path
+        };
+        let extreme = make_song("extreme.vgm", 1_073_741_823);
+        let normal = make_song("normal.vgm", 3_579_545);
+        let mut player = Playback::new();
+        player.backend = Arc::new(RenderingBackend);
+        player.play(extreme, false, None);
+        assert!(matches!(
+            player.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Error(id, message)
+                if id == player.generation && message.contains("NativeSamplesPerCapture")
+        ));
+        player.play(normal, false, None);
+        assert!(matches!(
+            player.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Finished(id) if id == player.generation
+        ));
+    }
+
+    #[test]
     fn mdx_nanodrive8_pan_correction_is_hardware_and_format_specific() {
         use ndsif_transport::{NdsifRegisterEvent, NdsifRoutingTransport, NdsifTransport};
         use soundlog::mdx::command::{MdxNote, MdxPan};

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Bound software playback rendering work and report limit errors when a song
+  exceeds the sequencer's resource limits.
+
 ## v1.0.0
 
 - Update `ymfm-sys` to v0.5.0, including YM2413 envelope accuracy fixes.
