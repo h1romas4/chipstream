@@ -18,7 +18,9 @@ pub use config::{Sn76489EffectConfig, Sn76496Config};
 use std::collections::VecDeque;
 use std::error::Error;
 
-use chipstream::audio::{ChipCapture, StereoBlock, StereoMatrix};
+use chipstream::audio::{
+    ChipCapture, NativeWorkBudget, NativeWorkLimits, StereoBlock, StereoMatrix,
+};
 #[cfg(feature = "ay8910")]
 use chipstream::chip::Ay8910;
 #[cfg(feature = "gb_dmg")]
@@ -308,6 +310,7 @@ impl EffectVoice {
     pub fn render(&mut self, frames: usize) -> ResultAny<StereoBlock> {
         let frame_count = u32::try_from(frames)?;
         let mut output = Vec::with_capacity(frames);
+        let mut budget = NativeWorkBudget::new(NativeWorkLimits::default());
         let mut cursor = 0_u32;
         while cursor < frame_count {
             while self
@@ -322,7 +325,7 @@ impl EffectVoice {
                 .writes
                 .front()
                 .map_or(frame_count, |(offset, _)| (*offset).min(frame_count));
-            self.render_span(usize::try_from(end - cursor)?, &mut output)?;
+            self.render_span(usize::try_from(end - cursor)?, &mut output, &mut budget)?;
             cursor = end;
         }
         for (offset, _) in &mut self.writes {
@@ -332,12 +335,16 @@ impl EffectVoice {
     }
 
     /// Capture and resample a span with no intervening register writes.
-    fn render_span(&mut self, frames: usize, output: &mut Vec<[f32; 2]>) -> ResultAny<()> {
+    fn render_span(
+        &mut self,
+        frames: usize,
+        output: &mut Vec<[f32; 2]>,
+        budget: &mut NativeWorkBudget,
+    ) -> ResultAny<()> {
         let chip = self.capture.chip();
         if chip.sample_rate_ratio() != self.rate {
             return Err("effect chip sample rate changed during playback".into());
         }
-        let channels = chip.channels();
         let numerator = u64::from(self.rate.numerator());
         let denominator = u64::from(RATE) * u64::from(self.rate.denominator().get());
         self.counts.clear();
@@ -356,9 +363,7 @@ impl EffectVoice {
                 .ok_or("effect block is too large")?;
             self.counts.push(count);
         }
-        let samples = native_frames
-            .checked_mul(channels)
-            .ok_or("effect block is too large")?;
+        let samples = budget.account(chip.as_ref(), native_frames)?;
         self.raw.resize(samples, 0);
         let native = self.capture.capture(&mut self.raw)?;
         let stereo = self
@@ -1068,6 +1073,45 @@ pub(crate) mod tests {
                 }),
         );
         check_effect(Chip::Ymf271, 16_934_400, writes);
+    }
+
+    #[test]
+    fn effect_native_work_limits_apply_across_write_spans() {
+        let make_voice = || {
+            EffectVoice::from_chip(Box::new(TestChip {
+                chip: Chip::Sn76489,
+                value: 0,
+                rate: 1_000_000_000,
+                channels: 1,
+            }))
+            .unwrap()
+        };
+        let mut single = make_voice();
+        assert!(
+            single
+                .render(256)
+                .unwrap_err()
+                .to_string()
+                .contains("SamplesPerCapture")
+        );
+
+        let mut split = make_voice();
+        split
+            .schedule(
+                (32..256)
+                    .step_by(32)
+                    .map(|offset| (offset, ChipRegisterWrite::Psg(PsgSpec { value: 1 })))
+                    .collect(),
+                false,
+            )
+            .unwrap();
+        assert!(
+            split
+                .render(256)
+                .unwrap_err()
+                .to_string()
+                .contains("SamplesPerOperation")
+        );
     }
 
     #[test]

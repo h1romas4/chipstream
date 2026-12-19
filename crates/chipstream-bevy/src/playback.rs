@@ -684,8 +684,9 @@ impl Chipstream {
     /// transfers and PCM-only chips are not supported by the effect API.
     ///
     /// Unsupported chips, invalid clocks and initialization failures arrive as
-    /// [`PlaybackEvent::EffectError`]. Sample-rate conversion favors low
-    /// latency over high-quality filtering.
+    /// [`PlaybackEvent::EffectError`]. Rendering uses finite native-work
+    /// limits; exceeding them removes that effect and reports the same event.
+    /// Sample-rate conversion favors low latency over high-quality filtering.
     pub fn create_effect(
         &mut self,
         chip: Chip,
@@ -707,8 +708,9 @@ impl Chipstream {
 
     /// Create an independent effect chip with chip-specific settings.
     ///
-    /// Invalid clocks, unavailable features, and initialization failures are
-    /// reported asynchronously as [`PlaybackEvent::EffectError`].
+    /// Invalid clocks, unavailable features, initialization failures, and
+    /// rendering limit violations are reported asynchronously as
+    /// [`PlaybackEvent::EffectError`]. A rendering failure removes the effect.
     pub fn create_effect_with_config<C: EffectChipConfig>(
         &mut self,
         config: C,
@@ -1868,6 +1870,30 @@ mod tests {
         ));
         assert!(mixer.effects.contains_key(&valid));
         assert!(!mixer.effects.contains_key(&invalid));
+    }
+
+    #[cfg(feature = "gb_dmg")]
+    #[test]
+    fn effect_render_limit_removes_only_the_failed_channel() {
+        let mut mixer = Mixer::new().unwrap();
+        let failed = EffectChannel(0);
+        let valid = EffectChannel(1);
+        mixer
+            .apply(Command::StartEffect(failed, Chip::GbDmg, u32::MAX / 2, 1.0))
+            .unwrap();
+        mixer
+            .apply(Command::StartEffect(valid, Chip::Ym2151, 3_579_545, 1.0))
+            .unwrap();
+
+        let (_, events) = mixer.render().unwrap();
+        assert!(matches!(
+            events.as_slice(),
+            [PlaybackEvent::EffectError { channel, operation: None, message }]
+                if *channel == failed && message.contains("FixedRateClockTicksPerOperation")
+        ));
+        assert!(!mixer.effects.contains_key(&failed));
+        assert!(mixer.effects.contains_key(&valid));
+        assert!(mixer.render().unwrap().1.is_empty());
     }
 
     #[test]
