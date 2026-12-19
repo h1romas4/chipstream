@@ -46,6 +46,13 @@ are legacy sample-rate representations, not effective input clocks. Of the
 extra headers examined in that collection, none declared clock overrides.
 This survey did not scan runtime clock changes or establish safe upper bounds.
 
+For an initial compatibility check, 54 files were selected from that collection
+using the minimum and maximum observed header clock for each of 40 chip types.
+At 48 kHz with 256-frame output blocks, 51 produced a first block matching the
+pre-change release build bit-for-bit. Two failed with the same chip errors as
+the baseline, and one was excluded by a 32 MiB decompression limit in the
+test harness. This does not validate entire songs or dynamic clock changes.
+
 ### Synthetic render measurements
 
 On an x86-64 development machine, a release build rendered 20 blocks of 256
