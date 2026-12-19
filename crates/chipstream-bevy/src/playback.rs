@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
 
-use crate::effect::{EffectVoice, MAX_PENDING_EFFECT_WRITES};
+use crate::effect::{EffectChip, EffectChipConfig, EffectVoice, MAX_PENDING_EFFECT_WRITES, sealed};
 use crate::output::StreamMetrics;
 use crate::sequencer::{SequencerAccess, SequencerOperationResult};
 use crate::song::{ChipSong, SongData};
@@ -288,6 +288,8 @@ enum Command {
     Crossfade(SongChannel, SongChannel, f32, u32, bool),
     /// Create an independent effect chip.
     StartEffect(EffectChannel, Chip, u32, f32),
+    /// Create an independent effect chip with typed settings.
+    StartConfiguredEffect(EffectChannel, EffectChip, f32),
     /// Append timed effect register writes.
     EffectWrites(EffectChannel, Vec<(u32, ChipRegisterWrite)>),
     /// Replace pending effect register writes.
@@ -703,6 +705,32 @@ impl Chipstream {
         Ok(id)
     }
 
+    /// Create an independent effect chip with chip-specific settings.
+    ///
+    /// Invalid clocks, unavailable features, and initialization failures are
+    /// reported asynchronously as [`PlaybackEvent::EffectError`].
+    pub fn create_effect_with_config<C: EffectChipConfig>(
+        &mut self,
+        config: C,
+        gain: f32,
+    ) -> Result<EffectChannel, ControlError> {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(ControlError::InvalidGain);
+        }
+        let next = self
+            .next_effect_id
+            .checked_add(1)
+            .ok_or(ControlError::ChannelIdsExhausted)?;
+        let id = EffectChannel(self.next_effect_id);
+        self.send(Command::StartConfiguredEffect(
+            id,
+            sealed::Sealed::into_effect_chip(config),
+            gain,
+        ))?;
+        self.next_effect_id = next;
+        Ok(id)
+    }
+
     /// Schedule typed writes relative to the next unrendered output frame.
     ///
     /// Equal offsets preserve insertion order, including across calls handled
@@ -1051,7 +1079,9 @@ impl Mixer {
                     stop_outgoing: *stop_outgoing,
                 }),
             ),
-            Command::StartEffect(id, ..) => CommandChannel::Effect(*id, EffectOperation::Create),
+            Command::StartEffect(id, ..) | Command::StartConfiguredEffect(id, ..) => {
+                CommandChannel::Effect(*id, EffectOperation::Create)
+            }
             Command::EffectWrites(id, ..) => CommandChannel::Effect(*id, EffectOperation::Write),
             Command::ReplaceEffectWrites(id, ..) => {
                 CommandChannel::Effect(*id, EffectOperation::ReplaceWrites)
@@ -1217,9 +1247,14 @@ impl Mixer {
                         return Err("effect channel already exists".into());
                     }
                     let voice = EffectVoice::new(chip, clock).map_err(|e| e.to_string())?;
-                    let channel = self.mixer.add_channel(gain).map_err(|e| e.to_string())?;
-                    self.effects.insert(id, Effect { channel, voice });
-                    Ok(PlaybackEvent::EffectStarted(id))
+                    self.start_effect(id, voice, gain)
+                }
+                Command::StartConfiguredEffect(id, config, gain) => {
+                    if self.effects.contains_key(&id) {
+                        return Err("effect channel already exists".into());
+                    }
+                    let voice = EffectVoice::from_config(config).map_err(|e| e.to_string())?;
+                    self.start_effect(id, voice, gain)
                 }
                 Command::EffectWrites(id, writes) => {
                     let effect = self
@@ -1264,6 +1299,17 @@ impl Mixer {
             }
         };
         operation().map_err(|error| (id, error))
+    }
+
+    fn start_effect(
+        &mut self,
+        id: EffectChannel,
+        voice: EffectVoice,
+        gain: f32,
+    ) -> Result<PlaybackEvent, String> {
+        let channel = self.mixer.add_channel(gain).map_err(|e| e.to_string())?;
+        self.effects.insert(id, Effect { channel, voice });
+        Ok(PlaybackEvent::EffectStarted(id))
     }
 
     /// Prepare a song and report its immediate start frame.
@@ -1784,6 +1830,44 @@ mod tests {
             .into_iter()
             .map(|(offset, write)| (offset, ChipRegisterWrite::Ym2151(write)))
             .collect()
+    }
+
+    #[test]
+    fn configured_effect_creation_reports_worker_results() {
+        use crate::{Ym2413EffectConfig, Ym2413Variant};
+
+        let (mut control, worker) = Chipstream::new();
+        let mut mixer = Mixer::new().unwrap();
+        let config = Ym2413EffectConfig {
+            clock: 3_579_545,
+            variant: Ym2413Variant::Vrc7,
+        };
+        assert_eq!(
+            control.create_effect_with_config(config, f32::NAN),
+            Err(ControlError::InvalidGain)
+        );
+        let valid = control.create_effect_with_config(config, 0.25).unwrap();
+        let invalid = control
+            .create_effect_with_config(Ym2413EffectConfig { clock: 0, ..config }, 0.25)
+            .unwrap();
+        for _ in 0..2 {
+            let command = worker.commands.try_recv().unwrap();
+            assert!(worker.apply_command(&mut mixer, command));
+        }
+        assert!(matches!(
+            control.try_event().unwrap(),
+            Some(PlaybackEvent::EffectStarted(channel)) if channel == valid
+        ));
+        assert!(matches!(
+            control.try_event().unwrap(),
+            Some(PlaybackEvent::EffectError {
+                channel,
+                operation: Some(EffectOperation::Create),
+                ..
+            }) if channel == invalid
+        ));
+        assert!(mixer.effects.contains_key(&valid));
+        assert!(!mixer.effects.contains_key(&invalid));
     }
 
     #[test]

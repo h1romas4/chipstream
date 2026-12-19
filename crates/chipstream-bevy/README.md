@@ -533,6 +533,26 @@ fn schedule_effect(
 
 A write for a different chip rejects the whole batch via
 [`EffectError`](PlaybackEvent::EffectError), leaving pending writes unchanged.
+
+Use [`create_effect_with_config`](Chipstream::create_effect_with_config) to
+select a chip model or hardware settings:
+
+```rust,no_run
+use chipstream_bevy::{
+    Chipstream, ControlError, EffectChannel, Ym2413EffectConfig, Ym2413Variant,
+};
+
+fn create_vrc7(audio: &mut Chipstream) -> Result<EffectChannel, ControlError> {
+    audio.create_effect_with_config(
+        Ym2413EffectConfig {
+            clock: 3_579_545,
+            variant: Ym2413Variant::Vrc7,
+        },
+        0.25,
+    )
+}
+```
+
 All write specifications are available
 through `chipstream_bevy::chip_specs`, for example `chip_specs::Ay8910Spec`;
 construct the corresponding [`ChipRegisterWrite`] variant for the chosen chip.
@@ -600,12 +620,12 @@ Chip-specific notes:
 - AY-3-8910's three outputs are mixed centrally at one-third level each.
 - HuC6280 supports internal waveform and direct data writes. Konami SCC,
     Virtual Boy VSU, and WonderSwan support internal waveform writes.
-- NES APU supports register-driven DAC, but DMC sample RAM is not loaded and
-    FDS expansion is not supported.
+- NES APU supports register-driven DAC; DMC sample RAM is not loaded. FDS
+  expansion requires `nes_fds` and a typed effect configuration.
 - POKEY requires SKCTL (register 15) initialization, e.g. value 3 for normal
     operation.
-- SN76489 uses default mono routing; Game Gear stereo mask writes do not enable
-    stereo.
+- SN76489 uses mono routing by default; a typed configuration can enable
+  Game Gear stereo.
 - YMF271 supports FM, but external PCM memory is not loaded. Only the first
     stereo output pair is mixed.
 
@@ -1032,6 +1052,8 @@ Both profiles take longer to build; regular workspace profiles are unchanged.
     Crossfade, then stop the outgoing song.
 - [`create_effect(chip, clock, gain)`](Chipstream::create_effect):
     Create a supported independent effect chip.
+- [`create_effect_with_config(config, gain)`](Chipstream::create_effect_with_config):
+    Create an effect chip with typed hardware settings.
 - [`write_effect(channel, writes)`](Chipstream::write_effect):
     Schedule typed register writes for an effect chip.
 - [`replace_effect_writes(channel, writes)`](Chipstream::replace_effect_writes):
@@ -1157,6 +1179,7 @@ also enables its corresponding `chipstream` backend:
 | `k051649` | Konami SCC. |
 | `mikey` | Atari Lynx Mikey. |
 | `nes_apu` | NES APU. |
+| `nes_fds` | NES APU with FDS expansion; also enables `nes_apu`. |
 | `pokey` | POKEY. |
 | `saa1099` | SAA1099. |
 | `sn76496` | SN76489. |

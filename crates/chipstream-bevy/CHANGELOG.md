@@ -8,3 +8,6 @@
     need a wildcard arm, and `ClockObservation` can no longer be constructed or
     exhaustively destructured outside the crate.
 - Replace the `mdx` package keyword with `bevy`.
+- Add `create_effect_with_config` and typed chip settings for YM2413, YM2151,
+  YM2612, YM2610, AY-family chips, SN76489, K051649, and NES APU.
+- Add the `nes_fds` feature for NES APU effects with FDS expansion audio.

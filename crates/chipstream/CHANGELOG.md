@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `YmfmChip` constructors for YM2413, YM2151, YM2612, and YM2610
+  variants using default callbacks.
+
 ## v0.8.0
 
 - Add `StereoMatrix::convert_into` and `StereoBlock::into_frames` to reuse

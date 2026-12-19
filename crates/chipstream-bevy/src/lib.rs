@@ -44,7 +44,17 @@ pub use chipstream::sequencer::XgmSequencerOptions;
 pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
 pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
 pub use clock::{ClockObservation, PlaybackClock, frame_difference};
-pub use effect::MAX_PENDING_EFFECT_WRITES;
+#[cfg(feature = "k051649")]
+pub use effect::K051649EffectConfig;
+#[cfg(feature = "nes_apu")]
+pub use effect::NesApuEffectConfig;
+pub use effect::{
+    Ay8910EffectConfig, Ay8910Variant, EffectChipConfig, MAX_PENDING_EFFECT_WRITES,
+    Ym2151EffectConfig, Ym2151Variant, Ym2413EffectConfig, Ym2413Variant, Ym2610EffectConfig,
+    Ym2610Variant, Ym2612EffectConfig, Ym2612Variant,
+};
+#[cfg(feature = "sn76496")]
+pub use effect::{Sn76489EffectConfig, Sn76496Config};
 pub use playback::{
     Chipstream, ControlError, EffectChannel, EffectOperation, PlaybackEvent, SequencerOperationId,
     SongChannel, SongOperation, SongPlaybackState,

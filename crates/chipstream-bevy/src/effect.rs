@@ -1,5 +1,20 @@
 //! Independent sound-chip effects, timed writes, and sample-rate conversion.
 
+mod config;
+
+#[cfg(feature = "k051649")]
+pub use config::K051649EffectConfig;
+#[cfg(feature = "nes_apu")]
+pub use config::NesApuEffectConfig;
+pub use config::{
+    Ay8910EffectConfig, Ay8910Variant, EffectChipConfig, Ym2151EffectConfig, Ym2151Variant,
+    Ym2413EffectConfig, Ym2413Variant, Ym2610EffectConfig, Ym2610Variant, Ym2612EffectConfig,
+    Ym2612Variant,
+};
+pub(crate) use config::{EffectChip, sealed};
+#[cfg(feature = "sn76496")]
+pub use config::{Sn76489EffectConfig, Sn76496Config};
+
 use std::collections::VecDeque;
 use std::error::Error;
 
@@ -62,6 +77,67 @@ pub struct EffectVoice {
 }
 
 impl EffectVoice {
+    /// Construct an effect chip from a typed configuration.
+    pub(crate) fn from_config(config: EffectChip) -> ResultAny<Self> {
+        let chip: Box<dyn SoundChip> = match config {
+            EffectChip::Ym2413(config) => Box::new(YmfmChip::new_ym2413_variant(
+                config.clock,
+                config.variant == Ym2413Variant::Vrc7,
+            )?),
+            EffectChip::Ym2151(config) => Box::new(YmfmChip::new_ym2151_variant(
+                config.clock,
+                config.variant == Ym2151Variant::Ym2164,
+            )?),
+            EffectChip::Ym2612(config) => Box::new(YmfmChip::new_ym2612_variant(
+                config.clock,
+                config.variant == Ym2612Variant::Ym3438,
+            )?),
+            EffectChip::Ym2610(config) => Box::new(YmfmChip::new_ym2610_variant(
+                config.clock,
+                config.variant == Ym2610Variant::Ym2610b,
+            )?),
+            EffectChip::Ay8910(config) => match config.variant {
+                Ay8910Variant::Ym2149 { divide_clock } => {
+                    Box::new(YmfmChip::new_ym2149(config.clock, divide_clock)?)
+                }
+                Ay8910Variant::Ay8910 => {
+                    #[cfg(feature = "ay8910")]
+                    {
+                        Box::new(Ay8910::new(config.clock)?)
+                    }
+                    #[cfg(not(feature = "ay8910"))]
+                    {
+                        return Err("AY-3-8910 effects require the ay8910 feature".into());
+                    }
+                }
+            },
+            #[cfg(feature = "sn76496")]
+            EffectChip::Sn76489(config) => {
+                Box::new(Sn76496::with_config(config.clock, config.settings)?)
+            }
+            #[cfg(feature = "k051649")]
+            EffectChip::K051649(config) => {
+                Box::new(K051649::with_k052539(config.clock, config.is_k052539)?)
+            }
+            #[cfg(feature = "nes_apu")]
+            EffectChip::NesApu(config) => {
+                if config.fds {
+                    #[cfg(feature = "nes_fds")]
+                    {
+                        Box::new(NesApu::with_fds(config.clock)?)
+                    }
+                    #[cfg(not(feature = "nes_fds"))]
+                    {
+                        return Err("FDS effects require the nes_fds feature".into());
+                    }
+                } else {
+                    Box::new(NesApu::new(config.clock)?)
+                }
+            }
+        };
+        Self::from_chip(chip)
+    }
+
     /// Construct a supported effect chip at the given clock rate in hertz.
     pub fn new(chip: Chip, clock: u32) -> ResultAny<Self> {
         let backend: Box<dyn SoundChip> = match chip {
@@ -471,6 +547,225 @@ pub(crate) mod tests {
                 "{chip:?}"
             );
         }
+    }
+
+    #[test]
+    fn configured_ymfm_variants_select_distinct_backends() {
+        let variants = [
+            (
+                EffectChip::Ym2413(Ym2413EffectConfig {
+                    clock: 3_579_545,
+                    variant: Ym2413Variant::Ym2413,
+                }),
+                EffectChip::Ym2413(Ym2413EffectConfig {
+                    clock: 3_579_545,
+                    variant: Ym2413Variant::Vrc7,
+                }),
+            ),
+            (
+                EffectChip::Ym2151(Ym2151EffectConfig {
+                    clock: 3_579_545,
+                    variant: Ym2151Variant::Ym2151,
+                }),
+                EffectChip::Ym2151(Ym2151EffectConfig {
+                    clock: 3_579_545,
+                    variant: Ym2151Variant::Ym2164,
+                }),
+            ),
+            (
+                EffectChip::Ym2612(Ym2612EffectConfig {
+                    clock: 7_670_454,
+                    variant: Ym2612Variant::Ym2612,
+                }),
+                EffectChip::Ym2612(Ym2612EffectConfig {
+                    clock: 7_670_454,
+                    variant: Ym2612Variant::Ym3438,
+                }),
+            ),
+            (
+                EffectChip::Ym2610(Ym2610EffectConfig {
+                    clock: 8_000_000,
+                    variant: Ym2610Variant::Ym2610,
+                }),
+                EffectChip::Ym2610(Ym2610EffectConfig {
+                    clock: 8_000_000,
+                    variant: Ym2610Variant::Ym2610b,
+                }),
+            ),
+        ];
+        for (first, second) in variants {
+            let mut first = EffectVoice::from_config(first).unwrap();
+            let mut second = EffectVoice::from_config(second).unwrap();
+            let state = first.capture.chip_mut().save_state().unwrap();
+            assert!(second.capture.chip_mut().restore_state(&*state).is_err());
+            assert!(first.render(32).is_ok());
+            assert!(second.render(32).is_ok());
+        }
+    }
+
+    #[test]
+    fn configured_ym2413_default_matches_existing_effect() {
+        let mut existing = EffectVoice::new(Chip::Ym2413, 3_579_545).unwrap();
+        let mut configured = EffectVoice::from_config(EffectChip::Ym2413(Ym2413EffectConfig {
+            clock: 3_579_545,
+            variant: Ym2413Variant::Ym2413,
+        }))
+        .unwrap();
+        let writes = [(0x30, 0x10), (0x10, 0x80), (0x20, 0x15)]
+            .into_iter()
+            .map(|(register, value)| {
+                (
+                    0,
+                    ChipRegisterWrite::Ym2413(specs::Ym2413Spec { register, value }),
+                )
+            })
+            .collect::<Vec<_>>();
+        existing.schedule(writes.clone(), false).unwrap();
+        configured.schedule(writes, false).unwrap();
+        let expected = existing.render(1024).unwrap();
+        assert!(
+            expected
+                .frames()
+                .iter()
+                .flatten()
+                .any(|sample| *sample != 0.0)
+        );
+        assert_eq!(configured.render(1024).unwrap().frames(), expected.frames());
+    }
+
+    #[test]
+    fn configured_ym2149_divider_changes_native_rate() {
+        let make = |divide_clock| {
+            EffectVoice::from_config(EffectChip::Ay8910(Ay8910EffectConfig {
+                clock: 1_792_000,
+                variant: Ay8910Variant::Ym2149 { divide_clock },
+            }))
+            .unwrap()
+        };
+        assert_eq!(make(false).rate.floor_hz(), 224_000);
+        assert_eq!(make(true).rate.floor_hz(), 112_000);
+        let mut voice = make(true);
+        let writes = [(0, 5), (7, 0x3e), (8, 15)]
+            .into_iter()
+            .map(|(register, value)| {
+                (
+                    0,
+                    ChipRegisterWrite::Ay8910(specs::Ay8910Spec { register, value }),
+                )
+            })
+            .collect();
+        voice.schedule(writes, false).unwrap();
+        assert!(
+            voice
+                .render(256)
+                .unwrap()
+                .frames()
+                .iter()
+                .flatten()
+                .any(|sample| sample.abs() > 0.0001)
+        );
+    }
+
+    #[cfg(not(feature = "ay8910"))]
+    #[test]
+    fn configured_ay8910_rejects_unavailable_backend() {
+        let result = EffectVoice::from_config(EffectChip::Ay8910(Ay8910EffectConfig {
+            clock: 1_792_000,
+            variant: Ay8910Variant::Ay8910,
+        }));
+        assert!(result.err().unwrap().to_string().contains("ay8910"));
+    }
+
+    #[cfg(feature = "sn76496")]
+    #[test]
+    fn configured_sn76489_divider_and_stereo_are_applied() {
+        let mut settings = Sn76496Config {
+            stereo: true,
+            ..Default::default()
+        };
+        let mut divided = EffectVoice::from_config(EffectChip::Sn76489(Sn76489EffectConfig {
+            clock: 3_579_545,
+            settings,
+        }))
+        .unwrap();
+        settings.divider_8 = false;
+        let undivided = EffectVoice::from_config(EffectChip::Sn76489(Sn76489EffectConfig {
+            clock: 3_579_545,
+            settings,
+        }))
+        .unwrap();
+        assert_eq!(divided.rate.floor_hz(), 3_579_545 / 16);
+        assert_eq!(undivided.rate.floor_hz(), 3_579_545 / 2);
+        divided
+            .schedule(
+                vec![
+                    (0, ChipRegisterWrite::Psg(specs::PsgSpec { value: 0x90 })),
+                    (
+                        0,
+                        ChipRegisterWrite::GameGearPsg(specs::GameGearPsgSpec { value: 0x10 }),
+                    ),
+                ],
+                false,
+            )
+            .unwrap();
+        let block = divided.render(32).unwrap();
+        assert!(block.frames().iter().any(|frame| frame[0] != frame[1]));
+    }
+
+    #[cfg(feature = "k051649")]
+    #[test]
+    fn configured_scc_plus_accepts_independent_waveform_writes() {
+        let make = |is_k052539| {
+            EffectVoice::from_config(EffectChip::K051649(K051649EffectConfig {
+                clock: 3_579_545,
+                is_k052539,
+            }))
+            .unwrap()
+        };
+        let write = ChipRegisterWrite::Scc1(specs::Scc1Spec {
+            port: 0,
+            register: 0x80,
+            value: 1,
+        });
+        let mut scc = make(false);
+        let mut scc_plus = make(true);
+        scc.schedule(vec![(0, write.clone())], false).unwrap();
+        scc_plus.schedule(vec![(0, write)], false).unwrap();
+        assert!(scc.render(1).is_err());
+        assert!(scc_plus.render(1).is_ok());
+    }
+
+    #[cfg(feature = "nes_fds")]
+    #[test]
+    fn configured_nes_apu_enables_fds_registers() {
+        let mut voice = EffectVoice::from_config(EffectChip::NesApu(NesApuEffectConfig {
+            clock: 1_789_773,
+            fds: true,
+        }))
+        .unwrap();
+        voice
+            .schedule(
+                vec![(
+                    0,
+                    ChipRegisterWrite::NesApu(specs::NesApuSpec {
+                        register: 0x40,
+                        value: 1,
+                    }),
+                )],
+                false,
+            )
+            .unwrap();
+        assert!(voice.render(1).is_ok());
+    }
+
+    #[cfg(all(feature = "nes_apu", not(feature = "nes_fds")))]
+    #[test]
+    fn configured_nes_apu_rejects_unavailable_fds() {
+        let result = EffectVoice::from_config(EffectChip::NesApu(NesApuEffectConfig {
+            clock: 1_789_773,
+            fds: true,
+        }));
+        assert!(result.err().unwrap().to_string().contains("nes_fds"));
     }
 
     #[test]

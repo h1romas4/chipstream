@@ -136,6 +136,11 @@ impl YmfmChip {
         )
     }
 
+    /// Create a YM2610 or YM2610B with default callbacks.
+    pub fn new_ym2610_variant(clock: u32, is_b: bool) -> Result<Self, ChipError> {
+        Self::with_ym2610_variant(clock, is_b, InterfaceHandler::default())
+    }
+
     /// Create a YM2413 or DS1001 with external callbacks.
     ///
     /// DS1001 approximates VRC7 using ymfm's built-in substitute instruments.
@@ -158,6 +163,11 @@ impl YmfmChip {
         )
     }
 
+    /// Create a YM2413 or DS1001 (VRC7 approximation) with default callbacks.
+    pub fn new_ym2413_variant(clock: u32, is_vrc7: bool) -> Result<Self, ChipError> {
+        Self::with_ym2413_variant(clock, is_vrc7, InterfaceHandler::default())
+    }
+
     /// Create a YM2612 or YM3438 with external callbacks.
     pub fn with_ym2612_variant(
         clock: u32,
@@ -178,6 +188,11 @@ impl YmfmChip {
         )
     }
 
+    /// Create a YM2612 or YM3438 with default callbacks.
+    pub fn new_ym2612_variant(clock: u32, is_ym3438: bool) -> Result<Self, ChipError> {
+        Self::with_ym2612_variant(clock, is_ym3438, InterfaceHandler::default())
+    }
+
     /// Create a YM2151 or YM2164 with external callbacks.
     pub fn with_ym2151_variant(
         clock: u32,
@@ -196,6 +211,11 @@ impl YmfmChip {
             64,
             1,
         )
+    }
+
+    /// Create a YM2151 or YM2164 with default callbacks.
+    pub fn new_ym2151_variant(clock: u32, is_ym2164: bool) -> Result<Self, ChipError> {
+        Self::with_ym2151_variant(clock, is_ym2164, InterfaceHandler::default())
     }
 
     /// Validate the clock and create a YMFM backend with memory callbacks.
