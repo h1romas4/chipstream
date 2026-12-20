@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Bound software playback rendering work and report limit errors when a song
-  exceeds the sequencer's resource limits.
+- Prevent excessive CPU and memory use during software playback and report an
+  error when a song exceeds the playback safety limits.
+- Correct YMZ280B emulation to honor the external sample memory enable setting.
 
 ## v1.0.0
 
