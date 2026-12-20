@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.1.0
 
 - Fix WonderSwan playback for songs that omit output initialization.
 - Fix NES playback and piano roll for songs that omit channel initialization.
