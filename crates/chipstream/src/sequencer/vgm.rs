@@ -1033,7 +1033,7 @@ impl Voice {
 ///
 /// NES APU instances receive an initial `$4015 = 0x0f` before their first
 /// register write, unless that write already targets `$4015`. This synthetic
-/// write also reaches filters, callbacks, and state trackers. 
+/// write also reaches filters, callbacks, and state trackers.
 ///
 /// WonderSwan instances similarly receive `$91 = 0x08` before their first register write,
 /// unless that write already targets `$91`.

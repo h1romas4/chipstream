@@ -1432,6 +1432,12 @@ fn run_preview(
                     *clock
                 };
                 stream.track_state_with(*instance, soundlog::chip::state::Ay8910State::new(clock));
+            } else if *chip == Chip::NesApu {
+                use soundlog::chip::state::{ChipState, NesApuState};
+                let mut state = NesApuState::new(*clock);
+                // Match the VGM sequencer's initial channel-enable compatibility.
+                let _ = state.on_register_write(0x15, 0x0f);
+                stream.track_state_with(*instance, state);
             }
         }
         stream.set_loop_count(if looped {
@@ -8977,6 +8983,22 @@ mod tests {
                 1_789_773,
                 false,
                 &[(0, 2, 0xfd), (0, 3, 0), (0, 0x15, 1)],
+                (0, 0x15, 0),
+                0,
+            ),
+            (
+                Chip::NesApu,
+                1_789_773,
+                false,
+                &[(0, 2, 0xfd), (0, 3, 0)],
+                (0, 0x15, 0),
+                0,
+            ),
+            (
+                Chip::NesApu,
+                1_789_773,
+                false,
+                &[(0, 0x15, 0), (0, 2, 0xfd), (0, 3, 0), (0, 0x15, 1)],
                 (0, 0x15, 0),
                 0,
             ),
