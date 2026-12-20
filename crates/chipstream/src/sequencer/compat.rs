@@ -1,8 +1,30 @@
-//! Compatibility handling for VGM PWM initialization.
+//! Compatibility handling for VGM chip initialization.
 //!
 //! A per-instance state machine detects malformed rips that omit PWM channel
 //! initialization. It requests a synthetic control write once when the
-//! configured threshold is reached.
+//! configured threshold is reached. NES APU playback starts with its four
+//! non-DMC channels enabled, unless the first write sets the status register.
+
+use soundlog::chip::NesApuSpec;
+
+/// Initialize NES APU channels before the instance's first register write.
+#[derive(Clone, Copy, Default)]
+pub(super) struct NesApuCompatibility {
+    initialized: bool,
+}
+
+impl NesApuCompatibility {
+    pub(super) fn observe(&mut self, register: u8) -> Option<NesApuSpec> {
+        if self.initialized {
+            return None;
+        }
+        self.initialized = true;
+        (register != 0x15).then_some(NesApuSpec {
+            register: 0x15,
+            value: 0x0f,
+        })
+    }
+}
 
 /// Non-control writes that trigger the PWM initialization workaround.
 const WRITE_THRESHOLD: u8 = 32;

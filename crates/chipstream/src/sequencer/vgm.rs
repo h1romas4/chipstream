@@ -111,7 +111,10 @@ use super::execution::{
     self, ExecutionEventError, ExecutionEventReceiver, ExecutionSnapshot, PendingExecutionEvents,
 };
 use super::factory::{ChipFactoryConfig, ChipFactoryRegistry};
-use super::{compat::PwmCompatibility, event, volume};
+use super::{
+    compat::{NesApuCompatibility, PwmCompatibility},
+    event, volume,
+};
 use config::{ChipConfiguration, VoiceConfig, chip_id};
 use event::{CallbackRegistry, PendingWriteEvent, VgmStateTracker};
 use timing::{Timing, TimingProfile};
@@ -1018,12 +1021,19 @@ impl Voice {
 /// streams, compressed sample blocks and loops.
 ///
 /// T6W28 requires either two built-in PSG halves or two factory backends.
+///
 /// OKIM6258's 3-bit flag uses the 4-bit compatibility decoder; its built-in
-/// backend queues data and applies a 20 Hz DC blocker. YMF271 routes its first
-/// two outputs to stereo, while ES5505/ES5506 output pairs are mixed to stereo.
+/// backend queues data and applies a 20 Hz DC blocker.
+///
+/// YMF271 routes its first two outputs to stereo, while ES5505/ES5506 output pairs are mixed to stereo.
+///
 /// QSound supports VGM ROM blocks and legacy 4 MHz key-on behavior. MultiPCM
 /// legacy `/180` clocks are converted to `/224`, and SCSP clocks below 1 MHz
 /// are converted from sample rates to input clocks, for all backends.
+///
+/// NES APU instances receive an initial `$4015 = 0x0f` before their first
+/// register write, unless that write already targets `$4015`. This synthetic
+/// write also reaches filters, callbacks, and state trackers.
 ///
 /// YMFM writes are paced per chip, so bursts may delay writes. Queue overflow
 /// is an error; pending writes are applied at the final boundary without
@@ -1087,6 +1097,8 @@ pub struct VgmSequencer<'a> {
     pending_output: VecDeque<[f32; 2]>,
     /// Per-instance PWM initialization compatibility state, when enabled.
     pwm_compatibility: Option<[PwmCompatibility; 2]>,
+    /// Per-instance NES APU initialization compatibility state.
+    nes_apu_compatibility: [NesApuCompatibility; 2],
     /// Configured fade duration in source samples.
     fade_samples: Option<u32>,
     /// Remaining source samples after fading starts, or `None` before it starts.
@@ -1404,6 +1416,8 @@ pub struct VgmSequencerCheckpoint {
     pending_output: VecDeque<[f32; 2]>,
     /// Per-instance PWM compatibility state, when enabled.
     pwm_compatibility: Option<[PwmCompatibility; 2]>,
+    /// Per-instance NES APU initialization compatibility state.
+    nes_apu_compatibility: [NesApuCompatibility; 2],
     /// Configured fade duration in source samples.
     fade_samples: Option<u32>,
     /// Remaining source samples before the fade completes.
@@ -2396,6 +2410,7 @@ impl<'a> VgmSequencer<'a> {
             events: VecDeque::new(),
             pending_output: VecDeque::new(),
             pwm_compatibility: Some([PwmCompatibility::default(); 2]),
+            nes_apu_compatibility: [NesApuCompatibility::default(); 2],
             fade_samples: None,
             fade_remaining: None,
             fade_frames: None,
@@ -2971,6 +2986,7 @@ impl<'a> VgmSequencer<'a> {
                 .map(|events| events.snapshot()),
             pending_output: self.pending_output.clone(),
             pwm_compatibility: self.pwm_compatibility,
+            nes_apu_compatibility: self.nes_apu_compatibility,
             fade_samples: self.fade_samples,
             fade_remaining: self.fade_remaining,
             fade_frames: self.fade_frames.clone(),
@@ -3098,6 +3114,7 @@ impl<'a> VgmSequencer<'a> {
         }
         self.pending_output.clone_from(&checkpoint.pending_output);
         self.pwm_compatibility = checkpoint.pwm_compatibility;
+        self.nes_apu_compatibility = checkpoint.nes_apu_compatibility;
         self.fade_samples = checkpoint.fade_samples;
         self.fade_remaining = checkpoint.fade_remaining;
         self.fade_frames = checkpoint.fade_frames.clone();
@@ -3629,6 +3646,21 @@ impl<'a> VgmSequencer<'a> {
                         .write_ram(write.write_offset as usize | voice.rf5c_wave_bank, &data)?;
                 } else {
                     Self::missing_write_target(self.strict_chip_writes, chip, write.instance)?;
+                }
+            }
+            NesApuWrite(instance, spec) => {
+                if self
+                    .voices
+                    .iter()
+                    .any(|voice| voice.chip == Chip::NesApu && voice.instance == instance)
+                    && let Some(initial) =
+                        self.nes_apu_compatibility[instance as usize].observe(spec.register)
+                {
+                    self.write_chip(
+                        instance,
+                        ChipRegisterWrite::NesApu(initial),
+                        sample_frame_origin,
+                    )?;
                 }
             }
             _ => {}

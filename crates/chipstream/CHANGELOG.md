@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Initialize NES APU channels for VGM playback when the first register write
+  does not set the channel-enable register.
+
 ## v0.9.0
 
 - Add shared native capture work accounting for audio engines.

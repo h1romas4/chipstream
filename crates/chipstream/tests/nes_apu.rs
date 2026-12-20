@@ -1,12 +1,14 @@
 #![cfg(feature = "nes_apu")]
 
 use chipstream::chip::{ChipError, NesApu, SoundChip};
-use chipstream::sequencer::{VgmSequencer, VgmSequencerError};
+use chipstream::sequencer::{
+    GeneratorConfig, PlaybackOptions, VgmSequencer, VgmSequencerError, VgmSequencerOptions,
+};
 use soundlog::chip::event::StateEvent;
 use soundlog::chip::state::NesApuState;
 use soundlog::chip::{Chip, NesApuSpec};
 use soundlog::vgm::VgmBuilder;
-use soundlog::vgm::command::{DataBlock, Instance, WaitSamples};
+use soundlog::vgm::command::{DataBlock, Instance, VgmCommand, WaitSamples};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -294,9 +296,249 @@ fn dual_vgm_uses_independent_ram_and_callbacks() {
 
     let doc = document(0xff);
     let (expected, events) = render(doc.clone(), false);
-    assert_eq!(events, vec![Instance::Primary, Instance::Secondary]);
+    assert_eq!(
+        events,
+        vec![
+            Instance::Primary,
+            Instance::Primary,
+            Instance::Secondary,
+            Instance::Secondary
+        ]
+    );
     assert_eq!(render(doc, true), (expected.clone(), events));
     assert_ne!(expected, render(document(0), false).0);
+}
+
+#[test]
+fn vgm_initializes_each_nes_instance_and_restores_compatibility_state() {
+    let mut builder = VgmBuilder::new();
+    for instance in [Instance::Primary, Instance::Secondary] {
+        builder.register_chip(Chip::NesApu, instance, 1_789_773);
+    }
+    for instance in [Instance::Primary, Instance::Secondary] {
+        for (register, value) in [(0, 0xbf), (2, 0x40), (3, 8)] {
+            builder.add_chip_write(instance, NesApuSpec { register, value });
+        }
+    }
+    builder.add_vgm_command(WaitSamples(512));
+    let document = builder.finalize();
+
+    for serialized in [false, true] {
+        let mut player = if serialized {
+            VgmSequencer::from_vgm(
+                Vec::<u8>::try_from(document.clone()).unwrap(),
+                44_100,
+                128,
+                Default::default(),
+            )
+            .unwrap()
+        } else {
+            VgmSequencer::new(document.clone(), 44_100, 128, Default::default()).unwrap()
+        };
+        assert_eq!(player.track_state_with_voice_clocks::<NesApuState>(), 2);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let output = Rc::clone(&seen);
+        player.on_write(move |instance, spec: NesApuSpec, _, events| {
+            output.borrow_mut().push((instance, spec, events));
+        });
+
+        let initial = player.checkpoint().unwrap();
+        let first = player.render().unwrap().unwrap();
+        assert!(
+            first
+                .frames()
+                .iter()
+                .flatten()
+                .any(|sample| sample.abs() > 0.01)
+        );
+        {
+            let events = seen.borrow();
+            for instance in [Instance::Primary, Instance::Secondary] {
+                let writes: Vec<_> = events.iter().filter(|event| event.0 == instance).collect();
+                assert_eq!(writes.len(), 4);
+                assert_eq!((writes[0].1.register, writes[0].1.value), (0x15, 0x0f));
+                assert!(writes.iter().any(|event| {
+                    event.2.as_ref().is_some_and(|events| {
+                        events
+                            .iter()
+                            .any(|event| matches!(event, StateEvent::KeyOn { channel: 0, .. }))
+                    })
+                }));
+            }
+        }
+        let after_first = player.checkpoint().unwrap();
+        let second = player.render().unwrap().unwrap();
+        player.restore_checkpoint(&after_first).unwrap();
+        assert_eq!(player.render().unwrap().unwrap(), second);
+        seen.borrow_mut().clear();
+        player.restore_checkpoint(&initial).unwrap();
+        assert_eq!(player.render().unwrap().unwrap(), first);
+        assert_eq!(
+            seen.borrow()
+                .iter()
+                .filter(|event| event.1.register == 0x15 && event.1.value == 0x0f)
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn vgm_nes_explicit_status_writes_remain_authoritative() {
+    for first_status in [true, false] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::NesApu, Instance::Primary, 1_789_773);
+        if !first_status {
+            builder.add_chip_write(
+                Instance::Primary,
+                NesApuSpec {
+                    register: 0,
+                    value: 0xbf,
+                },
+            );
+        }
+        for (register, value) in [(0x15, 0), (0, 0xbf), (2, 0x40), (3, 8)] {
+            builder.add_chip_write(Instance::Primary, NesApuSpec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(512));
+        for (register, value) in [(0x15, 1), (3, 8)] {
+            builder.add_chip_write(Instance::Primary, NesApuSpec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(512));
+        let mut player =
+            VgmSequencer::new(builder.finalize(), 44_100, 128, Default::default()).unwrap();
+        player.track_state_with_voice_clocks::<NesApuState>();
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let observed = Rc::clone(&writes);
+        player.on_write(move |_, spec: NesApuSpec, _, events| {
+            observed.borrow_mut().push((spec, events));
+        });
+        for _ in 0..3 {
+            assert!(
+                player
+                    .render()
+                    .unwrap()
+                    .unwrap()
+                    .frames()
+                    .iter()
+                    .flatten()
+                    .all(|sample| *sample == 0.0)
+            );
+        }
+        assert!(writes.borrow().iter().all(|(_, events)| {
+            !events.as_ref().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| matches!(event, StateEvent::KeyOn { .. }))
+            })
+        }));
+        let mut audible = false;
+        while let Some(block) = player.render().unwrap() {
+            audible |= block
+                .frames()
+                .iter()
+                .flatten()
+                .any(|sample| sample.abs() > 0.01);
+        }
+        assert!(audible);
+        let statuses: Vec<_> = writes
+            .borrow()
+            .iter()
+            .filter_map(|(spec, _)| (spec.register == 0x15).then_some(spec.value))
+            .collect();
+        assert_eq!(
+            statuses,
+            if first_status {
+                vec![0, 1]
+            } else {
+                vec![0x0f, 0, 1]
+            }
+        );
+        assert!(writes.borrow().iter().any(|(_, events)| {
+            events.as_ref().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| matches!(event, StateEvent::KeyOn { channel: 0, .. }))
+            })
+        }));
+    }
+}
+
+#[test]
+fn vgm_nes_initialization_is_not_repeated_on_loop() {
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::NesApu, Instance::Primary, 1_789_773);
+    builder.set_loop_index(0);
+    for (register, value) in [(0, 0xbf), (0x15, 0)] {
+        builder.add_chip_write(Instance::Primary, NesApuSpec { register, value });
+    }
+    builder.add_vgm_command(WaitSamples(64));
+    let options = VgmSequencerOptions {
+        playback: PlaybackOptions {
+            loop_count: Some(2),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut player = VgmSequencer::new(builder.finalize(), 44_100, 32, options).unwrap();
+    let statuses = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&statuses);
+    player.on_write(move |_, spec: NesApuSpec, _, _| {
+        if spec.register == 0x15 {
+            observed.borrow_mut().push(spec.value);
+        }
+    });
+    while player.render().unwrap().is_some() {}
+    assert_eq!(*statuses.borrow(), [0x0f, 0, 0]);
+}
+
+#[test]
+fn generated_nes_commands_receive_initialization() {
+    #[derive(Debug)]
+    struct Commands(std::vec::IntoIter<VgmCommand>);
+    impl soundlog::VgmCommandGenerator for Commands {
+        fn next_command(&mut self) -> Result<Option<VgmCommand>, soundlog::ParseError> {
+            Ok(self.0.next())
+        }
+    }
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::NesApu, Instance::Primary, 1_789_773);
+    for (register, value) in [(0, 0xbf), (2, 0x40), (3, 8)] {
+        builder.add_chip_write(Instance::Primary, NesApuSpec { register, value });
+    }
+    builder.add_vgm_command(WaitSamples(512));
+    let document = builder.finalize();
+    let config = GeneratorConfig {
+        header: document.header,
+        ..Default::default()
+    };
+    let mut player = VgmSequencer::from_generator(
+        Box::new(Commands(document.commands.into_iter())),
+        config,
+        44_100,
+        128,
+    )
+    .unwrap();
+    player.track_state_with_voice_clocks::<NesApuState>();
+    let notes = Rc::new(RefCell::new(0));
+    let observed = Rc::clone(&notes);
+    player.on_state_change::<NesApuSpec, _>(move |_, _, events| {
+        *observed.borrow_mut() += events
+            .iter()
+            .filter(|event| matches!(event, StateEvent::KeyOn { channel: 0, .. }))
+            .count();
+    });
+    let mut audible = false;
+    while let Some(block) = player.render().unwrap() {
+        audible |= block
+            .frames()
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.01);
+    }
+    assert!(audible);
+    assert!(*notes.borrow() > 0);
 }
 
 #[test]
