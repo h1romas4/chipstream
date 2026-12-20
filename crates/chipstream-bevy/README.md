@@ -30,7 +30,7 @@ Use Bevy 0.20.1:
 ```toml
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_audio"] }
-chipstream-bevy = "0.3.0"
+chipstream-bevy = "0.4.0"
 ```
 
 Add [`ChipstreamPlugin`] after Bevy's asset and audio plugins. This example
@@ -85,7 +85,7 @@ conflict with the AudioWorklet backend.
 ```toml
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["2d"] }
-chipstream-bevy = "0.3.0"
+chipstream-bevy = "0.4.0"
 ```
 
 Insert a [`WebAudio`](https://docs.rs/crate/chipstream-bevy/latest/source/src/web.rs)
@@ -1183,7 +1183,7 @@ Optional format features:
 
 ```toml
 [dependencies]
-chipstream-bevy = { version = "0.3.0", features = ["mdx", "xgm", "s98"] }
+chipstream-bevy = { version = "0.4.0", features = ["mdx", "xgm", "s98"] }
 ```
 
 `chipstream-bevy` provides the following optional effect chip features. Each
@@ -1207,7 +1207,7 @@ also enables its corresponding `chipstream` backend:
 
 ```toml
 [dependencies]
-chipstream-bevy = { version = "0.3.0", features = ["sn76496"] }
+chipstream-bevy = { version = "0.4.0", features = ["sn76496"] }
 ```
 
 VGM support and YMFM chips are available without additional features. Other
@@ -1248,12 +1248,12 @@ VGM support and YMFM chips are available without additional features. Other
 
 Enable the desired features through a direct dependency on `chipstream` from
 the same source and compatible version as `chipstream-bevy`. For example,
-`chipstream-bevy` 0.3.0 uses `chipstream` 0.9:
+`chipstream-bevy` 0.4.0 uses `chipstream` 0.10:
 
 ```toml
 [dependencies]
-chipstream-bevy = "0.3.0"
-chipstream = { version = "0.9.0", features = ["sn76496"] }
+chipstream-bevy = "0.4.0"
+chipstream = { version = "0.10.0", features = ["sn76496"] }
 ```
 
 Cargo unifies these dependency features for song playback. To use an optional
@@ -1267,7 +1267,7 @@ for backend sources, licenses, and format details.
 
 | Bevy | `chipstream-bevy` |
 | --- | --- |
-| 0.20.1 | 0.1.0, 0.2.0, 0.3.0 |
+| 0.20.1 | 0.1.0, 0.2.0, 0.3.0, 0.4.0 |
 
 ## License
 
