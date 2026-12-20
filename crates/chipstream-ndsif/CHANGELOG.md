@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.10.0
 
 - Update the `chipstream` dependency to v0.10.0.
 
