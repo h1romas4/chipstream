@@ -3479,6 +3479,213 @@ fn mdx_converter_pcm_notes_do_not_emit_fm_register_writes() {
 }
 
 #[test]
+fn mdx_converter_tied_rests_preserve_fm_until_normal_rest_ends() {
+    let convert = |tied_rests: bool| {
+        let mut builder = MdxBuilder::new();
+        builder
+            .add_mdx_command(0, MdxKeyOffDisable)
+            .add_mdx_command(
+                0,
+                MdxNote {
+                    note: 0x80,
+                    length: if tied_rests { 2 } else { 6 },
+                },
+            );
+        if tied_rests {
+            for _ in 0..2 {
+                builder
+                    .add_mdx_command(0, MdxKeyOffDisable)
+                    .add_mdx_command(0, MdxRest { ticks: 2 });
+            }
+        }
+        builder
+            .add_mdx_command(0, MdxRest { ticks: 2 })
+            .add_mdx_command(
+                0,
+                MdxNote {
+                    note: 0x81,
+                    length: 2,
+                },
+            )
+            .add_mdx_command(0, MdxRest { ticks: 2 });
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let document = to_vgm_document(&package, &MdxToVgmOptions::default()).unwrap();
+        let mut sample = 0u32;
+        let mut writes = Vec::new();
+        for command in document.commands {
+            match command {
+                VgmCommand::WaitSamples(WaitSamples(ticks)) => sample += u32::from(ticks),
+                VgmCommand::Ym2151Write(_, spec) if spec.register == 0x08 => {
+                    writes.push((sample, spec.value));
+                }
+                _ => {}
+            }
+        }
+        writes
+    };
+    let expected = convert(false);
+    assert_eq!(expected, [(0, 0x40), (5057, 0), (5057, 0x40), (6322, 0)]);
+    assert_eq!(convert(true), expected);
+}
+
+#[test]
+fn mdx_converter_tied_rests_preserve_pcm_until_normal_rest() {
+    fn convert(extended: bool, mode: AdpcmMode, tied_rests: bool) -> Vec<Vec<u8>> {
+        let mut builder = MdxBuilder::new();
+        builder
+            .add_mdx_command(8, MdxAdpcmOrNoiseFrequency { value: 4 })
+            .add_mdx_command(8, MdxVolume { value: 15 })
+            .add_mdx_command(8, MdxKeyOffDisable)
+            .add_mdx_command(
+                8,
+                MdxNote {
+                    note: 0x80,
+                    length: if tied_rests { 2 } else { 8 },
+                },
+            );
+        if tied_rests {
+            for _ in 0..2 {
+                builder
+                    .add_mdx_command(8, MdxKeyOffDisable)
+                    .add_mdx_command(8, MdxRest { ticks: 2 });
+            }
+            builder
+                .add_mdx_command(8, MdxKeyOffDisable)
+                .add_mdx_command(
+                    8,
+                    MdxNote {
+                        note: 0x80,
+                        length: 2,
+                    },
+                );
+        }
+        builder.add_mdx_command(8, MdxRest { ticks: 4 });
+        if extended {
+            builder.add_mdx_command(15, MdxRest { ticks: 12 });
+        }
+        for marker in 0..5 {
+            builder
+                .add_mdx_command(
+                    0,
+                    MdxOpmRegisterWrite {
+                        register: 0x1a,
+                        value: marker,
+                    },
+                )
+                .add_mdx_command(0, MdxRest { ticks: 2 });
+        }
+        builder.add_mdx_command(
+            0,
+            MdxOpmRegisterWrite {
+                register: 0x1a,
+                value: 5,
+            },
+        );
+        let mut pdx = PdxBuilder::new();
+        pdx.set_sample(
+            0,
+            0,
+            (0..65_536)
+                .map(|index| if index % 16 < 8 { 0x77 } else { 0xff })
+                .collect(),
+        )
+        .unwrap();
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: Some(pdx.finalize()),
+        };
+        let options = MdxToVgmOptions {
+            adpcm_mode: mode,
+            ..Default::default()
+        };
+        let document = to_vgm_document(&package, &options).unwrap();
+        if tied_rests {
+            let eager = drain_finite_stream(VgmStream::from_document(document.clone()));
+            let generator = to_vgm_stream_generator(package, options).unwrap();
+            assert_eq!(
+                drain_finite_stream(VgmStream::from_generator(generator)),
+                eager
+            );
+        }
+        let mut segments = vec![Vec::new(); 6];
+        let mut segment = 0;
+        for command in document.commands {
+            match command {
+                VgmCommand::Ym2151Write(_, spec) if spec.register == 0x1a => {
+                    segment = usize::from(spec.value);
+                }
+                VgmCommand::Okim6258Write(_, spec) if spec.register == 1 => {
+                    segments[segment].push(spec.value);
+                }
+                _ => {}
+            }
+        }
+        segments
+    }
+
+    for extended in [false, true] {
+        for mode in [AdpcmMode::Through, AdpcmMode::Resample, AdpcmMode::Lpf] {
+            let expected = convert(extended, mode, false);
+            assert!(
+                expected[1..4].iter().all(|segment| {
+                    !segment.is_empty() && segment.iter().any(|byte| *byte != 0x80)
+                }),
+                "extended={extended}, mode={mode:?}, segment lengths and first bytes: {:?}",
+                expected
+                    .iter()
+                    .map(|segment| (segment.len(), segment.first()))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                convert(extended, mode, true) == expected,
+                "PCM mismatch: extended={extended}, mode={mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mdx_converter_tied_rest_does_not_revive_ended_legacy_adpcm_note() {
+    let convert = |tied_rest| {
+        let mut builder = MdxBuilder::new();
+        builder
+            .add_mdx_command(8, MdxAdpcmOrNoiseFrequency { value: 4 })
+            .add_mdx_command(
+                8,
+                MdxNote {
+                    note: 0x80,
+                    length: 2,
+                },
+            );
+        if tied_rest {
+            builder.add_mdx_command(8, MdxKeyOffDisable);
+        }
+        builder.add_mdx_command(8, MdxRest { ticks: 4 });
+        let mut pdx = PdxBuilder::new();
+        pdx.set_sample(0, 0, vec![0x11; 4096]).unwrap();
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: Some(pdx.finalize()),
+        };
+        to_vgm_document(&package, &MdxToVgmOptions::default())
+            .unwrap()
+            .commands
+            .into_iter()
+            .filter_map(|command| match command {
+                VgmCommand::Okim6258Write(_, spec) if spec.register == 1 => Some(spec.value),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = convert(false);
+    assert!(expected.contains(&0x11) && expected.contains(&0x80));
+    assert_eq!(convert(true), expected);
+}
+
+#[test]
 fn mdx_converter_does_not_retrigger_a_held_pcm_block() {
     let mut builder = MdxBuilder::new();
     builder

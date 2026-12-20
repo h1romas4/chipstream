@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Preserve FM notes and PCM playback across rests preceded by MDX key-off
+  disable (`$F7`).
+
 ## v0.22.0
 
 ### Changed

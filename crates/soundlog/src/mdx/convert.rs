@@ -1153,10 +1153,10 @@ impl TrackState {
         self.fm.key_off_disabled = false;
     }
 
-    /// Starts a rest and cancels any pending tie.
+    /// Starts a rest, consuming any pending key-off suppression.
     fn start_rest(&mut self, ticks: u16) {
         self.wait_ticks = ticks;
-        self.key_off_ticks = ticks;
+        self.key_off_ticks = if self.fm.key_off_disabled { 0 } else { ticks };
         self.fm.key_off_disabled = false;
     }
 }
@@ -1782,6 +1782,13 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
     fn stop_pcm_channel(&mut self, track: usize) {
         let hold = self.tracks[track].fm.key_off_disabled;
         self.pcm_output.stop_channel(track - 8, hold);
+        if !hold
+            && track == 8
+            && matches!(self.pcm_mode, MdxPcmMode::LegacyAdpcm)
+            && matches!(self.adpcm_mode, AdpcmMode::Through)
+        {
+            self.pcm_output.clear_raw_sample();
+        }
     }
 
     /// Applies an ADPCM/PCM key-on for `track` (>= 8): resolves the note
@@ -1927,18 +1934,17 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             self.tracks[track].command_index += 1;
             if matches!(self.pcm_mode, MdxPcmMode::LegacyAdpcm)
                 && track == 8
-                && !matches!(&command, MdxCommand::Note(_))
+                && !matches!(&command, MdxCommand::Note(_) | MdxCommand::KeyOffDisable(_))
+                && !(matches!(&command, MdxCommand::Rest(_))
+                    && self.tracks[track].fm.key_off_disabled)
             {
                 self.pcm_output.clear_raw_sample();
             }
             match command {
                 MdxCommand::Rest(command) => {
-                    // Rest always (re)starts the key-off countdown and
-                    // cancels any pending tie, regardless of prior state.
+                    let tied = self.tracks[track].fm.key_off_disabled;
                     self.tracks[track].start_rest(command.ticks);
-                    if track >= 8 {
-                        // A rest clears the ADPCM hold while allowing the
-                        // sample to continue to its own end.
+                    if track >= 8 && !tied {
                         self.pcm_output.release_channel_hold(track - 8);
                     }
                 }
@@ -4584,6 +4590,7 @@ mod tests {
 
         playback.tracks[8].pcm.bank = 0;
         playback.begin_pcm_key_on(8, 0x80).unwrap();
+        playback.tracks[8].fm.key_off_disabled = false;
         playback
             .process_commands(8, &mut VgmBuilder::new())
             .unwrap();
