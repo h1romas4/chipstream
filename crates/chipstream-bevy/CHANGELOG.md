@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Update the `chipstream` dependency to v0.10.0.
+
 ## v0.3.0
 
 - Add song controls, event subscriptions, and a playback counter independent
