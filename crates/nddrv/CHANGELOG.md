@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix WonderSwan playback for songs that omit output initialization.
 - Fix NES playback and piano roll for songs that omit channel initialization.
 - Prevent excessive CPU and memory use during software playback and report an
   error when a song exceeds the playback safety limits.

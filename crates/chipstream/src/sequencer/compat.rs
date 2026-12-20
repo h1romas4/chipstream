@@ -4,25 +4,40 @@
 //! initialization. It requests a synthetic control write once when the
 //! configured threshold is reached. NES APU playback starts with its four
 //! non-DMC channels enabled, unless the first write sets the status register.
+//! WonderSwan playback starts with headphone output enabled, unless the first
+//! register write sets its output control.
 
-use soundlog::chip::NesApuSpec;
+use soundlog::chip::{NesApuSpec, WonderSwanRegSpec};
 
-/// Initialize NES APU channels before the instance's first register write.
+/// Track whether a chip instance has received its first register write.
 #[derive(Clone, Copy, Default)]
-pub(super) struct NesApuCompatibility {
+pub(super) struct InitialRegisterCompatibility {
     initialized: bool,
 }
 
-impl NesApuCompatibility {
-    pub(super) fn observe(&mut self, register: u8) -> Option<NesApuSpec> {
+impl InitialRegisterCompatibility {
+    fn needs_initialization(&mut self, register: u8, control_register: u8) -> bool {
         if self.initialized {
-            return None;
+            return false;
         }
         self.initialized = true;
-        (register != 0x15).then_some(NesApuSpec {
-            register: 0x15,
-            value: 0x0f,
-        })
+        register != control_register
+    }
+
+    pub(super) fn nes_apu(&mut self, register: u8) -> Option<NesApuSpec> {
+        self.needs_initialization(register, 0x15)
+            .then_some(NesApuSpec {
+                register: 0x15,
+                value: 0x0f,
+            })
+    }
+
+    pub(super) fn wonderswan(&mut self, register: u8) -> Option<WonderSwanRegSpec> {
+        self.needs_initialization(register, 0x11)
+            .then_some(WonderSwanRegSpec {
+                register: 0x11,
+                value: 0x08,
+            })
     }
 }
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enable WonderSwan headphone output for VGM playback when the first register
+  write does not set the output-control register.
 - Initialize NES APU channels for VGM playback when the first register write
   does not set the channel-enable register.
 

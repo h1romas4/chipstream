@@ -1,10 +1,12 @@
 #![cfg(feature = "wonderswan")]
 
 use chipstream::chip::{ChipError, SoundChip, WonderSwan};
-use chipstream::sequencer::VgmSequencer;
+use chipstream::sequencer::{GeneratorConfig, PlaybackOptions, VgmSequencer, VgmSequencerOptions};
+use soundlog::chip::state::WonderSwanState;
 use soundlog::chip::{Chip, WonderSwanRegSpec, WonderSwanSpec};
 use soundlog::vgm::VgmBuilder;
-use soundlog::vgm::command::{Instance, WaitSamples};
+use soundlog::vgm::command::{Instance, VgmCommand, WaitSamples};
+use std::{cell::RefCell, rc::Rc};
 
 fn reg(chip: &mut WonderSwan, register: u8, value: u8) {
     chip.write(WonderSwanRegSpec { register, value }).unwrap();
@@ -166,9 +168,6 @@ fn speaker_output_and_headphone_selection() {
 
 #[test]
 fn vgm_memory_register_callbacks_secondary_and_checkpoint() {
-    use soundlog::chip::state::WonderSwanState;
-    use std::{cell::RefCell, rc::Rc};
-
     let mut builder = VgmBuilder::new();
     builder.register_chip(Chip::WonderSwan, Instance::Primary, 3_072_000);
     builder.register_chip(Chip::WonderSwan, Instance::Secondary, 3_072_000);
@@ -228,4 +227,221 @@ fn vgm_memory_register_callbacks_secondary_and_checkpoint() {
     let expected = player.render().unwrap();
     player.restore_checkpoint(&state).unwrap();
     assert_eq!(player.render().unwrap(), expected);
+}
+
+#[test]
+fn vgm_initializes_each_output_and_restores_compatibility_state() {
+    let mut builder = VgmBuilder::new();
+    for instance in [Instance::Primary, Instance::Secondary] {
+        builder.register_chip(Chip::WonderSwan, instance, 3_072_000);
+        for offset in 0..16 {
+            builder.add_chip_write(
+                instance,
+                WonderSwanSpec {
+                    offset,
+                    value: 0xff,
+                },
+            );
+        }
+        for (register, value) in [(0x0f, 0), (0x08, 0xff), (0x10, 1)] {
+            builder.add_chip_write(instance, WonderSwanRegSpec { register, value });
+        }
+    }
+    builder.add_vgm_command(WaitSamples(512));
+    let document = builder.finalize();
+
+    for serialized in [false, true] {
+        for muted in [Instance::Primary, Instance::Secondary] {
+            let mut player = if serialized {
+                VgmSequencer::from_vgm(
+                    Vec::<u8>::try_from(document.clone()).unwrap(),
+                    44_100,
+                    128,
+                    Default::default(),
+                )
+                .unwrap()
+            } else {
+                VgmSequencer::new(document.clone(), 44_100, 128, Default::default()).unwrap()
+            };
+            player.set_chip_gain(Chip::WonderSwan, muted, 0.0).unwrap();
+            assert_eq!(player.track_state_with_voice_clocks::<WonderSwanState>(), 2);
+            let writes = Rc::new(RefCell::new(Vec::new()));
+            let observed = Rc::clone(&writes);
+            player.on_write(move |instance, spec: WonderSwanRegSpec, _, _| {
+                observed.borrow_mut().push((instance, spec));
+            });
+
+            let initial = player.checkpoint().unwrap();
+            let first = player.render().unwrap().unwrap();
+            assert!(first.frames().iter().flatten().any(|sample| *sample > 0.01));
+            for instance in [Instance::Primary, Instance::Secondary] {
+                let statuses: Vec<_> = writes
+                    .borrow()
+                    .iter()
+                    .filter(|(i, spec)| *i == instance && spec.register == 0x11)
+                    .map(|(_, spec)| spec.value)
+                    .collect();
+                assert_eq!(statuses, [8]);
+            }
+            let after_first = player.checkpoint().unwrap();
+            let second = player.render().unwrap().unwrap();
+            player.restore_checkpoint(&after_first).unwrap();
+            assert_eq!(player.render().unwrap().unwrap(), second);
+            writes.borrow_mut().clear();
+            player.restore_checkpoint(&initial).unwrap();
+            assert_eq!(player.render().unwrap().unwrap(), first);
+            assert_eq!(
+                writes
+                    .borrow()
+                    .iter()
+                    .filter(|(_, spec)| spec.register == 0x11 && spec.value == 8)
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn vgm_explicit_output_control_remains_authoritative() {
+    for first_control in [true, false] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::WonderSwan, Instance::Primary, 3_072_000);
+        for offset in 0..16 {
+            builder.add_chip_write(
+                Instance::Primary,
+                WonderSwanSpec {
+                    offset,
+                    value: 0xff,
+                },
+            );
+        }
+        if !first_control {
+            builder.add_chip_write(
+                Instance::Primary,
+                WonderSwanRegSpec {
+                    register: 0x0f,
+                    value: 0,
+                },
+            );
+        }
+        for (register, value) in [(0x11, 0), (0x08, 0xff), (0x10, 1)] {
+            builder.add_chip_write(Instance::Primary, WonderSwanRegSpec { register, value });
+        }
+        builder.add_vgm_command(WaitSamples(512));
+        builder.add_chip_write(
+            Instance::Primary,
+            WonderSwanRegSpec {
+                register: 0x11,
+                value: 8,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(512));
+        let mut player =
+            VgmSequencer::new(builder.finalize(), 44_100, 128, Default::default()).unwrap();
+        let statuses = Rc::new(RefCell::new(Vec::new()));
+        let observed = Rc::clone(&statuses);
+        player.on_write(move |_, spec: WonderSwanRegSpec, _, _| {
+            if spec.register == 0x11 {
+                observed.borrow_mut().push(spec.value);
+            }
+        });
+        for index in 0..3 {
+            let block = player.render().unwrap().unwrap();
+            let peak = block
+                .frames()
+                .iter()
+                .flatten()
+                .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+            assert!(
+                peak < 0.0001,
+                "first_control={first_control}, block={index}, peak={peak}"
+            );
+        }
+        let mut audible = false;
+        while let Some(block) = player.render().unwrap() {
+            audible |= block.frames().iter().flatten().any(|sample| *sample > 0.01);
+        }
+        assert!(audible);
+        assert_eq!(
+            *statuses.borrow(),
+            if first_control {
+                vec![0, 8]
+            } else {
+                vec![8, 0, 8]
+            }
+        );
+    }
+}
+
+#[test]
+fn vgm_output_initialization_is_not_repeated_on_loop() {
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::WonderSwan, Instance::Primary, 3_072_000);
+    builder.set_loop_index(0);
+    for (register, value) in [(0x0f, 0), (0x11, 0)] {
+        builder.add_chip_write(Instance::Primary, WonderSwanRegSpec { register, value });
+    }
+    builder.add_vgm_command(WaitSamples(64));
+    let options = VgmSequencerOptions {
+        playback: PlaybackOptions {
+            loop_count: Some(2),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut player = VgmSequencer::new(builder.finalize(), 44_100, 32, options).unwrap();
+    let statuses = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&statuses);
+    player.on_write(move |_, spec: WonderSwanRegSpec, _, _| {
+        if spec.register == 0x11 {
+            observed.borrow_mut().push(spec.value);
+        }
+    });
+    while player.render().unwrap().is_some() {}
+    assert_eq!(*statuses.borrow(), [8, 0, 0]);
+}
+
+#[test]
+fn generated_wonderswan_commands_receive_output_initialization() {
+    #[derive(Debug)]
+    struct Commands(std::vec::IntoIter<VgmCommand>);
+    impl soundlog::VgmCommandGenerator for Commands {
+        fn next_command(&mut self) -> Result<Option<VgmCommand>, soundlog::ParseError> {
+            Ok(self.0.next())
+        }
+    }
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::WonderSwan, Instance::Primary, 3_072_000);
+    for offset in 0..16 {
+        builder.add_chip_write(
+            Instance::Primary,
+            WonderSwanSpec {
+                offset,
+                value: 0xff,
+            },
+        );
+    }
+    for (register, value) in [(0x0f, 0), (0x08, 0xff), (0x10, 1)] {
+        builder.add_chip_write(Instance::Primary, WonderSwanRegSpec { register, value });
+    }
+    builder.add_vgm_command(WaitSamples(512));
+    let document = builder.finalize();
+    let config = GeneratorConfig {
+        header: document.header,
+        ..Default::default()
+    };
+    let mut player = VgmSequencer::from_generator(
+        Box::new(Commands(document.commands.into_iter())),
+        config,
+        44_100,
+        128,
+    )
+    .unwrap();
+    let mut audible = false;
+    while let Some(block) = player.render().unwrap() {
+        audible |= block.frames().iter().flatten().any(|sample| *sample > 0.01);
+    }
+    assert!(audible);
 }

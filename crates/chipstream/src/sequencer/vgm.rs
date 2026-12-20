@@ -112,7 +112,7 @@ use super::execution::{
 };
 use super::factory::{ChipFactoryConfig, ChipFactoryRegistry};
 use super::{
-    compat::{NesApuCompatibility, PwmCompatibility},
+    compat::{InitialRegisterCompatibility, PwmCompatibility},
     event, volume,
 };
 use config::{ChipConfiguration, VoiceConfig, chip_id};
@@ -1033,7 +1033,10 @@ impl Voice {
 ///
 /// NES APU instances receive an initial `$4015 = 0x0f` before their first
 /// register write, unless that write already targets `$4015`. This synthetic
-/// write also reaches filters, callbacks, and state trackers.
+/// write also reaches filters, callbacks, and state trackers. 
+///
+/// WonderSwan instances similarly receive `$91 = 0x08` before their first register write,
+/// unless that write already targets `$91`.
 ///
 /// YMFM writes are paced per chip, so bursts may delay writes. Queue overflow
 /// is an error; pending writes are applied at the final boundary without
@@ -1098,7 +1101,9 @@ pub struct VgmSequencer<'a> {
     /// Per-instance PWM initialization compatibility state, when enabled.
     pwm_compatibility: Option<[PwmCompatibility; 2]>,
     /// Per-instance NES APU initialization compatibility state.
-    nes_apu_compatibility: [NesApuCompatibility; 2],
+    nes_apu_compatibility: [InitialRegisterCompatibility; 2],
+    /// Per-instance WonderSwan output initialization state.
+    wonderswan_compatibility: [InitialRegisterCompatibility; 2],
     /// Configured fade duration in source samples.
     fade_samples: Option<u32>,
     /// Remaining source samples after fading starts, or `None` before it starts.
@@ -1417,7 +1422,9 @@ pub struct VgmSequencerCheckpoint {
     /// Per-instance PWM compatibility state, when enabled.
     pwm_compatibility: Option<[PwmCompatibility; 2]>,
     /// Per-instance NES APU initialization compatibility state.
-    nes_apu_compatibility: [NesApuCompatibility; 2],
+    nes_apu_compatibility: [InitialRegisterCompatibility; 2],
+    /// Per-instance WonderSwan output initialization state.
+    wonderswan_compatibility: [InitialRegisterCompatibility; 2],
     /// Configured fade duration in source samples.
     fade_samples: Option<u32>,
     /// Remaining source samples before the fade completes.
@@ -2410,7 +2417,8 @@ impl<'a> VgmSequencer<'a> {
             events: VecDeque::new(),
             pending_output: VecDeque::new(),
             pwm_compatibility: Some([PwmCompatibility::default(); 2]),
-            nes_apu_compatibility: [NesApuCompatibility::default(); 2],
+            nes_apu_compatibility: [InitialRegisterCompatibility::default(); 2],
+            wonderswan_compatibility: [InitialRegisterCompatibility::default(); 2],
             fade_samples: None,
             fade_remaining: None,
             fade_frames: None,
@@ -2987,6 +2995,7 @@ impl<'a> VgmSequencer<'a> {
             pending_output: self.pending_output.clone(),
             pwm_compatibility: self.pwm_compatibility,
             nes_apu_compatibility: self.nes_apu_compatibility,
+            wonderswan_compatibility: self.wonderswan_compatibility,
             fade_samples: self.fade_samples,
             fade_remaining: self.fade_remaining,
             fade_frames: self.fade_frames.clone(),
@@ -3115,6 +3124,7 @@ impl<'a> VgmSequencer<'a> {
         self.pending_output.clone_from(&checkpoint.pending_output);
         self.pwm_compatibility = checkpoint.pwm_compatibility;
         self.nes_apu_compatibility = checkpoint.nes_apu_compatibility;
+        self.wonderswan_compatibility = checkpoint.wonderswan_compatibility;
         self.fade_samples = checkpoint.fade_samples;
         self.fade_remaining = checkpoint.fade_remaining;
         self.fade_frames = checkpoint.fade_frames.clone();
@@ -3654,11 +3664,26 @@ impl<'a> VgmSequencer<'a> {
                     .iter()
                     .any(|voice| voice.chip == Chip::NesApu && voice.instance == instance)
                     && let Some(initial) =
-                        self.nes_apu_compatibility[instance as usize].observe(spec.register)
+                        self.nes_apu_compatibility[instance as usize].nes_apu(spec.register)
                 {
                     self.write_chip(
                         instance,
                         ChipRegisterWrite::NesApu(initial),
+                        sample_frame_origin,
+                    )?;
+                }
+            }
+            WonderSwanRegWrite(instance, spec) => {
+                if self
+                    .voices
+                    .iter()
+                    .any(|voice| voice.chip == Chip::WonderSwan && voice.instance == instance)
+                    && let Some(initial) =
+                        self.wonderswan_compatibility[instance as usize].wonderswan(spec.register)
+                {
+                    self.write_chip(
+                        instance,
+                        ChipRegisterWrite::WonderSwanReg(initial),
                         sample_frame_origin,
                     )?;
                 }
