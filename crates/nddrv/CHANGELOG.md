@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.1
+
+- Fix MDX playback compatibility for FM notes and PCM across rests preceded by
+  key-off disable (`$F7`).
+
 ## v1.1.0
 
 - Fix WonderSwan playback for songs that omit output initialization.
