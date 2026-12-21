@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.2.0
+
+- Fix playback of RF5C68 and RF5C164 songs containing writes to unused
+  registers.
+- Allow VGM songs with many small data blocks while retaining a memory budget.
+- Improve playback safety limits to account for processing work over time, and
+  reject malformed MDX repeat loops that could cause unbounded memory growth.
+- Limit the number of commands retained when parsing song documents to prevent
+  excessive memory use.
+
 ## v1.1.1
 
 - Fix MDX playback compatibility for FM notes and PCM across rests preceded by
