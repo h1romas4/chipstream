@@ -66,8 +66,8 @@ pub struct MdxSequencerOptions {
     /// Maximum source time between shared song-loop boundaries; `None` disables it.
     /// Default: 20 minutes.
     pub max_duration: Option<std::time::Duration>,
-    /// Maximum commands per tick; `None` disables the limit.
-    pub max_commands_per_tick: Option<u32>,
+    /// Source-command work budget, replenished by elapsed playback time.
+    pub work_limits: Option<soundlog::stream_budget::StreamWorkLimits>,
     /// Maximum decoded PCM samples cached by the driver; `None` disables the limit.
     pub max_decoded_pcm_samples: Option<u32>,
 }
@@ -82,7 +82,7 @@ impl Default for MdxSequencerOptions {
             okim6258_clock: driver.okim6258_clock,
             adpcm_mode: driver.adpcm_mode,
             max_duration: driver.max_duration,
-            max_commands_per_tick: driver.max_commands_per_tick,
+            work_limits: driver.work_limits,
             max_decoded_pcm_samples: driver.max_decoded_pcm_samples,
         }
     }
@@ -97,7 +97,7 @@ impl From<MdxSequencerOptions> for MdxToVgmOptions {
             adpcm_mode: options.adpcm_mode,
             loop_count: options.playback.loop_count,
             max_duration: options.max_duration,
-            max_commands_per_tick: options.max_commands_per_tick,
+            work_limits: options.work_limits,
             max_decoded_pcm_samples: options.max_decoded_pcm_samples,
             ..Self::default()
         }
@@ -611,6 +611,17 @@ impl<'a> MdxSequencer<'a> {
     pub fn set_render_limits(&mut self, limits: VgmRenderLimits) -> Result<(), MdxSequencerError> {
         self.player
             .set_render_limits(limits)
+            .map_err(MdxSequencerError::Playback)
+    }
+
+    /// Set the generated VGM stream's work budget before rendering or seeking.
+    /// MDX source-command work is configured separately in the options.
+    pub fn set_stream_work_limits(
+        &mut self,
+        limits: Option<soundlog::stream_budget::StreamWorkLimits>,
+    ) -> Result<(), MdxSequencerError> {
+        self.player
+            .set_stream_work_limits(limits)
             .map_err(MdxSequencerError::Playback)
     }
 

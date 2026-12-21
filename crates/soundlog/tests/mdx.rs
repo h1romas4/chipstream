@@ -199,7 +199,10 @@ fn mdx_observer_reports_repeated_positions_and_respects_budget() {
     let mut generator = to_vgm_stream_generator_with_observer(
         package,
         MdxToVgmOptions {
-            max_commands_per_tick: Some(1),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 1,
+                ..Default::default()
+            }),
             ..Default::default()
         },
         move |event| observed.borrow_mut().push(event),
@@ -410,14 +413,20 @@ fn conversion_command_limit_stops_finite_nested_repeats() {
     }
     let bytes = builder.finalize().unwrap().to_bytes().unwrap();
     let package = MdxPackage::parse(&bytes, None).unwrap();
-    let expected = MdxConvertError::CommandLimitExceeded {
-        max_commands_per_tick: 10,
+    let expected = MdxConvertError::StreamWorkLimitExceeded {
+        limits: soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 10,
+            ..Default::default()
+        },
     };
     for loop_count in [None, Some(1)] {
         let options = MdxToVgmOptions {
             loop_count,
             max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
-            max_commands_per_tick: Some(10),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 10,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         assert_eq!(to_vgm_document(&package, &options).unwrap_err(), expected);
@@ -460,15 +469,21 @@ fn conversion_command_limit_stops_lazy_empty_infinite_repeat() {
     let package = MdxPackage::parse(&bytes, None).unwrap();
     let options = MdxToVgmOptions {
         max_duration: Some(std::time::Duration::from_micros(1 * 14_336)),
-        max_commands_per_tick: Some(10),
+        work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 10,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let mut generator: Box<dyn VgmCommandGenerator> = (package, options).into();
     let error = generator.next_command().unwrap_err();
     assert_eq!(
         error.source().unwrap().downcast_ref::<MdxConvertError>(),
-        Some(&MdxConvertError::CommandLimitExceeded {
-            max_commands_per_tick: 10,
+        Some(&MdxConvertError::StreamWorkLimitExceeded {
+            limits: soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 10,
+                ..Default::default()
+            },
         })
     );
 }
@@ -494,20 +509,28 @@ fn conversion_command_limit_boundaries_reset_and_disable() {
     };
     for max_commands_per_tick in [Some(3), None] {
         let options = MdxToVgmOptions {
-            max_commands_per_tick,
+            work_limits: max_commands_per_tick.map(|max_burst| {
+                soundlog::stream_budget::StreamWorkLimits {
+                    max_burst,
+                    ..Default::default()
+                }
+            }),
             ..Default::default()
         };
         assert!(to_vgm_document(&package, &options).is_ok());
     }
     for max_commands_per_tick in [0, 2] {
         let options = MdxToVgmOptions {
-            max_commands_per_tick: Some(max_commands_per_tick),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: max_commands_per_tick,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         assert_eq!(
             to_vgm_document(&package, &options).unwrap_err(),
-            MdxConvertError::CommandLimitExceeded {
-                max_commands_per_tick,
+            MdxConvertError::StreamWorkLimitExceeded {
+                limits: options.work_limits.unwrap(),
             }
         );
     }
@@ -532,7 +555,10 @@ fn conversion_command_limit_counts_all_tracks() {
         pdx: None,
     };
     let options = MdxToVgmOptions {
-        max_commands_per_tick: Some(4),
+        work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 4,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     assert!(to_vgm_document(&package, &options).is_ok());
@@ -540,19 +566,57 @@ fn conversion_command_limit_counts_all_tracks() {
         to_vgm_document_with_diagnostics(
             &package,
             &MdxToVgmOptions {
-                max_commands_per_tick: Some(3),
+                work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                    max_burst: 3,
+                    ..Default::default()
+                }),
                 ..options
             }
         )
         .unwrap_err(),
         MdxPlaybackCheckError::Conversion {
-            error: MdxConvertError::CommandLimitExceeded {
-                max_commands_per_tick: 3,
+            error: MdxConvertError::StreamWorkLimitExceeded {
+                limits: soundlog::stream_budget::StreamWorkLimits {
+                    max_burst: 3,
+                    ..Default::default()
+                },
             },
             track: Some(1),
             command_index: Some(1),
         }
     );
+}
+
+#[test]
+fn mdx_ticks_replenish_work_instead_of_resetting_it() {
+    let mut builder = MdxBuilder::new();
+    for _ in 0..3 {
+        for value in [1, 2, 3] {
+            builder.add_mdx_command(
+                0,
+                soundlog::mdx::command::MdxOpmRegisterWrite {
+                    register: 0x1a,
+                    value,
+                },
+            );
+        }
+        builder.add_mdx_command(0, MdxRest { ticks: 1 });
+    }
+    let package = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    let options = MdxToVgmOptions {
+        work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 4,
+            work_per_second: 100,
+        }),
+        ..Default::default()
+    };
+    assert!(matches!(
+        to_vgm_document(&package, &options),
+        Err(MdxConvertError::StreamWorkLimitExceeded { .. })
+    ));
 }
 
 #[test]
@@ -1318,7 +1382,10 @@ fn playback_check_bounds_commands_within_one_tick() {
         &package,
         MdxToVgmOptions {
             loop_count: Some(1),
-            max_commands_per_tick: Some(0),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 0,
+                ..Default::default()
+            }),
             ..Default::default()
         },
         MdxPlaybackCheckLimits {

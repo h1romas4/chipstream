@@ -4,6 +4,7 @@ use super::command::XgmCommand;
 use super::document::XgmDocument;
 use crate::ParseError;
 use crate::chip::{PsgSpec, Ym2612Spec};
+use crate::stream_budget::{StreamWorkBudget, StreamWorkLimits};
 use crate::vgm::command::{EndOfData, Instance, VgmCommand, WaitSamples};
 use crate::vgm::{VgmCommandGenerator, VgmStream};
 use std::cell::Cell;
@@ -21,17 +22,16 @@ pub struct XgmPlaybackOptions {
     /// Zero-based track index.
     pub track: usize,
     /// Number of plays, including the first; `None` repeats without counting loops.
-    /// Zero is treated as one play. The frame and command limits still apply.
+    /// Zero is treated as one play. The duration and work limits still apply.
     /// A finite-playback loop count cannot exceed `u32::MAX`.
     pub loop_count: Option<u32>,
     /// Maximum source time per traversal; resets on a loop.
     /// Default: 20 minutes for both NTSC and PAL.
     /// `None` disables the limit, including for infinite playback.
     pub max_duration: Option<Duration>,
-    /// Maximum XGM commands between frame waits. Default: 100,000.
-    /// `None` disables the limit; zero rejects every command. Disabling it can
-    /// make `next_command` run indefinitely on a loop without output or waits.
-    pub max_commands_per_frame: Option<u32>,
+    /// Source-command work budget, replenished by elapsed VGM samples.
+    /// `None` can make `next_command` run indefinitely on a zero-time loop.
+    pub work_limits: Option<StreamWorkLimits>,
 }
 
 impl Default for XgmPlaybackOptions {
@@ -40,7 +40,7 @@ impl Default for XgmPlaybackOptions {
             track: 0,
             loop_count: Some(1),
             max_duration: Some(Duration::from_secs(20 * 60)),
-            max_commands_per_frame: Some(100_000),
+            work_limits: Some(StreamWorkLimits::default()),
         }
     }
 }
@@ -56,7 +56,6 @@ impl Default for XgmPlaybackOptions {
 /// fn describe(error: XgmPlaybackError) {
 ///     match error {
 ///         XgmPlaybackError::DurationLimitExceeded { .. } => {}
-///         XgmPlaybackError::CommandLimitExceeded { .. } => {}
 ///         XgmPlaybackError::LoopCountOverflow => {}
 ///     }
 /// }
@@ -69,11 +68,6 @@ pub enum XgmPlaybackError {
         /// Configured source-time limit.
         max_duration: Duration,
     },
-    /// Too many commands were executed without a frame wait.
-    CommandLimitExceeded {
-        /// Configured command limit.
-        max_commands_per_frame: u32,
-    },
     /// The number of completed loop traversals cannot be represented.
     LoopCountOverflow,
 }
@@ -84,12 +78,6 @@ impl fmt::Display for XgmPlaybackError {
             Self::DurationLimitExceeded { max_duration } => {
                 write!(f, "XGM playback duration limit exceeded ({max_duration:?})")
             }
-            Self::CommandLimitExceeded {
-                max_commands_per_frame,
-            } => write!(
-                f,
-                "XGM playback command limit exceeded (maximum {max_commands_per_frame} commands without a frame wait)"
-            ),
             Self::LoopCountOverflow => write!(f, "XGM playback loop count overflow"),
         }
     }
@@ -143,8 +131,8 @@ pub struct XgmVgmGenerator {
     loops: u32,
     /// Number of XGM frames processed.
     frames: u32,
-    /// Commands executed since the most recent frame boundary.
-    commands_since_frame: u32,
+    /// Work credit for source commands.
+    work: StreamWorkBudget,
     /// Active sample playback state for the four XGM PCM channels.
     channels: [PcmChannel; 4],
     /// Generated VGM commands waiting to be returned.
@@ -172,8 +160,9 @@ pub struct XgmVgmGenerator {
 impl XgmVgmGenerator {
     /// Validate a document and create a generator for the selected track.
     ///
-    /// During playback, exceeding a limit or the loop counter's range returns
-    /// [`ParseError::GeneratorError`] containing an [`XgmPlaybackError`].
+    /// Duration and loop-counter errors are returned as
+    /// [`ParseError::GeneratorError`]; work-budget exhaustion returns
+    /// [`ParseError::StreamWorkLimitExceeded`].
     pub fn new(document: XgmDocument, mut options: XgmPlaybackOptions) -> Result<Self, ParseError> {
         document.validate()?;
         if options.track >= document.tracks.len() {
@@ -190,7 +179,7 @@ impl XgmVgmGenerator {
             command_index: 0,
             loops: 0,
             frames: 0,
-            commands_since_frame: 0,
+            work: StreamWorkBudget::new(options.work_limits),
             channels: [PcmChannel::default(); 4],
             pending: VecDeque::new(),
             time: 0,
@@ -290,6 +279,7 @@ impl XgmVgmGenerator {
             })?;
             self.wait = 0;
             self.time = time;
+            self.work.advance(usize::from(wait));
             return Ok(Some(VgmCommand::WaitSamples(WaitSamples(wait))));
         }
         let earliest = (u64::from(self.time) * PCM_RATE).div_ceil(VGM_RATE);
@@ -306,6 +296,7 @@ impl XgmVgmGenerator {
             })?;
             self.wait = 0;
             self.time = time;
+            self.work.advance(usize::from(wait));
             return Ok(Some(VgmCommand::WaitSamples(WaitSamples(wait))));
         }
         if distance > 0 {
@@ -315,6 +306,7 @@ impl XgmVgmGenerator {
             })?;
             self.wait -= wait;
             self.time = time;
+            self.work.advance(usize::from(wait));
             return Ok(Some(VgmCommand::WaitSamples(WaitSamples(wait))));
         }
         self.next_pcm_index = self
@@ -347,13 +339,10 @@ impl VgmCommandGenerator for XgmVgmGenerator {
                     "XGM track ended without an end or loop command".into(),
                 ));
             };
-            if let Some(limit) = self.options.max_commands_per_frame
-                && self.commands_since_frame >= limit
-            {
-                return Err(XgmPlaybackError::CommandLimitExceeded {
-                    max_commands_per_frame: limit,
-                }
-                .into());
+            if !self.work.charge() {
+                return Err(ParseError::StreamWorkLimitExceeded {
+                    limits: self.work.limits().expect("enabled work limit"),
+                });
             }
             if matches!(command, XgmCommand::Frame) {
                 let next_frame = self.frames.checked_add(1).ok_or_else(|| {
@@ -374,12 +363,10 @@ impl VgmCommandGenerator for XgmVgmGenerator {
                     .checked_add(1)
                     .ok_or(XgmPlaybackError::LoopCountOverflow)?;
             }
-            self.commands_since_frame = self.commands_since_frame.saturating_add(1);
             self.command_index += 1;
             match command {
                 XgmCommand::Frame => {
                     self.frames += 1;
-                    self.commands_since_frame = 0;
                     self.wait = self.document.header.timing.frame_samples();
                 }
                 XgmCommand::Psg(bytes) => {

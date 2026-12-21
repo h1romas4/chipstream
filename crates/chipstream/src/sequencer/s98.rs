@@ -4,6 +4,7 @@ use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use soundlog::s98::{S98Document, S98PlaybackOptions, S98VgmGenerator};
+use soundlog::stream_budget::StreamWorkLimits;
 use soundlog::vgm::{VgmCommandGenerator, VgmStream};
 
 use super::factory::ChipFactoryRegistry;
@@ -19,8 +20,8 @@ pub struct S98SequencerOptions {
     /// Maximum source time per traversal, including during fade; resets on a loop.
     /// Default: 20 minutes.
     pub max_duration: Option<Duration>,
-    /// Maximum source steps without generating a sample wait.
-    pub max_commands_without_wait: Option<u32>,
+    /// Source-command work budget, replenished by elapsed playback time.
+    pub work_limits: Option<StreamWorkLimits>,
 }
 
 impl Default for S98SequencerOptions {
@@ -29,7 +30,7 @@ impl Default for S98SequencerOptions {
         Self {
             playback: PlaybackOptions::default(),
             max_duration: defaults.max_duration,
-            max_commands_without_wait: defaults.max_commands_without_wait,
+            work_limits: defaults.work_limits,
         }
     }
 }
@@ -39,7 +40,7 @@ impl From<S98SequencerOptions> for S98PlaybackOptions {
         Self {
             loop_count: options.playback.loop_count,
             max_duration: options.max_duration,
-            max_commands_without_wait: options.max_commands_without_wait,
+            work_limits: options.work_limits,
         }
     }
 }

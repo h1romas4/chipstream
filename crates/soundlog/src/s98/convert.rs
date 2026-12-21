@@ -3,6 +3,7 @@
 use super::document::{S98Command, S98Device, S98DeviceType, S98Document, S98Port};
 use crate::ParseError;
 use crate::chip;
+use crate::stream_budget::{StreamWorkBudget, StreamWorkLimits};
 use crate::vgm::command::{Instance, VgmCommand, WaitSamples};
 use crate::vgm::header::Ay8910ChipType;
 use crate::{ExecutionEvent, VgmCommandGenerator, VgmHeader};
@@ -21,11 +22,9 @@ pub struct S98PlaybackOptions {
     /// Maximum elapsed source time per traversal; resets on a loop.
     /// Default: 20 minutes. `None` disables this limit.
     pub max_duration: Option<Duration>,
-    /// Maximum source steps without producing a sample wait, including loop
-    /// boundaries.
-    /// Default: 100,000. `None` disables the limit and can permit an
-    /// infinite zero-time loop inside `next_command`.
-    pub max_commands_without_wait: Option<u32>,
+    /// Source-command work budget, replenished by elapsed VGM samples.
+    /// `None` disables the limit and can permit an infinite zero-time loop.
+    pub work_limits: Option<StreamWorkLimits>,
 }
 
 impl Default for S98PlaybackOptions {
@@ -33,7 +32,7 @@ impl Default for S98PlaybackOptions {
         Self {
             loop_count: Some(1),
             max_duration: Some(Duration::from_secs(20 * 60)),
-            max_commands_without_wait: Some(100_000),
+            work_limits: Some(StreamWorkLimits::default()),
         }
     }
 }
@@ -47,11 +46,6 @@ pub enum S98PlaybackError {
         /// Configured limit.
         max_duration: Duration,
     },
-    /// The configured command budget was exceeded.
-    CommandLimitExceeded {
-        /// Configured limit.
-        max_commands_without_wait: u32,
-    },
     /// The finite-playback traversal count cannot be represented.
     LoopCountOverflow,
     /// Elapsed time or a converted wait exceeded the representable sample or tick range.
@@ -64,12 +58,6 @@ impl fmt::Display for S98PlaybackError {
             Self::DurationLimitExceeded { max_duration } => {
                 write!(f, "S98 playback duration limit exceeded ({max_duration:?})")
             }
-            Self::CommandLimitExceeded {
-                max_commands_without_wait,
-            } => write!(
-                f,
-                "S98 playback command limit exceeded ({max_commands_without_wait})"
-            ),
             Self::LoopCountOverflow => write!(f, "S98 playback loop count overflow"),
             Self::TimeOverflow => write!(f, "S98 playback time overflow"),
         }
@@ -148,8 +136,8 @@ pub struct S98VgmGenerator {
     remainder: u32,
     /// VGM samples still due from the most recent S98 wait.
     pending_wait: u32,
-    /// Commands executed since the last emitted wait.
-    commands_without_wait: u32,
+    /// Work credit for source commands and loop boundaries.
+    work: StreamWorkBudget,
     /// Whether source playback has ended.
     finished: bool,
     /// Whether playback ended at the configured loop boundary.
@@ -270,7 +258,7 @@ impl S98VgmGenerator {
             sample: 0,
             remainder: 0,
             pending_wait: 0,
-            commands_without_wait: 0,
+            work: StreamWorkBudget::new(options.work_limits),
             finished: false,
             finished_at_loop: false,
             loop_marker: None,
@@ -315,18 +303,14 @@ impl S98VgmGenerator {
         self.observer = Some(Observer(Box::new(observer)));
     }
 
-    /// Enforces the consecutive-command limit and records the next command.
     fn budget(&mut self) -> Result<(), ParseError> {
-        if let Some(max) = self.options.max_commands_without_wait
-            && self.commands_without_wait >= max
-        {
-            return Err(S98PlaybackError::CommandLimitExceeded {
-                max_commands_without_wait: max,
-            }
-            .into());
+        if self.work.charge() {
+            Ok(())
+        } else {
+            Err(ParseError::StreamWorkLimitExceeded {
+                limits: self.work.limits().expect("enabled work limit"),
+            })
         }
-        self.commands_without_wait = self.commands_without_wait.saturating_add(1);
-        Ok(())
     }
 
     /// Emits at most one VGM wait command and advances the generation timeline.
@@ -338,7 +322,7 @@ impl S98VgmGenerator {
             .ok_or(S98PlaybackError::TimeOverflow)?;
         self.pending_wait -= u32::from(count);
         self.sample = sample;
-        self.commands_without_wait = 0;
+        self.work.advance(usize::from(count));
         Ok(Some(VgmCommand::WaitSamples(WaitSamples(count))))
     }
 }

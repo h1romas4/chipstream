@@ -100,9 +100,10 @@ Stop processing after an error.
   [`set_max_data_block_count()`](VgmStream::set_max_data_block_count), and
   [`set_max_buffer_size()`](VgmStream::set_max_buffer_size). The buffer limit
   applies to chunked input. Pass `None` to disable the block count limit.
-- The default limit is 100,000 raw commands without sample-time progress.
-  Use [`set_max_commands_without_wait()`](VgmStream::set_max_commands_without_wait)
-  to change it or pass `None` to disable it.
+- Raw VGM commands and DAC steps share a work budget: by default it permits a
+    burst of 100,000 units and replenishes 1,000,000 units per second of source
+    time. Use [`set_work_limits()`](VgmStream::set_work_limits) to configure or
+    disable it. MDX, S98, and XGM source generators have separate work budgets.
 
 ## Examples
 

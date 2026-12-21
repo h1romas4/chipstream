@@ -24,6 +24,7 @@ use crate::mdx::package::{MdxPackage, MdxPcmReference};
 use crate::mdx::pcm::{AdpcmEncoder, Pcm8aFormat, decode_pcm8a_with_pcm16_15khz};
 use crate::mdx::pcm_mixer::{self, PcmChannelState, PcmOutputFilter};
 use crate::mdx::tone::MdxTone;
+use crate::stream_budget::{StreamWorkBudget, StreamWorkLimits};
 use crate::vgm::command::{EndOfData, Instance, VgmCommand, WaitSamples};
 use crate::vgm::stream::VgmCommandGenerator;
 use crate::vgm::{VGM_SAMPLE_RATE, VgmBuilder, VgmDocument, VgmStream};
@@ -200,11 +201,9 @@ pub struct MdxToVgmOptions {
     /// Maximum total playback steps for bounded conversion; `None` disables it.
     /// Unlike `max_duration`, this processing budget does not reset at loops.
     pub max_steps: Option<u32>,
-    /// Maximum MDX commands executed across all tracks without advancing
-    /// playback time. The count resets only when a tick of time elapses,
-    /// not at generator calls or loop boundaries. Applies to eager conversion
-    /// and lazy streaming. The default is 100,000; `None` disables the limit.
-    pub max_commands_per_tick: Option<u32>,
+    /// MDX source-command work budget, replenished by elapsed VGM samples.
+    /// Applies to eager conversion and lazy streaming; `None` disables it.
+    pub work_limits: Option<StreamWorkLimits>,
     /// Maximum VGM commands retained by eager conversion, including
     /// initialization, closing commands, and all song traversals.
     /// Checked after each step and finalization, so temporary storage can
@@ -229,7 +228,7 @@ impl Default for MdxToVgmOptions {
             loop_count: None,
             max_duration: Some(Duration::from_secs(20 * 60)),
             max_steps: None,
-            max_commands_per_tick: Some(100_000),
+            work_limits: Some(StreamWorkLimits::default()),
             max_output_commands: Some(14_000_000),
             max_decoded_pcm_samples: Some(32_000_000),
         }
@@ -248,7 +247,7 @@ impl Default for MdxToVgmOptions {
 ///     match error {
 ///         MdxConvertError::DurationLimitExceeded { .. }
 ///         | MdxConvertError::StepLimitExceeded { .. }
-///         | MdxConvertError::CommandLimitExceeded { .. }
+///         | MdxConvertError::StreamWorkLimitExceeded { .. }
 ///         | MdxConvertError::OutputCommandLimitExceeded { .. }
 ///         | MdxConvertError::DecodedPcmSampleLimitExceeded { .. }
 ///         | MdxConvertError::SamplePositionOverflow
@@ -274,10 +273,10 @@ pub enum MdxConvertError {
         /// Configured maximum number of playback steps.
         max_steps: u32,
     },
-    /// Playback would execute too many MDX commands without advancing time.
-    CommandLimitExceeded {
-        /// Configured maximum number of commands between elapsed ticks.
-        max_commands_per_tick: u32,
+    /// MDX source-command work exceeded the configured time-based budget.
+    StreamWorkLimitExceeded {
+        /// Configured burst and sustained work limits.
+        limits: StreamWorkLimits,
     },
     /// Eager conversion would retain too many generated VGM commands.
     OutputCommandLimitExceeded {
@@ -338,11 +337,10 @@ impl fmt::Display for MdxConvertError {
                 f,
                 "MDX conversion decoded PCM sample limit exceeded (maximum {max_decoded_pcm_samples} samples)"
             ),
-            MdxConvertError::CommandLimitExceeded {
-                max_commands_per_tick,
-            } => write!(
+            MdxConvertError::StreamWorkLimitExceeded { limits } => write!(
                 f,
-                "MDX conversion command limit exceeded (maximum {max_commands_per_tick} commands without advancing playback time)"
+                "MDX stream work limit exceeded: burst {}, {} units per second",
+                limits.max_burst, limits.work_per_second
             ),
             MdxConvertError::OutputCommandLimitExceeded {
                 max_output_commands,
@@ -626,7 +624,7 @@ fn convert_document(
             std::mem::take(&mut generator.playback.pcm_output.sample_ranges);
         repeat.playback.timing.elapsed_duration = generator.playback.timing.elapsed_duration;
         repeat.playback.steps = generator.playback.steps;
-        repeat.playback.timing.commands_since_tick = generator.playback.timing.commands_since_tick;
+        repeat.playback.work = generator.playback.work.clone();
         if diagnostics {
             repeat.playback.check_state = Some(PlaybackCheckState::default());
         }
@@ -1376,8 +1374,6 @@ struct PlaybackTimingState {
     sample_remainder: u32,
     /// Source time since the last shared song loop.
     elapsed_duration: Duration,
-    /// Commands executed since the most recent elapsed tick.
-    commands_since_tick: u32,
 }
 
 impl PlaybackTimingState {
@@ -1387,13 +1383,11 @@ impl PlaybackTimingState {
             tempo: DEFAULT_TEMPO,
             sample_remainder: 0,
             elapsed_duration: Duration::ZERO,
-            commands_since_tick: 0,
         }
     }
 
     /// Advances one MDX tick and returns its duration and VGM sample count.
     fn advance_tick(&mut self) -> (u32, u32) {
-        self.commands_since_tick = 0;
         let tick_microseconds = 256 * u32::from(256u16 - u16::from(self.tempo));
         let sample_accumulator = self.sample_remainder + tick_microseconds * VGM_SAMPLE_RATE;
         let samples = sample_accumulator / MICROSECONDS_PER_SECOND;
@@ -1505,9 +1499,8 @@ struct PlaybackState<P: Borrow<MdxPackage>> {
     pcm_mode: MdxPcmMode,
     /// ADPCM processing mode selected by the caller.
     adpcm_mode: AdpcmMode,
-    /// Maximum MDX commands executed across all tracks between elapsed ticks.
-    /// `None` disables the limit.
-    max_commands_per_tick: Option<u32>,
+    /// Work credit for MDX source commands across all tracks.
+    work: StreamWorkBudget,
     /// Total playback steps performed, including loop-boundary steps.
     steps: u32,
     /// Per-track command cursors and playback state for the MDX tracks.
@@ -1601,7 +1594,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             package,
             pcm_mode,
             adpcm_mode,
-            max_commands_per_tick: None,
+            work: StreamWorkBudget::new(None),
             steps: 0,
             tracks,
             jump_source_map: None,
@@ -1914,14 +1907,11 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                     state.commands += 1;
                 }
             }
-            if let Some(max_commands_per_tick) = self.max_commands_per_tick
-                && self.timing.commands_since_tick >= max_commands_per_tick
-            {
-                return Err(MdxConvertError::CommandLimitExceeded {
-                    max_commands_per_tick,
+            if !self.work.charge() {
+                return Err(MdxConvertError::StreamWorkLimitExceeded {
+                    limits: self.work.limits().expect("enabled work limit"),
                 });
             }
-            self.timing.commands_since_tick = self.timing.commands_since_tick.saturating_add(1);
             if let Some(observer) = &mut self.observer {
                 (observer.callback)(MdxExecutionEvent {
                     sample: observer.sample,
@@ -2765,6 +2755,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
     /// samples to maintain accurate playback timing.
     fn emit_wait(&mut self, builder: &mut VgmBuilder) -> Result<(), MdxConvertError> {
         let (tick_microseconds, samples) = self.timing.advance_tick();
+        self.work.advance(samples as usize);
         if let Some(observer) = &mut self.observer {
             observer.sample = observer
                 .sample
@@ -3081,7 +3072,7 @@ impl From<MdxConvertError> for MdxPlaybackCheckError {
 /// not source-text lines. Limits also apply within a tick, preventing command-only
 /// repeats from blocking the caller indefinitely.
 /// This check uses `limits` rather than [`MdxToVgmOptions::max_duration`],
-/// [`MdxToVgmOptions::max_steps`], or [`MdxToVgmOptions::max_commands_per_tick`].
+/// [`MdxToVgmOptions::max_steps`], or [`MdxToVgmOptions::work_limits`].
 ///
 /// # Errors
 ///
@@ -3107,7 +3098,7 @@ pub fn check_playback(
         MdxToVgmOptions {
             max_duration: None,
             max_steps: None,
-            max_commands_per_tick: None,
+            work_limits: None,
             ..options
         },
         false,
@@ -3189,7 +3180,7 @@ impl<P: Borrow<MdxPackage>> MdxVgmGenerator<P> {
             options.loop_count,
             mark_native_loop,
         );
-        playback.max_commands_per_tick = options.max_commands_per_tick;
+        playback.work.reset(options.work_limits);
         playback.pcm_output.max_decoded_pcm_samples = options.max_decoded_pcm_samples;
         Self {
             playback,
@@ -3768,11 +3759,14 @@ mod tests {
         let options = MdxToVgmOptions {
             loop_count: Some(4),
             max_duration: Some(Duration::from_secs(1)),
-            max_commands_per_tick: Some(5),
+            work_limits: Some(StreamWorkLimits {
+                max_burst: 5,
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        let expected = MdxConvertError::CommandLimitExceeded {
-            max_commands_per_tick: 5,
+        let expected = MdxConvertError::StreamWorkLimitExceeded {
+            limits: options.work_limits.unwrap(),
         };
         assert_eq!(to_vgm_document(&package, &options).unwrap_err(), expected);
         let mut generator = MdxVgmGenerator::new(package, options, false);
@@ -3785,7 +3779,7 @@ mod tests {
             Some(&expected)
         );
         assert_eq!(generator.playback.timing.elapsed_duration, Duration::ZERO);
-        assert_eq!(generator.playback.timing.commands_since_tick, 5);
+        assert!(!generator.playback.work.charge());
     }
 
     #[test]
@@ -3938,19 +3932,17 @@ mod tests {
     }
 
     #[test]
-    fn conversion_command_limit_default_and_unlimited_counter() {
+    fn conversion_work_limit_default_and_unlimited_budget() {
         assert_eq!(
-            MdxToVgmOptions::default().max_commands_per_tick,
-            Some(100_000)
+            MdxToVgmOptions::default().work_limits,
+            Some(StreamWorkLimits::default())
         );
         let mut playback = playback_state(MdxPcmMode::LegacyAdpcm, AdpcmMode::Through);
-        playback.timing.commands_since_tick = u32::MAX;
         playback
             .process_commands(8, &mut VgmBuilder::new())
             .unwrap();
-        assert_eq!(playback.timing.commands_since_tick, u32::MAX);
-        playback.timing.advance_tick();
-        assert_eq!(playback.timing.commands_since_tick, 0);
+        assert_eq!(playback.work.limits(), None);
+        assert!(playback.work.charge());
     }
 
     #[test]

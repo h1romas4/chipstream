@@ -278,7 +278,10 @@ fn loop_marker_continues_playback_but_respects_limits_and_natural_end() {
     let (mut generator, marker) = XgmVgmGenerator::new_with_loop_marker(
         builder.finalize().unwrap(),
         XgmPlaybackOptions {
-            max_commands_per_frame: Some(3),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 3,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     )
@@ -616,7 +619,10 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
     ]));
     let options = XgmPlaybackOptions {
         loop_count: None,
-        max_commands_per_frame: Some(3),
+        work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 3,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let mut generator = XgmVgmGenerator::new(builder.finalize().unwrap(), options).unwrap();
@@ -628,17 +634,12 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
         generator.next_command().unwrap(),
         Some(VgmCommand::Sn76489Write(..))
     ));
-    let expected = XgmPlaybackError::CommandLimitExceeded {
-        max_commands_per_frame: 3,
-    };
-    assert_eq!(
-        playback_error(generator.next_command().unwrap_err()),
-        expected
-    );
-    assert_eq!(
-        playback_error(generator.next_command().unwrap_err()),
-        expected
-    );
+    for _ in 0..2 {
+        assert!(matches!(
+            generator.next_command(),
+            Err(ParseError::StreamWorkLimitExceeded { limits }) if limits.max_burst == 3
+        ));
+    }
 
     let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
     builder.add_track(track(vec![XgmCommand::Frame, XgmCommand::Loop(0)]));
@@ -646,7 +647,10 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
     let options = XgmPlaybackOptions {
         loop_count: None,
         max_duration: Some(std::time::Duration::from_nanos(33_333_334)),
-        max_commands_per_frame: Some(2),
+        work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 2,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let mut generator = XgmVgmGenerator::new(doc.clone(), options).unwrap();
@@ -679,7 +683,7 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
     );
     let unlimited = XgmPlaybackOptions {
         max_duration: None,
-        max_commands_per_frame: None,
+        work_limits: None,
         ..options
     };
     let mut generator = XgmVgmGenerator::new(doc, unlimited).unwrap();
@@ -689,6 +693,37 @@ fn playback_limits_survive_output_and_reset_only_on_frame_waits() {
             Some(VgmCommand::WaitSamples(_))
         ));
     }
+}
+
+#[test]
+fn xgm_frames_replenish_work_instead_of_resetting_it() {
+    let mut builder = XgmBuilder::new(XgmTiming::Ntsc);
+    builder.add_track(track(vec![
+        XgmCommand::Psg(vec![0x90]),
+        XgmCommand::Psg(vec![0x90]),
+        XgmCommand::Psg(vec![0x90]),
+        XgmCommand::Frame,
+        XgmCommand::Loop(0),
+    ]));
+    let mut generator = XgmVgmGenerator::new(
+        builder.finalize().unwrap(),
+        XgmPlaybackOptions {
+            loop_count: None,
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 4,
+                work_per_second: 60,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..4 {
+        assert!(generator.next_command().unwrap().is_some());
+    }
+    assert!(matches!(
+        generator.next_command(),
+        Err(ParseError::StreamWorkLimitExceeded { .. })
+    ));
 }
 
 #[test]
@@ -708,34 +743,36 @@ fn playback_limits_no_output_pcm_loops_and_zero_budget() {
             doc.clone(),
             XgmPlaybackOptions {
                 loop_count: None,
-                max_commands_per_frame: Some(limit),
+                work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                    max_burst: limit,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         )
         .unwrap();
-        assert_eq!(
-            playback_error(generator.next_command().unwrap_err()),
-            XgmPlaybackError::CommandLimitExceeded {
-                max_commands_per_frame: limit
-            }
-        );
+        assert!(matches!(
+            generator.next_command(),
+            Err(ParseError::StreamWorkLimitExceeded { limits }) if limits.max_burst == limit
+        ));
     }
     let generator = XgmVgmGenerator::new(
         doc,
         XgmPlaybackOptions {
             loop_count: None,
-            max_commands_per_frame: Some(3),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 3,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     )
     .unwrap();
     let mut stream = VgmStream::from_generator(Box::new(generator));
-    assert_eq!(
-        playback_error(stream.next().unwrap().unwrap_err()),
-        XgmPlaybackError::CommandLimitExceeded {
-            max_commands_per_frame: 3
-        }
-    );
+    assert!(matches!(
+        stream.next(),
+        Some(Err(ParseError::StreamWorkLimitExceeded { limits })) if limits.max_burst == 3
+    ));
 }
 
 #[test]

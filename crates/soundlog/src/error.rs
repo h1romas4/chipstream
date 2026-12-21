@@ -26,8 +26,7 @@ use std::fmt;
 ///         | ParseError::UnsupportedCompressionType(_)
 ///         | ParseError::UnsupportedStreamOperation { .. }
 ///         | ParseError::BufferSizeExceeded { .. }
-///         | ParseError::CommandLimitExceeded { .. }
-///         | ParseError::StreamStepLimitExceeded { .. }
+///         | ParseError::StreamWorkLimitExceeded { .. }
 ///         | ParseError::DacStreamStepOverflow { .. }
 ///         | ParseError::SamplePositionOverflow
 ///         | ParseError::LoopCountOverflow
@@ -155,16 +154,10 @@ pub enum ParseError {
         attempted_size: usize,
     },
 
-    /// Too many VGM commands were processed without advancing sample time.
-    CommandLimitExceeded {
-        /// Maximum number of commands permitted without advancing sample time.
-        limit: u32,
-    },
-
-    /// Too many DAC stream steps were processed during one input wait.
-    StreamStepLimitExceeded {
-        /// Maximum DAC stream steps permitted during one input wait.
-        limit: u32,
+    /// Command or DAC work exceeded the configured time-based budget.
+    StreamWorkLimitExceeded {
+        /// Configured burst and sustained work limits.
+        limits: crate::stream_budget::StreamWorkLimits,
     },
 
     /// A DAC stream's cumulative step index cannot be incremented.
@@ -283,13 +276,10 @@ impl fmt::Display for ParseError {
                 f,
                 "buffer size limit exceeded: current {current_size} bytes, limit {limit} bytes, attempted to add {attempted_size} bytes"
             ),
-            ParseError::CommandLimitExceeded { limit } => write!(
+            ParseError::StreamWorkLimitExceeded { limits } => write!(
                 f,
-                "VGM command limit exceeded: {limit} commands without advancing sample time"
-            ),
-            ParseError::StreamStepLimitExceeded { limit } => write!(
-                f,
-                "DAC stream step limit exceeded: {limit} steps during one input wait"
+                "stream work limit exceeded: burst {}, {} units per second",
+                limits.max_burst, limits.work_per_second
             ),
             ParseError::DacStreamStepOverflow { stream_id } => {
                 write!(f, "DAC stream {stream_id} step index overflow")
@@ -378,12 +368,10 @@ mod tests {
                 "missing terminator for MDX title",
             ),
             (
-                ParseError::CommandLimitExceeded { limit: 100_000 },
-                "VGM command limit exceeded: 100000 commands without advancing sample time",
-            ),
-            (
-                ParseError::StreamStepLimitExceeded { limit: 1_000_000 },
-                "DAC stream step limit exceeded: 1000000 steps during one input wait",
+                ParseError::StreamWorkLimitExceeded {
+                    limits: crate::stream_budget::StreamWorkLimits::default(),
+                },
+                "stream work limit exceeded: burst 100000, 1000000 units per second",
             ),
             (
                 ParseError::DacStreamStepOverflow { stream_id: 7 },

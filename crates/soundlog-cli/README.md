@@ -525,8 +525,9 @@ The conversion options include `--pdx <PDX_FILE>`, `--ym2151-clock <HZ>`,
 
 `--max-seconds <SECONDS>` limits source time between shared song-loop
 boundaries (default: 1,200; `0`
-disables this limit). A separate fixed limit of 100,000 MDX commands without
-advancing playback time remains enabled even with `--max-seconds 0`.
+disables this limit). A separate work budget permits a burst of 100,000 MDX
+commands and replenishes 1,000,000 per second of source time, even with
+`--max-seconds 0`.
 Eager conversion also caps output at 14,000,000 VGM commands.
 
 By default, conversion writes one loop iteration as a finite VGM with no loop
@@ -698,8 +699,8 @@ soundlog xgm stream samples/example.xgm --track 0
 `test`, `convert`, and `stream` accept `--track`, `--loop-count`,
 `--max-seconds`, and `--max-commands`. Track indices are zero-based; track 0 is
 the default. The other defaults are one playthrough, 1,200 seconds per
-traversal for either timing mode, and
-100,000 commands between frame waits. Passing zero for either limit disables
+traversal for either timing mode, and a 100,000-command burst replenished at
+1,000,000 commands per second of source time. Passing zero for either limit disables
 that limit; a loop count of zero means one playthrough. `test` and `stream` also
 accept `--dry-run`. XGM2 is not supported.
 
@@ -726,8 +727,8 @@ soundlog s98 stream samples/example.s98
 
 `test`, `convert`, and `stream` accept `--loop-count`,
 `--max-seconds`, and `--max-commands`. The defaults are one playthrough,
-1,200 seconds of source time per traversal, and 100,000 consecutive
-source commands without a wait. Passing zero disables the corresponding limit;
+1,200 seconds of source time per traversal, and a 100,000-command burst
+replenished at 1,000,000 commands per second of source time. Passing zero disables the corresponding limit;
 A loop count of zero means one playthrough.
 `test` and `stream` also accept `--dry-run`.
 

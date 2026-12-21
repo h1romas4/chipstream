@@ -14,6 +14,7 @@
 use crate::ParseError;
 use crate::VgmDocument;
 use crate::chip;
+use crate::stream_budget::{StreamWorkBudget, StreamWorkLimits};
 use crate::vgm::command::{
     DataBlock, Instance, LengthMode, SetStreamData, SetStreamFrequency, SetupStreamControl,
     StartStream, StartStreamFastCall, StopStream, VgmCommand, WaitSamples,
@@ -545,12 +546,6 @@ const DEFAULT_MAX_DATA_BLOCK_SIZE: usize = 32 * 1024 * 1024;
 /// Default maximum size for the internal parsing buffer (64 MiB).
 const DEFAULT_MAX_BUFFER_SIZE: usize = 64 * 1024 * 1024;
 
-/// Default maximum number of raw commands processed without advancing sample time.
-const DEFAULT_MAX_COMMANDS_WITHOUT_WAIT: u32 = 100_000;
-
-/// Default maximum number of DAC stream steps processed per positive input wait.
-const DEFAULT_MAX_STREAM_STEPS_PER_WAIT: u32 = 1_000_000;
-
 /// Default maximum number of data blocks processed before a full reset.
 const DEFAULT_MAX_DATA_BLOCK_COUNT: usize = 256;
 
@@ -593,14 +588,8 @@ struct StreamBudget {
     data_block_count: usize,
     /// Maximum allowed size for unread parsing input.
     max_buffer_size: usize,
-    /// Maximum raw commands processed without advancing sample time.
-    max_commands_without_wait: Option<u32>,
-    /// Commands processed since the last forward sample-time advance.
-    commands_without_wait: u32,
-    /// Maximum DAC stream steps processed during one positive input wait.
-    max_stream_steps_per_wait: Option<u32>,
-    /// DAC stream steps since the latest positive input wait.
-    stream_steps_since_wait: u32,
+    /// Shared work credit for raw commands and DAC stream steps.
+    work: StreamWorkBudget,
 }
 
 impl Default for StreamBudget {
@@ -612,10 +601,7 @@ impl Default for StreamBudget {
             max_data_block_count: Some(DEFAULT_MAX_DATA_BLOCK_COUNT),
             data_block_count: 0,
             max_buffer_size: DEFAULT_MAX_BUFFER_SIZE,
-            max_commands_without_wait: Some(DEFAULT_MAX_COMMANDS_WITHOUT_WAIT),
-            commands_without_wait: 0,
-            max_stream_steps_per_wait: Some(DEFAULT_MAX_STREAM_STEPS_PER_WAIT),
-            stream_steps_since_wait: 0,
+            work: StreamWorkBudget::new(Some(StreamWorkLimits::default())),
         }
     }
 }
@@ -633,26 +619,14 @@ impl StreamBudget {
         Ok(())
     }
 
-    /// Counts a raw command unless the no-wait budget is exhausted.
-    fn count_command_without_wait(&mut self) -> Result<(), ParseError> {
-        if let Some(limit) = self.max_commands_without_wait
-            && self.commands_without_wait >= limit
-        {
-            return Err(ParseError::CommandLimitExceeded { limit });
+    fn charge_work(&mut self) -> Result<(), ParseError> {
+        if self.work.charge() {
+            Ok(())
+        } else {
+            Err(ParseError::StreamWorkLimitExceeded {
+                limits: self.work.limits().expect("enabled work limit"),
+            })
         }
-        self.commands_without_wait = self.commands_without_wait.saturating_add(1);
-        Ok(())
-    }
-
-    /// Counts a due DAC step unless the input-wait budget is exhausted.
-    fn count_stream_step(&mut self) -> Result<(), ParseError> {
-        if let Some(limit) = self.max_stream_steps_per_wait
-            && self.stream_steps_since_wait >= limit
-        {
-            return Err(ParseError::StreamStepLimitExceeded { limit });
-        }
-        self.stream_steps_since_wait = self.stream_steps_since_wait.saturating_add(1);
-        Ok(())
     }
 
     /// Checks block count and raw payload size without committing usage.
@@ -690,22 +664,11 @@ impl StreamBudget {
         self.data_block_count = self.data_block_count.saturating_add(1);
     }
 
-    /// Clears raw-command usage after forward sample-time progress.
-    fn reset_commands_without_wait(&mut self) {
-        self.commands_without_wait = 0;
-    }
-
-    /// Clears DAC usage when a new positive input wait starts.
-    fn reset_stream_steps_since_wait(&mut self) {
-        self.stream_steps_since_wait = 0;
-    }
-
     /// Clears all usage counters while preserving configured limits.
     fn reset_usage(&mut self) {
         self.total_data_block_size = 0;
         self.data_block_count = 0;
-        self.reset_commands_without_wait();
-        self.reset_stream_steps_since_wait();
+        self.work.reset(self.work.limits());
     }
 }
 
@@ -765,12 +728,9 @@ impl StreamBudget {
 ///
 /// ## Processing limits
 ///
-/// Raw commands without sample-time progress are limited to 100,000 by default
-/// via [`Self::set_max_commands_without_wait`]. DAC stream expansion is limited
-/// to 1,000,000 steps per positive input wait via
-/// [`Self::set_max_stream_steps_per_wait`]. Internal wait splits do not reset the
-/// DAC budget; new positive input waits do. Either limit can be disabled with
-/// `None`. Stop processing after a budget error.
+/// Raw commands and DAC stream steps share a work budget replenished by elapsed
+/// source samples. Configure it using [`Self::set_work_limits`]; `None` disables
+/// the limit. Stop processing after a budget error.
 ///
 /// # Examples
 ///
@@ -1351,7 +1311,7 @@ impl VgmStream {
                 }
                 match self.get_next_raw_command()? {
                     Some(command) => {
-                        self.budget.count_command_without_wait()?;
+                        self.budget.charge_work()?;
                         if matches!(command, VgmCommand::EndOfData(_)) {
                             self.jump_to_loop_point();
                             self.reset_loop_state();
@@ -1370,7 +1330,7 @@ impl VgmStream {
             } else {
                 match self.get_next_raw_command()? {
                     Some(command) => {
-                        self.budget.count_command_without_wait()?;
+                        self.budget.charge_work()?;
                         command
                     }
                     None if matches!(self.source, VgmStreamSource::Generator { .. }) => {
@@ -1470,11 +1430,7 @@ impl VgmStream {
         }
     }
 
-    /// Starts an input wait with a fresh budget only when the wait is positive.
     fn process_input_wait(&mut self, samples: usize) -> Result<StreamResult, ParseError> {
-        if samples > 0 {
-            self.budget.reset_stream_steps_since_wait();
-        }
         self.process_wait_with_streams(samples)
     }
 
@@ -1533,9 +1489,6 @@ impl VgmStream {
                 return self.process_input_wait(samples).map(Some);
             }
             VgmCommand::YM2612Port0Address2AWriteAndWaitN(cmd) => {
-                if cmd.0 > 0 {
-                    self.budget.reset_stream_steps_since_wait();
-                }
                 return self.handle_ym2612_port0_address_2a_write_and_wait_n(cmd);
             }
             VgmCommand::SeekOffset(seek_offset) => {
@@ -1787,38 +1740,17 @@ impl VgmStream {
         !self.initial_wait_started
     }
 
-    /// Sets the raw-command budget between forward sample-time advances.
-    ///
-    /// The default is `Some(100_000)`. `None` disables the budget; `Some(0)`
-    /// rejects every raw command. All raw commands, including waits and
-    /// `EndOfData`, count toward the budget. Zero waits, iterator yields,
-    /// chunk boundaries, and loop rewinds do not reset it. Generated DAC
-    /// writes are not counted. Exceeding it returns
-    /// [`ParseError::CommandLimitExceeded`]; stop processing on this error.
-    pub fn set_max_commands_without_wait(&mut self, limit: Option<u32>) {
-        self.budget.max_commands_without_wait = limit;
+    /// Set the shared raw-command and DAC-step budget, replenished by elapsed
+    /// source time. This resets available credit; `None` disables the limit.
+    /// Loop rewinds and iterator yields do not reset it. Exceeding the limit
+    /// returns [`ParseError::StreamWorkLimitExceeded`].
+    pub fn set_work_limits(&mut self, limits: Option<StreamWorkLimits>) {
+        self.budget.work.reset(limits);
     }
 
-    /// Returns the raw-command budget between forward sample-time advances.
-    pub fn max_commands_without_wait(&self) -> Option<u32> {
-        self.budget.max_commands_without_wait
-    }
-
-    /// Sets the DAC stream step budget per positive input wait.
-    ///
-    /// The default is `Some(1_000_000)`; `None` disables the limit. Every due
-    /// step counts, including out-of-bank steps and unmapped chip types.
-    /// Internal wait splits, sample advances, iterator yields, zero waits,
-    /// chunk boundaries, and loop rewinds do not reset the counter. A new
-    /// positive input wait or full reset does. Exceeding the budget returns
-    /// [`ParseError::StreamStepLimitExceeded`]; stop processing on this error.
-    pub fn set_max_stream_steps_per_wait(&mut self, limit: Option<u32>) {
-        self.budget.max_stream_steps_per_wait = limit;
-    }
-
-    /// Returns the DAC stream step budget per positive input wait.
-    pub fn max_stream_steps_per_wait(&self) -> Option<u32> {
-        self.budget.max_stream_steps_per_wait
+    /// Return the configured shared work limits.
+    pub fn work_limits(&self) -> Option<StreamWorkLimits> {
+        self.budget.work.limits()
     }
 
     /// Sets the maximum allowed size for accumulated data blocks.
@@ -2674,7 +2606,7 @@ impl VgmStream {
             let due_w = snapshot.due_write(self.current_sample);
 
             if due_s.is_some() {
-                self.budget.count_stream_step()?;
+                self.budget.charge_work()?;
             }
 
             match (due_s, due_w) {
@@ -2885,13 +2817,13 @@ impl VgmStream {
         ))))
     }
 
-    /// Sets the sample position, charging fadeout time and resetting the no-wait counter on forward progress.
+    /// Sets the sample position, charging fadeout time and replenishing work credit.
     fn advance_to_sample(&mut self, sample: usize) {
         if sample > self.current_sample {
             if let Some(remaining) = &mut self.fadeout_remaining_samples {
                 *remaining = remaining.saturating_sub(sample - self.current_sample);
             }
-            self.budget.reset_commands_without_wait();
+            self.budget.work.advance(sample - self.current_sample);
         }
         self.current_sample = sample;
     }

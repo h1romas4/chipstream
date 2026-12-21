@@ -2,6 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
+use soundlog::stream_budget::StreamWorkLimits;
 use soundlog::vgm::{VgmCommandGenerator, VgmStream};
 use soundlog::xgm::{XgmDocument, XgmPlaybackOptions, XgmVgmGenerator};
 
@@ -21,8 +22,8 @@ pub struct XgmSequencerOptions {
     /// Default: 20 minutes.
     /// `None` disables the limit.
     pub max_duration: Option<std::time::Duration>,
-    /// Maximum XGM commands between frame waits; `None` disables the limit.
-    pub max_commands_per_frame: Option<u32>,
+    /// Source-command work budget, replenished by elapsed playback time.
+    pub work_limits: Option<StreamWorkLimits>,
 }
 
 impl Default for XgmSequencerOptions {
@@ -32,7 +33,7 @@ impl Default for XgmSequencerOptions {
             playback: PlaybackOptions::default(),
             track: defaults.track,
             max_duration: defaults.max_duration,
-            max_commands_per_frame: defaults.max_commands_per_frame,
+            work_limits: defaults.work_limits,
         }
     }
 }
@@ -43,7 +44,7 @@ impl From<XgmSequencerOptions> for XgmPlaybackOptions {
             track: options.track,
             loop_count: options.playback.loop_count,
             max_duration: options.max_duration,
-            max_commands_per_frame: options.max_commands_per_frame,
+            work_limits: options.work_limits,
         }
     }
 }

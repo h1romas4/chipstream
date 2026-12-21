@@ -462,6 +462,85 @@ fn dac_stream_selection_and_target_stop_preserve_other_streams_and_restart() {
 }
 
 #[test]
+fn work_budget_accumulates_across_short_waits_for_every_source() {
+    #[derive(Debug)]
+    struct Commands(std::vec::IntoIter<VgmCommand>);
+    impl soundlog::VgmCommandGenerator for Commands {
+        fn next_command(&mut self) -> Result<Option<VgmCommand>, soundlog::ParseError> {
+            Ok(self.0.next())
+        }
+    }
+
+    let mut builder = VgmBuilder::new();
+    for _ in 0..4 {
+        for _ in 0..3 {
+            builder.add_vgm_command(soundlog::vgm::command::StopStream { stream_id: 0 });
+        }
+        builder.add_vgm_command(WaitSamples(1));
+    }
+    let document = builder.finalize();
+    let raw: Vec<u8> = (&document).try_into().unwrap();
+    let mut buffer = VgmStream::new();
+    push_vgm_bytes(&mut buffer, &raw);
+    let generator = Commands(document.commands.clone().into_iter());
+    for mut stream in [
+        VgmStream::from_document(document),
+        VgmStream::from_vgm(raw).unwrap(),
+        buffer,
+        VgmStream::from_generator(Box::new(generator)),
+    ] {
+        stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 8,
+            work_per_second: 44_100,
+        }));
+        assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
+        assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
+        assert!(matches!(
+            stream.next(),
+            Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
+        ));
+        assert_eq!(stream.current_sample(), 2);
+    }
+}
+
+#[test]
+fn default_work_budget_rejects_repeated_short_waits_after_large_bursts() {
+    let mut builder = VgmBuilder::new();
+    for _ in 0..2 {
+        for _ in 0..99_999 {
+            builder.add_vgm_command(soundlog::vgm::command::StopStream { stream_id: 0 });
+        }
+        builder.add_vgm_command(WaitSamples(1));
+    }
+    let mut stream = VgmStream::from_document(builder.finalize());
+    assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
+    assert!(matches!(
+        stream.next(),
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
+    ));
+}
+
+#[test]
+fn work_budget_recovers_in_proportion_to_wait_length() {
+    let mut builder = VgmBuilder::new();
+    for _ in 0..20 {
+        for _ in 0..3 {
+            builder.add_vgm_command(soundlog::vgm::command::StopStream { stream_id: 0 });
+        }
+        builder.add_vgm_command(WaitSamples(4));
+    }
+    let mut stream = VgmStream::from_document(builder.finalize());
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 4,
+        work_per_second: 44_100,
+    }));
+    for _ in 0..20 {
+        assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
+    }
+    assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
+}
+
+#[test]
 fn dac_budget_stops_expansion_despite_sample_progress_for_every_source() {
     #[derive(Debug)]
     struct Commands(std::vec::IntoIter<VgmCommand>);
@@ -481,15 +560,18 @@ fn dac_budget_stops_expansion_despite_sample_progress_for_every_source() {
         buffer,
         VgmStream::from_generator(Box::new(generator)),
     ] {
-        assert_eq!(stream.max_stream_steps_per_wait(), Some(1_000_000));
-        stream.set_max_stream_steps_per_wait(Some(4));
+        assert_eq!(stream.work_limits(), Some(Default::default()));
+        stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 10,
+            work_per_second: 0,
+        }));
         let mut writes = 0;
         let mut stopped = false;
         for _ in 0..16 {
             match stream.next().unwrap() {
                 Ok(StreamResult::Command(VgmCommand::Ym2612Write(_, _))) => writes += 1,
                 Ok(StreamResult::Command(_)) => {}
-                Err(soundlog::ParseError::StreamStepLimitExceeded { limit: 4 }) => {
+                Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }) => {
                     stopped = true;
                     break;
                 }
@@ -505,10 +587,15 @@ fn dac_budget_stops_expansion_despite_sample_progress_for_every_source() {
 #[test]
 fn dac_budget_exact_boundary_zero_disable_and_reset() {
     let document = dac_budget_document(88_200, &[WaitSamples(2).into()]);
-    for limit in [Some(5), None] {
+    for limit in [Some(12), None] {
         let mut stream = VgmStream::from_document(document.clone());
-        stream.set_max_stream_steps_per_wait(limit);
-        assert_eq!(stream.max_stream_steps_per_wait(), limit);
+        stream.set_work_limits(
+            limit.map(|max_burst| soundlog::stream_budget::StreamWorkLimits {
+                max_burst,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(stream.work_limits().map(|limits| limits.max_burst), limit);
         let mut writes = 0;
         let mut ended = false;
         for _ in 0..32 {
@@ -526,16 +613,17 @@ fn dac_budget_exact_boundary_zero_disable_and_reset() {
         assert_eq!(writes, 5);
     }
     let mut stream = VgmStream::from_document(document);
-    stream.set_max_stream_steps_per_wait(Some(0));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 0,
+        ..Default::default()
+    }));
     for _ in 0..2 {
         assert!(matches!(
             stream.next(),
-            Some(Err(soundlog::ParseError::StreamStepLimitExceeded {
-                limit: 0
-            }))
+            Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
         ));
         stream.reset().unwrap();
-        assert_eq!(stream.max_stream_steps_per_wait(), Some(0));
+        assert_eq!(stream.work_limits().map(|limits| limits.max_burst), Some(0));
     }
 }
 
@@ -543,7 +631,10 @@ fn dac_budget_exact_boundary_zero_disable_and_reset() {
 fn dac_budget_new_positive_waits_allow_longer_playback() {
     let document = dac_budget_document(44_100, &vec![WaitSamples(1).into(); 12]);
     let mut stream = VgmStream::from_document(document);
-    stream.set_max_stream_steps_per_wait(Some(2));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 8,
+        work_per_second: 132_300,
+    }));
     let mut writes = 0;
     let mut ended = false;
     for _ in 0..64 {
@@ -568,7 +659,10 @@ fn dac_budget_zero_wait_loops_and_reset() {
     document.header.loop_offset = document.sourcemap()[0].0 as u32 - 0x1c;
     let mut stream = VgmStream::from_document(document);
     stream.set_loop_count(Some(2));
-    stream.set_max_stream_steps_per_wait(Some(1));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 7,
+        work_per_second: 0,
+    }));
     for _ in 0..2 {
         assert!(matches!(
             stream.next(),
@@ -576,17 +670,15 @@ fn dac_budget_zero_wait_loops_and_reset() {
         ));
         assert!(matches!(
             stream.next(),
-            Some(Err(soundlog::ParseError::StreamStepLimitExceeded {
-                limit: 1
-            }))
+            Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
         ));
         stream.reset().unwrap();
-        assert_eq!(stream.max_stream_steps_per_wait(), Some(1));
+        assert_eq!(stream.work_limits().map(|limits| limits.max_burst), Some(7));
     }
 }
 
 #[test]
-fn dac_budget_all_positive_wait_forms_reset_the_counter() {
+fn dac_budget_all_positive_wait_forms_replenish_credit() {
     use soundlog::vgm::command::Ym2612Port0Address2AWriteAndWaitN;
     for wait in [
         WaitSamples(1).into(),
@@ -605,7 +697,10 @@ fn dac_budget_all_positive_wait_forms_reset_the_counter() {
         document.commands.pop();
         document.commands.extend([start, wait, EndOfData.into()]);
         let mut stream = VgmStream::from_document(document);
-        stream.set_max_stream_steps_per_wait(Some(1));
+        stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 9,
+            work_per_second: 88_200,
+        }));
         let mut ended = false;
         for _ in 0..16 {
             match stream.next().unwrap().unwrap() {
@@ -630,12 +725,13 @@ fn dac_budget_counts_out_of_bank_steps() {
         }
     }
     let mut stream = VgmStream::from_document(document);
-    stream.set_max_stream_steps_per_wait(Some(0));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 6,
+        work_per_second: 0,
+    }));
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::StreamStepLimitExceeded {
-            limit: 0
-        }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
 }
 
@@ -649,7 +745,7 @@ fn dac_budget_default_stops_extreme_frequency() {
         match stream.next().unwrap() {
             Ok(StreamResult::Command(VgmCommand::Ym2612Write(_, _))) => writes += 1,
             Ok(StreamResult::Command(_)) => {}
-            Err(soundlog::ParseError::StreamStepLimitExceeded { limit: 1_000_000 }) => {
+            Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }) => {
                 stopped = true;
                 break;
             }
@@ -657,8 +753,8 @@ fn dac_budget_default_stops_extreme_frequency() {
         }
     }
     assert!(stopped);
-    assert_eq!(writes, 1_000_000);
-    assert!(stream.current_sample() <= 11);
+    assert!((100_000..100_100).contains(&writes));
+    assert!(stream.current_sample() <= 2);
 }
 
 #[test]
@@ -688,7 +784,10 @@ fn no_time_control_chain_is_iterative_for_every_source() {
         buffer_stream,
         VgmStream::from_generator(Box::new(generator)),
     ] {
-        assert_eq!(stream.max_commands_without_wait(), Some(100_000));
+        assert_eq!(
+            stream.work_limits().map(|limits| limits.max_burst),
+            Some(100_000)
+        );
         assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
     }
 }
@@ -700,28 +799,37 @@ fn no_time_budget_exact_boundary_zero_and_disable() {
     builder.add_vgm_command(WaitSamples(0));
     let document = builder.finalize();
     let mut stream = VgmStream::from_document(document.clone());
-    stream.set_max_commands_without_wait(Some(3));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 3,
+        ..Default::default()
+    }));
     assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
     assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
 
     let mut stream = VgmStream::from_document(document.clone());
-    stream.set_max_commands_without_wait(Some(2));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 2,
+        ..Default::default()
+    }));
     assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded { limit: 2 }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
 
     let mut stream = VgmStream::from_document(document.clone());
-    stream.set_max_commands_without_wait(Some(0));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 0,
+        ..Default::default()
+    }));
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded { limit: 0 }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
 
     let mut stream = VgmStream::from_document(document);
-    stream.set_max_commands_without_wait(None);
-    assert_eq!(stream.max_commands_without_wait(), None);
+    stream.set_work_limits(None);
+    assert_eq!(stream.work_limits().map(|limits| limits.max_burst), None);
     assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
     assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
 }
@@ -729,7 +837,10 @@ fn no_time_budget_exact_boundary_zero_and_disable() {
 #[test]
 fn no_time_budget_persists_across_chunks_and_reset_preserves_limit() {
     let mut stream = VgmStream::new();
-    stream.set_max_commands_without_wait(Some(2));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 2,
+        ..Default::default()
+    }));
     for _ in 0..2 {
         stream.push_chunk(&[0x94, 0]).unwrap();
         assert!(matches!(
@@ -740,10 +851,10 @@ fn no_time_budget_persists_across_chunks_and_reset_preserves_limit() {
     stream.push_chunk(&[0x94, 0]).unwrap();
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded { limit: 2 }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
     stream.reset().unwrap();
-    assert_eq!(stream.max_commands_without_wait(), Some(2));
+    assert_eq!(stream.work_limits().map(|limits| limits.max_burst), Some(2));
     stream.push_chunk(&[0x94, 0, 0x66]).unwrap();
     assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
 }
@@ -759,12 +870,13 @@ fn no_time_fadeout_loop_returns_limit_error() {
     ] {
         stream.set_loop_count(Some(1));
         stream.set_fadeout_samples(Some(1));
-        stream.set_max_commands_without_wait(Some(16));
+        stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 16,
+            ..Default::default()
+        }));
         assert!(matches!(
             stream.next(),
-            Some(Err(soundlog::ParseError::CommandLimitExceeded {
-                limit: 16
-            }))
+            Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
         ));
         assert_eq!(stream.current_sample(), 0);
     }
@@ -793,7 +905,10 @@ fn no_time_budget_resets_only_when_samples_advance() {
                 builder.add_vgm_command(wait.clone());
             }
             let mut stream = VgmStream::from_document(builder.finalize());
-            stream.set_max_commands_without_wait(Some(2));
+            stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 2,
+                ..Default::default()
+            }));
             let mut ended = false;
             for _ in 0..16 {
                 match stream.next().unwrap().unwrap() {
@@ -821,13 +936,16 @@ fn no_time_budget_persists_across_zero_waits_output_yields_and_loop_rewinds() {
     builder.add_vgm_command(WaitSamples(0));
     builder.add_chip_write(Instance::Primary, write.clone());
     let mut stream = VgmStream::from_document(builder.finalize());
-    stream.set_max_commands_without_wait(Some(2));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 2,
+        ..Default::default()
+    }));
     for _ in 0..2 {
         assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
     }
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded { limit: 2 }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
 
     let mut builder = VgmBuilder::new();
@@ -839,13 +957,16 @@ fn no_time_budget_persists_across_zero_waits_output_yields_and_loop_rewinds() {
         VgmStream::from_vgm(Vec::<u8>::try_from(document).unwrap()).unwrap(),
     ] {
         stream.set_loop_count(None);
-        stream.set_max_commands_without_wait(Some(4));
+        stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+            max_burst: 4,
+            ..Default::default()
+        }));
         for _ in 0..2 {
             assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
         }
         assert!(matches!(
             stream.next(),
-            Some(Err(soundlog::ParseError::CommandLimitExceeded { limit: 4 }))
+            Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
         ));
         assert_eq!(stream.current_sample(), 0);
     }
@@ -954,7 +1075,10 @@ fn data_block_count_limit_for_every_source_and_block_kind() {
         ] {
             assert_eq!(stream.max_data_block_count(), Some(256));
             stream.set_max_data_block_count(limit);
-            stream.set_max_commands_without_wait(Some(2));
+            stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 2,
+                ..Default::default()
+            }));
             assert_eq!(stream.max_data_block_count(), limit);
             let mut finished = false;
             for _ in 0..20 {
@@ -1114,10 +1238,13 @@ fn no_time_data_block_chain_is_iterative_and_counted() {
     }
     let document = builder.finalize();
     let mut limited = VgmStream::from_document(document.clone());
-    limited.set_max_commands_without_wait(Some(2));
+    limited.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 2,
+        ..Default::default()
+    }));
     assert!(matches!(
         limited.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded { limit: 2 }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
     assert!(limited.get_uncompressed_stream(0x40).is_none());
 
@@ -1140,13 +1267,19 @@ fn zero_length_loop_seek_stops_but_fadeout_still_checks_budget() {
     builder.set_loop_index(0);
     let document = builder.finalize();
     let mut finite = VgmStream::from_document(document.clone());
-    finite.set_max_commands_without_wait(Some(3));
+    finite.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 3,
+        ..Default::default()
+    }));
     finite.set_loop_count(Some(3));
     assert!(matches!(finite.next(), Some(Ok(StreamResult::EndOfStream))));
     assert_eq!(finite.current_loop_count(), 3);
 
     let mut stream = VgmStream::from_document(document.clone());
-    stream.set_max_commands_without_wait(Some(16));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 16,
+        ..Default::default()
+    }));
     stream.set_loop_count(None);
     assert_eq!(
         stream.seek_to_sample(1).unwrap(),
@@ -1154,14 +1287,15 @@ fn zero_length_loop_seek_stops_but_fadeout_still_checks_budget() {
     );
 
     let mut stream = VgmStream::from_document(document);
-    stream.set_max_commands_without_wait(Some(16));
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst: 16,
+        ..Default::default()
+    }));
     stream.set_fadeout_samples(Some(1));
     let mut callback = VgmCallbackStream::new(stream);
     assert!(matches!(
         callback.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded {
-            limit: 16
-        }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
 }
 
@@ -1174,9 +1308,7 @@ fn no_time_default_budget_stops_excessive_commands() {
     let mut stream = VgmStream::from_document(builder.finalize());
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::CommandLimitExceeded {
-            limit: 100_000
-        }))
+        Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
     ));
 }
 

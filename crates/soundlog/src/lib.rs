@@ -10,6 +10,7 @@ pub mod mdx;
 pub mod meta;
 #[cfg(feature = "s98")]
 pub mod s98;
+pub mod stream_budget;
 pub mod vgm;
 #[cfg(feature = "xgm")]
 pub mod xgm;

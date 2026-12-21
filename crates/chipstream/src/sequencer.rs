@@ -58,6 +58,7 @@ pub use options::PlaybackOptions;
 pub use s98::{S98Sequencer, S98SequencerOptions};
 pub use soundlog::chip::Chip;
 pub use soundlog::chip::event::{StateEvent, ToneInfo};
+pub use soundlog::stream_budget::StreamWorkLimits;
 pub use soundlog::vgm::command::Instance;
 pub use vgm::{
     GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits, NativeOutput, VgmRenderLimits,

@@ -64,14 +64,7 @@ fn generator_stream_limits_apply_to_playback_and_duration() {
 
     let defaults = GeneratorStreamLimits::default();
     let stream = soundlog::VgmStream::new();
-    assert_eq!(
-        defaults.max_commands_without_wait,
-        stream.max_commands_without_wait()
-    );
-    assert_eq!(
-        defaults.max_stream_steps_per_wait,
-        stream.max_stream_steps_per_wait()
-    );
+    assert_eq!(defaults.work_limits, stream.work_limits());
     assert_eq!(defaults.max_data_block_size, stream.max_data_block_size());
     assert_eq!(defaults.max_data_block_count, stream.max_data_block_count());
     let block = |data: Vec<u8>| {
@@ -124,22 +117,28 @@ fn generator_stream_limits_apply_to_playback_and_duration() {
         (
             vec![StopStream { stream_id: 0 }.into(), WaitSamples(2).into()],
             GeneratorStreamLimits {
-                max_commands_without_wait: Some(1),
+                work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                    max_burst: 1,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             GeneratorStreamLimits {
-                max_commands_without_wait: None,
+                work_limits: None,
                 ..Default::default()
             },
         ),
         (
             dac.finalize().commands,
             GeneratorStreamLimits {
-                max_stream_steps_per_wait: Some(0),
+                work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                    max_burst: 6,
+                    work_per_second: 0,
+                }),
                 ..Default::default()
             },
             GeneratorStreamLimits {
-                max_stream_steps_per_wait: None,
+                work_limits: None,
                 ..Default::default()
             },
         ),
@@ -199,13 +198,13 @@ fn generator_stream_limits_apply_to_playback_and_duration() {
                         (index, result),
                         (
                             0,
-                            Err(VgmSequencerError::Parse(ParseError::CommandLimitExceeded {
-                                limit: 1
-                            }))
+                            Err(VgmSequencerError::Parse(
+                                ParseError::StreamWorkLimitExceeded { .. }
+                            ))
                         ) | (
                             1,
                             Err(VgmSequencerError::Parse(
-                                ParseError::StreamStepLimitExceeded { limit: 0 }
+                                ParseError::StreamWorkLimitExceeded { .. }
                             ))
                         ) | (
                             2,
@@ -783,6 +782,40 @@ fn filter_state_is_caller_owned_and_seek_runs_filters() {
     assert_eq!(calls.get(), 1);
     player.seek_to_frame(&checkpoint, 300).unwrap();
     assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn stream_work_limits_survive_checkpoint_reconstruction() {
+    use chipstream::sequencer::StreamWorkLimits;
+    use soundlog::vgm::command::StopStream;
+
+    let mut builder = VgmBuilder::new();
+    for _ in 0..3 {
+        builder.add_vgm_command(StopStream { stream_id: 0 });
+        builder.add_vgm_command(WaitSamples(64));
+    }
+    let mut player = VgmSequencer::new(builder.finalize(), 44_100, 64, Default::default()).unwrap();
+    player
+        .set_stream_work_limits(Some(StreamWorkLimits {
+            max_burst: 5,
+            work_per_second: 0,
+        }))
+        .unwrap();
+    assert!(player.render().unwrap().is_some());
+    let checkpoint = player.checkpoint().unwrap();
+    let expected = player.render().unwrap();
+    assert!(matches!(
+        player.set_stream_work_limits(None),
+        Err(VgmSequencerError::StreamLimitsAfterPlayback)
+    ));
+    player.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(player.render().unwrap(), expected);
+    assert!(matches!(
+        player.render(),
+        Err(VgmSequencerError::Parse(
+            ParseError::StreamWorkLimitExceeded { .. }
+        ))
+    ));
 }
 
 #[test]

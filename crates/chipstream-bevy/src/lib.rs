@@ -42,7 +42,7 @@ pub use chipstream::sequencer::S98SequencerOptions;
 #[cfg(feature = "xgm")]
 pub use chipstream::sequencer::XgmSequencerOptions;
 pub use chipstream::sequencer::{Chip, EffectId, Instance, NativeOutput, OutputGroupId};
-pub use chipstream::sequencer::{PlaybackOptions, VgmSequencerOptions};
+pub use chipstream::sequencer::{PlaybackOptions, StreamWorkLimits, VgmSequencerOptions};
 pub use clock::{ClockObservation, PlaybackClock, PlaybackCounter, frame_difference};
 #[cfg(feature = "k051649")]
 pub use effect::K051649EffectConfig;

@@ -294,11 +294,14 @@ Set [`GeneratorStreamLimits`](sequencer::GeneratorStreamLimits) in
 and data-block budgets:
 
 ```rust
-use chipstream::sequencer::{GeneratorConfig, GeneratorStreamLimits};
+use chipstream::sequencer::{GeneratorConfig, GeneratorStreamLimits, StreamWorkLimits};
 
 let config = GeneratorConfig {
     stream_limits: GeneratorStreamLimits {
-        max_commands_without_wait: Some(200_000),
+        work_limits: Some(StreamWorkLimits {
+            max_burst: 200_000,
+            ..Default::default()
+        }),
         max_data_block_size: 16 * 1024 * 1024,
         ..Default::default()
     },
@@ -307,12 +310,18 @@ let config = GeneratorConfig {
 # let _ = config;
 ```
 
-Defaults: 100,000 commands without time progress, 1,000,000 DAC steps per
-positive wait, 32 MiB of raw and decoded data-block bytes, and 256 blocks.
-`None` disables an optional limit; zero sets a zero allowance. Exceeding a
-limit stops playback with a parsing error. These limits also apply to duration
-scans and checkpoint reconstruction, but not to work inside the generator.
+Defaults: a shared burst of 100,000 raw commands and DAC steps, replenished at
+1,000,000 units per second of source time; 32 MiB of raw and decoded data-block
+bytes; and 256 blocks. `None` disables an optional limit; a zero burst rejects
+all work. Exceeding a limit stops playback with a parsing error. These limits
+also apply to duration scans and checkpoint reconstruction. MDX, S98, and XGM
+source generators have separately configured work limits. Arbitrary external
+generators can still block inside a `next_command` call.
 The soundlog input-buffer limit applies only to chunk-fed input.
+
+For other sequencers, call `set_stream_work_limits` before rendering or seeking
+to configure the VGM stream's work budget. This does not replace the source
+generator's own limits.
 
 #### Custom generator loop boundaries and fade
 

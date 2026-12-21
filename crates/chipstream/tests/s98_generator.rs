@@ -63,7 +63,10 @@ fn factory_events_fade_and_checkpoint_replay() {
         loop_marker: Some(marker.clone()),
         fadeout: Some(Duration::from_secs_f64(50.0 / 44_100.0)),
         stream_limits: GeneratorStreamLimits {
-            max_commands_without_wait: Some(20),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 20,
+                ..Default::default()
+            }),
             ..Default::default()
         },
         ..Default::default()
@@ -138,7 +141,10 @@ fn generator_stream_limits_apply_to_s98() {
     let config = GeneratorConfig {
         header: generator.vgm_header().clone(),
         stream_limits: GeneratorStreamLimits {
-            max_commands_without_wait: Some(0),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 0,
+                ..Default::default()
+            }),
             ..Default::default()
         },
         ..Default::default()

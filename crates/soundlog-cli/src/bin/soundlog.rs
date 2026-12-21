@@ -162,8 +162,8 @@ enum XgmCommands {
         /// Maximum source time in seconds per traversal (0 disables the limit)
         #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
         max_seconds: u32,
-        /// Maximum commands between frame waits (0 disables the limit)
-        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
+        /// Maximum source-command burst (0 disables the work limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::stream_budget::StreamWorkLimits::default().max_burst)]
         max_commands: u32,
     },
     /// Convert an XGM track to VGM
@@ -183,8 +183,8 @@ enum XgmCommands {
         /// Maximum source time in seconds per traversal (0 disables the limit)
         #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
         max_seconds: u32,
-        /// Maximum commands between frame waits (0 disables the limit)
-        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
+        /// Maximum source-command burst (0 disables the work limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::stream_budget::StreamWorkLimits::default().max_burst)]
         max_commands: u32,
     },
     /// Stream an XGM track and display its register writes and detected events
@@ -204,8 +204,8 @@ enum XgmCommands {
         /// Maximum source time in seconds per traversal (0 disables the limit)
         #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
         max_seconds: u32,
-        /// Maximum commands between frame waits (0 disables the limit)
-        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::xgm::XgmPlaybackOptions::default().max_commands_per_frame.unwrap_or(0))]
+        /// Maximum source-command burst (0 disables the work limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::stream_budget::StreamWorkLimits::default().max_burst)]
         max_commands: u32,
     },
 }
@@ -232,8 +232,8 @@ enum S98Commands {
         /// Maximum source time in seconds per traversal (0 disables the time limit)
         #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
         max_seconds: u32,
-        /// Maximum consecutive source commands without a wait (0 disables the limit)
-        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
+        /// Maximum source-command burst (0 disables the work limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::stream_budget::StreamWorkLimits::default().max_burst)]
         max_commands: u32,
     },
     /// Convert an S98 file to VGM
@@ -250,8 +250,8 @@ enum S98Commands {
         /// Maximum source time in seconds per traversal (0 disables the time limit)
         #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
         max_seconds: u32,
-        /// Maximum consecutive source commands without a wait (0 disables the limit)
-        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
+        /// Maximum source-command burst (0 disables the work limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::stream_budget::StreamWorkLimits::default().max_burst)]
         max_commands: u32,
     },
     /// Stream an S98 file and display its register writes and detected events
@@ -268,8 +268,8 @@ enum S98Commands {
         /// Maximum source time in seconds per traversal (0 disables the time limit)
         #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
         max_seconds: u32,
-        /// Maximum consecutive source commands without a wait (0 disables the limit)
-        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::s98::S98PlaybackOptions::default().max_commands_without_wait.unwrap_or(0))]
+        /// Maximum source-command burst (0 disables the work limit)
+        #[arg(long, value_name = "COMMANDS", default_value_t = soundlog::stream_budget::StreamWorkLimits::default().max_burst)]
         max_commands: u32,
     },
 }
@@ -1143,7 +1143,7 @@ fn s98_playback_options(
     soundlog::s98::S98PlaybackOptions {
         loop_count: Some(loop_count),
         max_duration: duration_limit(max_seconds),
-        max_commands_without_wait: (max_commands != 0).then_some(max_commands),
+        work_limits: work_limits(max_commands),
     }
 }
 
@@ -1157,8 +1157,15 @@ fn xgm_playback_options(
         track,
         loop_count: Some(loop_count),
         max_duration: duration_limit(max_seconds),
-        max_commands_per_frame: (max_commands != 0).then_some(max_commands),
+        work_limits: work_limits(max_commands),
     }
+}
+
+fn work_limits(max_burst: u32) -> Option<soundlog::stream_budget::StreamWorkLimits> {
+    (max_burst != 0).then_some(soundlog::stream_budget::StreamWorkLimits {
+        max_burst,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]

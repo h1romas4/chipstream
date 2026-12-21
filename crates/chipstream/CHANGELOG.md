@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Replace generator and format-specific wait-reset command limits with
+  source-time-replenished work limits. Configure VGM stream work before
+  playback with `set_stream_work_limits`. This changes public options fields.
+
 ## v0.10.0
 
 - Enable WonderSwan headphone output for VGM playback when the first register

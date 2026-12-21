@@ -2517,7 +2517,10 @@ mod tests {
         assert_format_song_plays(ChipSong::s98(bytes.clone()), Chip::Ym2151);
         assert_format_uses_factories(ChipSong::s98(bytes.clone()), Chip::Ym2151);
         let options = S98SequencerOptions {
-            max_commands_without_wait: Some(0),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 0,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let mut sequencer = Sequencer::new(ChipSong::s98_with_options(bytes, options).0).unwrap();
@@ -2532,7 +2535,10 @@ mod tests {
         let song = ChipSong::s98_with_options(
             crate::song::tests::s98_fixture(),
             S98SequencerOptions {
-                max_commands_without_wait: Some(0),
+                work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                    max_burst: 0,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         );

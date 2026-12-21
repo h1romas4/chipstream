@@ -195,6 +195,8 @@ enum StreamSetting {
     LoopBase(i8),
     /// Fadeout duration in source samples.
     FadeoutSamples(Option<u32>),
+    /// Work budget for raw commands and DAC steps.
+    WorkLimits(Option<soundlog::stream_budget::StreamWorkLimits>),
 }
 
 macro_rules! feature_backend {
@@ -258,6 +260,8 @@ pub enum VgmSequencerError {
     DurationOverflow,
     /// Render limits cannot be changed after rendering or seeking starts.
     RenderLimitsAfterPlayback,
+    /// Stream work limits cannot be changed after rendering or seeking starts.
+    StreamLimitsAfterPlayback,
     /// A render operation exceeded a configured resource limit.
     ResourceLimitExceeded {
         /// Resource that reached its limit.
@@ -377,6 +381,12 @@ impl fmt::Display for VgmSequencerError {
                 "sequencer cannot continue after a rendering or checkpoint restore error"
             ),
             Self::DurationOverflow => write!(f, "VGM playback duration exceeds supported limits"),
+            Self::StreamLimitsAfterPlayback => {
+                write!(
+                    f,
+                    "stream work limits must be set before rendering or seeking"
+                )
+            }
             Self::RenderLimitsAfterPlayback => {
                 write!(f, "render limits must be set before rendering or seeking")
             }
@@ -1287,10 +1297,8 @@ impl GeneratorLoopMarker {
 /// interrupt work performed inside a generator's `next_command` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeneratorStreamLimits {
-    /// Raw commands allowed without advancing source sample time; `None` disables the limit.
-    pub max_commands_without_wait: Option<u32>,
-    /// DAC stream steps allowed per positive input wait; `None` disables the limit.
-    pub max_stream_steps_per_wait: Option<u32>,
+    /// Shared raw-command and DAC-step budget, replenished by source time.
+    pub work_limits: Option<soundlog::stream_budget::StreamWorkLimits>,
     /// Maximum cumulative raw and decoded data-block bytes.
     pub max_data_block_size: usize,
     /// Maximum number of data blocks processed; `None` disables the limit.
@@ -1300,8 +1308,7 @@ pub struct GeneratorStreamLimits {
 impl Default for GeneratorStreamLimits {
     fn default() -> Self {
         Self {
-            max_commands_without_wait: Some(100_000),
-            max_stream_steps_per_wait: Some(1_000_000),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits::default()),
             max_data_block_size: 32 * 1024 * 1024,
             max_data_block_count: Some(256),
         }
@@ -1310,8 +1317,7 @@ impl Default for GeneratorStreamLimits {
 
 impl GeneratorStreamLimits {
     pub(super) fn apply(&self, stream: &mut VgmStream) {
-        stream.set_max_commands_without_wait(self.max_commands_without_wait);
-        stream.set_max_stream_steps_per_wait(self.max_stream_steps_per_wait);
+        stream.set_work_limits(self.work_limits);
         stream.set_max_data_block_size(self.max_data_block_size);
         stream.set_max_data_block_count(self.max_data_block_count);
     }
@@ -1502,6 +1508,7 @@ fn apply_stream_setting(stream: &mut VgmStream, setting: &StreamSetting) {
         StreamSetting::FadeoutSamples(samples) => {
             stream.set_fadeout_samples(samples.map(|samples| samples as usize))
         }
+        StreamSetting::WorkLimits(limits) => stream.set_work_limits(*limits),
     }
 }
 
@@ -1516,6 +1523,7 @@ fn reset_replay_stream(
     stream.set_loop_base(loop_base);
     stream.set_loop_modifier(loop_modifier);
     stream.set_fadeout_samples(None);
+    stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits::default()));
     stream.set_emit_stream_controls(true);
     Ok(())
 }
@@ -2465,6 +2473,21 @@ impl<'a> VgmSequencer<'a> {
             return Err(VgmSequencerError::RenderLimitsAfterPlayback);
         }
         self.render_limits = limits;
+        Ok(())
+    }
+
+    /// Set the raw-command and DAC-step work budget before rendering or seeking.
+    /// Generator-internal work uses the generator's own limits.
+    pub fn set_stream_work_limits(
+        &mut self,
+        limits: Option<soundlog::stream_budget::StreamWorkLimits>,
+    ) -> Result<(), VgmSequencerError> {
+        if self.started {
+            return Err(VgmSequencerError::StreamLimitsAfterPlayback);
+        }
+        self.stream.set_work_limits(limits);
+        self.stream_settings
+            .push((self.stream_steps, StreamSetting::WorkLimits(limits)));
         Ok(())
     }
 

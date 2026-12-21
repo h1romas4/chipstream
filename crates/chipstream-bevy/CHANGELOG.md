@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Re-export `StreamWorkLimits`; MDX, S98, and XGM options now use time-based
+  work limits instead of wait-reset command limits.
+
 ## v0.4.0
 
 - Update the `chipstream` dependency to v0.10.0.

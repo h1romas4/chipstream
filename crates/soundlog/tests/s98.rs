@@ -415,27 +415,65 @@ fn loop_marker_large_waits_and_playback_limits() {
         empty.finalize().unwrap(),
         S98PlaybackOptions {
             loop_count: None,
-            max_commands_without_wait: Some(3),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 3,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     )
     .unwrap();
     assert!(matches!(
         looping.next_command(),
-        Err(ParseError::GeneratorError(_))
+        Err(ParseError::StreamWorkLimitExceeded { .. })
     ));
     let mut once = S98Builder::new(S98Header::new(S98Version::V3));
     once.push(write(0, S98Port::Normal, 0x22, 8));
     let mut generator = S98VgmGenerator::new(
         once.finalize().unwrap(),
         S98PlaybackOptions {
-            max_commands_without_wait: Some(1),
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 1,
+                ..Default::default()
+            }),
             ..Default::default()
         },
     )
     .unwrap();
     assert!(generator.next_command().unwrap().is_some());
     assert!(generator.next_command().unwrap().is_none());
+}
+
+#[test]
+fn short_s98_waits_do_not_reset_the_work_budget() {
+    let mut header = S98Header::new(S98Version::V3);
+    header.timer_numerator = 1;
+    header.timer_denominator = 44_100;
+    let mut builder = S98Builder::new(header);
+    for _ in 0..3 {
+        for _ in 0..3 {
+            builder.push(write(0, S98Port::Normal, 0x22, 8));
+        }
+        builder.push(S98Command::Wait(1));
+    }
+    let mut generator = S98VgmGenerator::new(
+        builder.finalize().unwrap(),
+        S98PlaybackOptions {
+            work_limits: Some(soundlog::stream_budget::StreamWorkLimits {
+                max_burst: 4,
+                work_per_second: 44_100,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..5 {
+        assert!(generator.next_command().unwrap().is_some());
+    }
+    assert!(matches!(
+        generator.next_command(),
+        Err(ParseError::StreamWorkLimitExceeded { .. })
+    ));
 }
 
 #[test]
