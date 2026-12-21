@@ -310,7 +310,7 @@ let config = GeneratorConfig {
 # let _ = config;
 ```
 
-Defaults: a shared burst of 100,000 raw commands and DAC steps, replenished at
+Defaults: a shared burst of 150,000 raw commands and DAC steps, replenished at
 1,000,000 units per second of source time; 32 MiB of raw and decoded data-block
 bytes; and 256 blocks. `None` disables an optional limit; a zero burst rejects
 all work. Exceeding a limit stops playback with a parsing error. These limits

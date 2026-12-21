@@ -521,6 +521,25 @@ fn default_work_budget_rejects_repeated_short_waits_after_large_bursts() {
 }
 
 #[test]
+fn default_work_budget_allows_150000_commands_without_time_progress() {
+    for (commands, succeeds) in [(149_999, true), (150_000, false)] {
+        let mut builder = VgmBuilder::new();
+        for _ in 0..commands {
+            builder.add_vgm_command(soundlog::vgm::command::StopStream { stream_id: 0 });
+        }
+        let mut stream = VgmStream::from_document(builder.finalize());
+        if succeeds {
+            assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
+        } else {
+            assert!(matches!(
+                stream.next(),
+                Some(Err(soundlog::ParseError::StreamWorkLimitExceeded { .. }))
+            ));
+        }
+    }
+}
+
+#[test]
 fn work_budget_recovers_in_proportion_to_wait_length() {
     let mut builder = VgmBuilder::new();
     for _ in 0..20 {
@@ -753,7 +772,7 @@ fn dac_budget_default_stops_extreme_frequency() {
         }
     }
     assert!(stopped);
-    assert!((100_000..100_100).contains(&writes));
+    assert!((150_000..150_100).contains(&writes));
     assert!(stream.current_sample() <= 2);
 }
 
@@ -786,7 +805,7 @@ fn no_time_control_chain_is_iterative_for_every_source() {
     ] {
         assert_eq!(
             stream.work_limits().map(|limits| limits.max_burst),
-            Some(100_000)
+            Some(150_000)
         );
         assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
     }
@@ -1302,7 +1321,7 @@ fn zero_length_loop_seek_stops_but_fadeout_still_checks_budget() {
 #[test]
 fn no_time_default_budget_stops_excessive_commands() {
     let mut builder = VgmBuilder::new();
-    for _ in 0..100_001 {
+    for _ in 0..150_001 {
         builder.add_vgm_command(soundlog::vgm::command::StopStream { stream_id: 0 });
     }
     let mut stream = VgmStream::from_document(builder.finalize());

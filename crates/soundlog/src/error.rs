@@ -371,7 +371,7 @@ mod tests {
                 ParseError::StreamWorkLimitExceeded {
                     limits: crate::stream_budget::StreamWorkLimits::default(),
                 },
-                "stream work limit exceeded: burst 100000, 1000000 units per second",
+                "stream work limit exceeded: burst 150000, 1000000 units per second",
             ),
             (
                 ParseError::DacStreamStepOverflow { stream_id: 7 },

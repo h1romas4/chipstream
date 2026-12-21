@@ -3,6 +3,9 @@
 const SAMPLE_RATE: u128 = 44_100;
 
 /// Burst and sustained work limits for a command stream.
+///
+/// By default, the burst is 150,000 units and the replenishment rate is
+/// 1,000,000 units per second of source playback time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamWorkLimits {
     /// Maximum work units available after initialization or a long wait.
@@ -14,7 +17,7 @@ pub struct StreamWorkLimits {
 impl Default for StreamWorkLimits {
     fn default() -> Self {
         Self {
-            max_burst: 100_000,
+            max_burst: 150_000,
             work_per_second: 1_000_000,
         }
     }
