@@ -10676,7 +10676,7 @@ dependencies = [
 
 [[package]]
 name = "soundlog"
-version = "0.22.1"
+version = "0.23.0"
 
 [[package]]
 name = "soundlog-cli"

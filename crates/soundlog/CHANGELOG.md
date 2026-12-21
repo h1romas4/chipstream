@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.23.0
 
 - Replace the VGM data-block count limit with per-block metadata accounting in
   the cumulative data-block size budget, including for empty blocks. Remove the
