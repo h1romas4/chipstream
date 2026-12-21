@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.11.0
 
+- Update the `soundlog` dependency to v0.23.0.
 - Ignore writes to unmapped RF5C68 and RF5C164 registers for VGM compatibility.
 - Remove `GeneratorStreamLimits::max_data_block_count`; the data-block size
   budget now includes per-block metadata.
