@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.5.0
 
+- Update `chipstream` to v0.11.0 and `soundlog` to v0.23.0.
 - Re-export `StreamWorkLimits`; MDX, S98, and XGM options now use time-based
   work limits instead of wait-reset command limits.
+- Add `PlaybackOptions::max_document_commands` for MDX, S98, and XGM playback.
 
 ## v0.4.0
 
