@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Ignore writes to unmapped RF5C68 and RF5C164 registers for VGM compatibility.
 - Remove `GeneratorStreamLimits::max_data_block_count`; the data-block size
   budget now includes per-block metadata.
 - Add `PlaybackOptions::max_document_commands` for MDX, S98, and XGM

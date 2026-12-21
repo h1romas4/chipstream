@@ -24,6 +24,7 @@ struct Channel {
 /// [`SoundChip::write_ram`] instead uses absolute addresses. Reset preserves RAM.
 /// The VGM sequencer resolves the current bank for RAM blocks and PCM copies.
 /// Register write specifications for the other model return a chip mismatch.
+/// Writes to registers outside `0x00..=0x08` are ignored.
 #[derive(Clone)]
 pub struct Rf5c {
     chip: Chip,
@@ -58,7 +59,7 @@ impl Rf5c {
         })
     }
 
-    fn write_register(&mut self, register: u8, value: u8) -> Result<(), ChipError> {
+    fn write_register(&mut self, register: u8, value: u8) {
         let channel = &mut self.channels[self.channel_bank];
         match register {
             0 => channel.envelope = value,
@@ -89,14 +90,8 @@ impl Rf5c {
                     }
                 }
             }
-            _ => {
-                return Err(ChipError::InvalidRegister {
-                    chip: self.chip.clone(),
-                    register,
-                });
-            }
+            _ => {}
         }
-        Ok(())
     }
 
     fn tick(&mut self) -> [i32; 2] {
@@ -157,8 +152,14 @@ impl SoundChip for Rf5c {
             });
         }
         match write {
-            ChipRegisterWrite::Rf5c68U8(spec) => self.write_register(spec.offset, spec.value),
-            ChipRegisterWrite::Rf5c164U8(spec) => self.write_register(spec.offset, spec.value),
+            ChipRegisterWrite::Rf5c68U8(spec) => {
+                self.write_register(spec.offset, spec.value);
+                Ok(())
+            }
+            ChipRegisterWrite::Rf5c164U8(spec) => {
+                self.write_register(spec.offset, spec.value);
+                Ok(())
+            }
             ChipRegisterWrite::Rf5c68U16(spec) => {
                 self.ram[self.wave_bank | (usize::from(spec.offset) & 0xfff)] = spec.value;
                 Ok(())

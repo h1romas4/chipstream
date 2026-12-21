@@ -4,7 +4,9 @@ use chipstream::chip::{ChipError, Rf5c, SoundChip};
 use chipstream::sequencer::{VgmSequencer, VgmSequencerError};
 use soundlog::chip::{Chip, Rf5c68U8Spec, Rf5c68U16Spec, Rf5c164U8Spec};
 use soundlog::vgm::VgmBuilder;
-use soundlog::vgm::command::{DataBlock, Instance, PcmRamWrite, StreamChipType, WaitSamples};
+use soundlog::vgm::command::{
+    DataBlock, Instance, PcmRamWrite, StreamChipType, VgmCommand, WaitSamples,
+};
 
 fn write(chip: &mut Rf5c, offset: u8, value: u8) {
     match chip.chip_type() {
@@ -44,6 +46,25 @@ fn playback_loops_and_quantizes_each_model() {
         for (frame, sample) in audio.chunks_exact(2).zip(expected) {
             assert_eq!(frame, [sample, sample]);
         }
+    }
+}
+
+#[test]
+fn unmapped_register_writes_do_not_change_either_chip() {
+    for kind in [Chip::Rf5c68, Chip::Rf5c164] {
+        let mut reference = Rf5c::new(kind, 12_500_000).unwrap();
+        reference.write_ram(0, &[0x88, 0x90, 0x08, 0xff]).unwrap();
+        setup(&mut reference);
+        let mut chip = reference.clone();
+        for offset in [0x09, 0x10, 0x38, 0x7f, 0xff] {
+            write(&mut chip, offset, 0xff);
+        }
+        let mut expected = [0; 8];
+        let mut actual = [0; 8];
+        reference.generate(&mut expected).unwrap();
+        chip.generate(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+        assert!(actual.iter().any(|sample| *sample != 0));
     }
 }
 
@@ -178,6 +199,42 @@ fn vgm_direct_and_pcm_bank_uploads_render_from_document_and_bytes() {
             outputs.push(result);
         }
         assert_eq!(outputs[0], outputs[1]);
+    }
+}
+
+#[test]
+fn vgm_unmapped_rf5c_registers_do_not_interrupt_playback() {
+    for (kind, block) in [(Chip::Rf5c68, 0xc0), (Chip::Rf5c164, 0xc1)] {
+        let original = document(kind.clone(), block, false);
+        let mut with_unmapped = original.clone();
+        let write = match kind {
+            Chip::Rf5c68 => VgmCommand::from((
+                Instance::Primary,
+                Rf5c68U8Spec {
+                    offset: 0x38,
+                    value: 0xff,
+                },
+            )),
+            Chip::Rf5c164 => VgmCommand::from((
+                Instance::Primary,
+                Rf5c164U8Spec {
+                    offset: 0x38,
+                    value: 0xff,
+                },
+            )),
+            _ => unreachable!(),
+        };
+        with_unmapped.commands.insert(0, write);
+        let bytes: Vec<u8> = with_unmapped.clone().try_into().unwrap();
+        let mut reference = VgmSequencer::new(original, 44_100, 128, Default::default()).unwrap();
+        let expected = reference.render().unwrap().unwrap();
+        assert!(expected.frames().iter().any(|frame| frame[0].abs() > 0.01));
+        for mut player in [
+            VgmSequencer::new(with_unmapped, 44_100, 128, Default::default()).unwrap(),
+            VgmSequencer::from_vgm(bytes, 44_100, 128, Default::default()).unwrap(),
+        ] {
+            assert_eq!(player.render().unwrap().unwrap(), expected);
+        }
     }
 }
 
