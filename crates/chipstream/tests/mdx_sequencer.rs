@@ -563,6 +563,57 @@ fn events_and_gain_are_available_for_mdx() {
 }
 
 #[test]
+fn mdx_rejects_reentering_an_unfinished_loop_from_file() {
+    use soundlog::mdx::command::{MdxCommand, MdxLoopStart, MdxRelativeOffset};
+
+    let mut builder = MdxBuilder::new();
+    builder
+        .add_mdx_command(
+            0,
+            MdxLoopStart {
+                count: 2,
+                reserved: 0,
+            },
+        )
+        .add_mdx_command(0, MdxRest { ticks: 1 })
+        .add_mdx_command(
+            0,
+            MdxCommand::EndOfTrackLoop(MdxRelativeOffset {
+                opcode: 0xf1,
+                offset: -7,
+            }),
+        );
+    let bytes = builder.finalize().unwrap().to_bytes().unwrap();
+    let options = MdxSequencerOptions {
+        playback: PlaybackOptions {
+            loop_count: None,
+            ..Default::default()
+        },
+        max_duration: None,
+        work_limits: None,
+        ..Default::default()
+    };
+    let mut player = MdxSequencer::from_mdx(bytes, None, 44_100, 64, options).unwrap();
+    let error = (0..100)
+        .find_map(|_| player.render().err())
+        .expect("re-entering the loop must fail");
+    let mut source: &(dyn Error + 'static) = &error;
+    loop {
+        if let Some(error) = source.downcast_ref::<MdxConvertError>() {
+            assert_eq!(
+                *error,
+                MdxConvertError::InvalidDocument(
+                    "loop start re-entered before completion (track 0, command 0)".into(),
+                )
+            );
+            break;
+        }
+        source = source.source().expect("typed MDX error in source chain");
+    }
+    assert!(player.render().is_err());
+}
+
+#[test]
 fn invalid_inputs_limits_and_playback_errors_are_reported() {
     assert!(
         MdxSequencer::from_mdx(b"bad mdx".to_vec(), None, 48_000, 128, Default::default()).is_err()

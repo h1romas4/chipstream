@@ -1112,6 +1112,7 @@ struct TrackState {
     sync_wait: bool,
     /// Nested loop stack containing remaining counts and command indices.
     loop_stack: Vec<(u32, usize)>,
+    loop_starts: HashSet<usize>,
     /// OPM hardware and software LFO configuration and phase.
     lfo: LfoState,
     /// Per-track PCM playback selection for PCM tracks >= 8.
@@ -1586,6 +1587,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                 },
                 sync_wait: false,
                 loop_stack: Vec::new(),
+                loop_starts: HashSet::new(),
                 lfo: LfoState::default(),
                 pcm: PcmTrackConfig::default(),
             })
@@ -2120,6 +2122,12 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                     // only applies to the whole-song repeat (see
                     // `take_repeating_jump`).
                     let command_index = self.tracks[track].command_index;
+                    if !self.tracks[track].loop_starts.insert(command_index) {
+                        return Err(MdxConvertError::InvalidDocument(format!(
+                            "loop start re-entered before completion (track {track}, command {})",
+                            command_index - 1
+                        )));
+                    }
                     self.tracks[track]
                         .loop_stack
                         .push((u32::from(command.count), command_index));
@@ -2143,7 +2151,8 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                             LoopEndAction::Repeat(*start_index)
                         }
                         Some(_) => {
-                            self.tracks[track].loop_stack.pop();
+                            let (_, start_index) = self.tracks[track].loop_stack.pop().unwrap();
+                            self.tracks[track].loop_starts.remove(&start_index);
                             LoopEndAction::Fallthrough
                         }
                         // No active loop on the stack: fall through without
@@ -2171,7 +2180,8 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
                         .last()
                         .is_some_and(|(count, _)| *count == 1);
                     if should_jump {
-                        self.tracks[track].loop_stack.pop();
+                        let (_, start_index) = self.tracks[track].loop_stack.pop().unwrap();
+                        self.tracks[track].loop_starts.remove(&start_index);
                         // The offset targets the corresponding 0xF5 opcode;
                         // add 2 to land past its operand and break out of the
                         // loop.

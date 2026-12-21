@@ -5,6 +5,8 @@
 - Replace wait-reset command and DAC limits with configurable burst and
   source-time-replenished work budgets for VGM, MDX, S98, and XGM. The removed
   limit fields, setters, and error variants are breaking API changes.
+- Reject MDX tracks that re-enter an unfinished repeat, preventing unbounded
+  loop-stack growth during playback and conversion.
 
 ## v0.22.1
 

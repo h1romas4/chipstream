@@ -391,6 +391,133 @@ fn conversion_output_limit_does_not_apply_to_lazy_playback() {
 }
 
 #[test]
+fn reentering_active_loop_start_is_rejected_after_wait() {
+    for end_of_track in [false, true] {
+        let jump = MdxRelativeOffset {
+            opcode: 0xf1,
+            offset: -7,
+        };
+        let mut builder = MdxBuilder::new();
+        builder
+            .add_mdx_command(
+                0,
+                MdxLoopStart {
+                    count: 2,
+                    reserved: 0,
+                },
+            )
+            .add_mdx_command(0, MdxRest { ticks: 1 })
+            .add_mdx_command(
+                0,
+                if end_of_track {
+                    MdxCommand::EndOfTrackLoop(jump)
+                } else {
+                    MdxCommand::Jump(jump)
+                },
+            );
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let options = MdxToVgmOptions {
+            loop_count: None,
+            max_duration: None,
+            work_limits: None,
+            ..Default::default()
+        };
+        let expected = MdxConvertError::InvalidDocument(
+            "loop start re-entered before completion (track 0, command 0)".into(),
+        );
+        assert_eq!(to_vgm_document(&package, &options).unwrap_err(), expected);
+        assert_eq!(
+            check_playback(
+                &package,
+                MdxToVgmOptions {
+                    loop_count: Some(2),
+                    ..options
+                },
+                MdxPlaybackCheckLimits::default(),
+            )
+            .unwrap_err(),
+            MdxPlaybackCheckError::Conversion {
+                error: expected.clone(),
+                track: Some(0),
+                command_index: Some(0),
+            }
+        );
+        let mut generator = to_vgm_stream_generator(package, options).unwrap();
+        let error = (0..100)
+            .find_map(|_| generator.next_command().err())
+            .expect("re-entering the loop must fail");
+        assert_eq!(error.source().unwrap().downcast_ref(), Some(&expected));
+    }
+}
+
+#[test]
+fn completed_loop_starts_can_be_reused_on_independent_tracks() {
+    use std::{cell::RefCell, rc::Rc};
+
+    for escape in [false, true] {
+        let mut builder = MdxBuilder::new();
+        for track in 0..2 {
+            builder
+                .add_mdx_command(
+                    track,
+                    MdxLoopStart {
+                        count: 1,
+                        reserved: 0,
+                    },
+                )
+                .add_mdx_command(track, MdxRest { ticks: 1 });
+            if escape {
+                builder.add_mdx_command(
+                    track,
+                    MdxCommand::LoopEscape(MdxRelativeOffset {
+                        opcode: 0xf4,
+                        offset: 1,
+                    }),
+                );
+            }
+            builder
+                .add_mdx_command(
+                    track,
+                    MdxCommand::LoopEnd(MdxRelativeOffset {
+                        opcode: 0xf5,
+                        offset: -4,
+                    }),
+                )
+                .add_mdx_command(track, MdxRest { ticks: 1 })
+                .add_mdx_command(
+                    track,
+                    MdxCommand::Jump(MdxRelativeOffset {
+                        opcode: 0xf1,
+                        offset: if escape { -14 } else { -11 },
+                    }),
+                );
+        }
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let options = MdxToVgmOptions {
+            loop_count: Some(2),
+            ..Default::default()
+        };
+        to_vgm_document(&package, &options).unwrap();
+        let starts = Rc::new(RefCell::new([0; 2]));
+        let observed = Rc::clone(&starts);
+        let mut generator = to_vgm_stream_generator_with_observer(package, options, move |event| {
+            if event.data.command_index == 0 {
+                observed.borrow_mut()[event.data.track] += 1;
+            }
+        })
+        .unwrap();
+        while generator.next_command().unwrap().is_some() {}
+        assert_eq!(*starts.borrow(), [2, 2]);
+    }
+}
+
+#[test]
 fn conversion_command_limit_stops_finite_nested_repeats() {
     let mut builder = MdxBuilder::new();
     for _level in 0..6 {
