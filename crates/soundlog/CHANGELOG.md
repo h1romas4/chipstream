@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Replace the VGM data-block count limit with per-block metadata accounting in
+  the cumulative data-block size budget, including for empty blocks. Remove the
+  count-limit setters, getter, and error variant; `total_data_block_size` now
+  includes metadata.
 - Limit VGM document parsing to 60 million retained commands and MDX document
   parsing to one million by default, configurable through their parse limits.
   Multi-track MDX commands count toward one shared limit.

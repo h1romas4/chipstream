@@ -66,7 +66,7 @@ fn generator_stream_limits_apply_to_playback_and_duration() {
     let stream = soundlog::VgmStream::new();
     assert_eq!(defaults.work_limits, stream.work_limits());
     assert_eq!(defaults.max_data_block_size, stream.max_data_block_size());
-    assert_eq!(defaults.max_data_block_count, stream.max_data_block_count());
+    let metadata = std::mem::size_of::<(u8, usize, usize)>();
     let block = |data: Vec<u8>| {
         VgmCommand::from(DataBlock {
             marker: 0x66,
@@ -145,22 +145,22 @@ fn generator_stream_limits_apply_to_playback_and_duration() {
         (
             vec![block(vec![1, 2, 3]), WaitSamples(2).into()],
             GeneratorStreamLimits {
-                max_data_block_size: 2,
+                max_data_block_size: metadata + 2,
                 ..Default::default()
             },
             GeneratorStreamLimits {
-                max_data_block_size: 3,
+                max_data_block_size: metadata + 3,
                 ..Default::default()
             },
         ),
         (
             vec![block(vec![]), block(vec![]), WaitSamples(2).into()],
             GeneratorStreamLimits {
-                max_data_block_count: Some(1),
+                max_data_block_size: metadata,
                 ..Default::default()
             },
             GeneratorStreamLimits {
-                max_data_block_count: None,
+                max_data_block_size: 2 * metadata,
                 ..Default::default()
             },
         ),
@@ -207,14 +207,9 @@ fn generator_stream_limits_apply_to_playback_and_duration() {
                                 ParseError::StreamWorkLimitExceeded { .. }
                             ))
                         ) | (
-                            2,
+                            2 | 3,
                             Err(VgmSequencerError::Parse(
-                                ParseError::DataBlockSizeExceeded { limit: 2, .. }
-                            ))
-                        ) | (
-                            3,
-                            Err(VgmSequencerError::Parse(
-                                ParseError::DataBlockCountExceeded { limit: 1, .. }
+                                ParseError::DataBlockSizeExceeded { .. }
                             ))
                         )
                     ));
@@ -239,6 +234,7 @@ fn generator_stream_limits_survive_checkpoint_reconstruction() {
     .into();
     let mut commands = vec![block.clone(); 257];
     commands.extend([WaitSamples(100).into(), block, WaitSamples(1).into()]);
+    let metadata = std::mem::size_of::<(u8, usize, usize)>();
     for seek in [false, true] {
         let commands = commands.clone();
         let factory = move || -> Result<Box<dyn VgmCommandGenerator>, ParseError> {
@@ -246,7 +242,7 @@ fn generator_stream_limits_survive_checkpoint_reconstruction() {
         };
         let config = GeneratorConfig {
             stream_limits: GeneratorStreamLimits {
-                max_data_block_count: Some(257),
+                max_data_block_size: 257 * metadata,
                 ..Default::default()
             },
             ..Default::default()
@@ -263,10 +259,7 @@ fn generator_stream_limits_survive_checkpoint_reconstruction() {
         assert!(matches!(
             result,
             Err(VgmSequencerError::Parse(
-                ParseError::DataBlockCountExceeded {
-                    current_count: 257,
-                    limit: 257
-                }
+                ParseError::DataBlockSizeExceeded { .. }
             ))
         ));
         assert!(matches!(

@@ -30,7 +30,6 @@ use std::fmt;
 ///         | ParseError::DacStreamStepOverflow { .. }
 ///         | ParseError::SamplePositionOverflow
 ///         | ParseError::LoopCountOverflow
-///         | ParseError::DataBlockCountExceeded { .. }
 ///         | ParseError::UnknownOpcode { .. }
 ///         | ParseError::DataInconsistency(_)
 ///         | ParseError::DataBlockSizeExceeded { .. } => {}
@@ -172,14 +171,6 @@ pub enum ParseError {
     /// The VGM stream's completed traversal count cannot be represented.
     LoopCountOverflow,
 
-    /// Processing another data block would exceed the configured count limit.
-    DataBlockCountExceeded {
-        /// Number of data blocks processed so far.
-        current_count: usize,
-        /// Maximum permitted number of data blocks.
-        limit: usize,
-    },
-
     /// An opcode byte was not recognized by the parser.
     ///
     /// - `opcode` is the raw opcode byte that was invalid.
@@ -286,13 +277,6 @@ impl fmt::Display for ParseError {
             }
             ParseError::SamplePositionOverflow => write!(f, "VGM sample position overflow"),
             ParseError::LoopCountOverflow => write!(f, "VGM loop count overflow"),
-            ParseError::DataBlockCountExceeded {
-                current_count,
-                limit,
-            } => write!(
-                f,
-                "data block count limit exceeded: current {current_count} blocks, limit {limit} blocks"
-            ),
             ParseError::UnknownOpcode { opcode, offset } => {
                 write!(
                     f,
@@ -382,13 +366,6 @@ mod tests {
                 "VGM sample position overflow",
             ),
             (ParseError::LoopCountOverflow, "VGM loop count overflow"),
-            (
-                ParseError::DataBlockCountExceeded {
-                    current_count: 256,
-                    limit: 256,
-                },
-                "data block count limit exceeded: current 256 blocks, limit 256 blocks",
-            ),
         ] {
             assert_eq!(error.to_string(), message);
             assert!(error.source().is_none());

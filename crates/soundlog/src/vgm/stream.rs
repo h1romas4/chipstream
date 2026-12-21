@@ -546,8 +546,8 @@ const DEFAULT_MAX_DATA_BLOCK_SIZE: usize = 32 * 1024 * 1024;
 /// Default maximum size for the internal parsing buffer (64 MiB).
 const DEFAULT_MAX_BUFFER_SIZE: usize = 64 * 1024 * 1024;
 
-/// Default maximum number of data blocks processed before a full reset.
-const DEFAULT_MAX_DATA_BLOCK_COUNT: usize = 256;
+/// Logical size of one retained block index entry, charged for every block.
+const DATA_BLOCK_METADATA_SIZE: usize = std::mem::size_of::<(u8, usize, usize)>();
 
 #[derive(Debug, Clone, PartialEq)]
 /// Result of attempting to read the next command from a VGM stream.
@@ -582,8 +582,6 @@ struct StreamBudget {
     max_data_block_size: usize,
     /// Current total size of accumulated data blocks.
     total_data_block_size: usize,
-    /// Maximum number of data blocks processed before a full reset.
-    max_data_block_count: Option<usize>,
     /// Successfully processed data blocks, including tables and returned blocks.
     data_block_count: usize,
     /// Maximum allowed size for unread parsing input.
@@ -598,7 +596,6 @@ impl Default for StreamBudget {
         Self {
             max_data_block_size: DEFAULT_MAX_DATA_BLOCK_SIZE,
             total_data_block_size: 0,
-            max_data_block_count: Some(DEFAULT_MAX_DATA_BLOCK_COUNT),
             data_block_count: 0,
             max_buffer_size: DEFAULT_MAX_BUFFER_SIZE,
             work: StreamWorkBudget::new(Some(StreamWorkLimits::default())),
@@ -629,38 +626,32 @@ impl StreamBudget {
         }
     }
 
-    /// Checks block count and raw payload size without committing usage.
-    fn check_data_block(&self, raw_size: usize) -> Result<(), ParseError> {
-        if let Some(limit) = self.max_data_block_count
-            && self.data_block_count >= limit
-        {
-            return Err(ParseError::DataBlockCountExceeded {
-                current_count: self.data_block_count,
-                limit,
-            });
-        }
+    /// Reserves the raw payload and per-block metadata without committing usage.
+    fn check_data_block(&self, raw_size: usize) -> Result<usize, ParseError> {
+        let attempted_size = raw_size.saturating_add(DATA_BLOCK_METADATA_SIZE);
         if self.total_data_block_size > self.max_data_block_size
-            || raw_size > self.max_data_block_size - self.total_data_block_size
+            || raw_size.checked_add(DATA_BLOCK_METADATA_SIZE).is_none()
+            || attempted_size > self.max_data_block_size - self.total_data_block_size
         {
             return Err(ParseError::DataBlockSizeExceeded {
                 current_size: self.total_data_block_size,
                 limit: self.max_data_block_size,
-                attempted_size: raw_size,
+                attempted_size,
             });
         }
-        Ok(())
+        Ok(attempted_size)
     }
 
-    /// Returns decoder space after reserving the checked raw payload.
-    fn remaining_data_block_bytes(&self, raw_size: usize) -> usize {
+    /// Returns decoder space after reserving the checked payload and metadata.
+    fn remaining_data_block_bytes(&self, reserved_size: usize) -> usize {
         self.max_data_block_size
             .saturating_sub(self.total_data_block_size)
-            .saturating_sub(raw_size)
+            .saturating_sub(reserved_size)
     }
 
     /// Commits a successful block after its raw and decoded sizes were bounded.
-    fn commit_data_block(&mut self, raw_size: usize, decoded_size: usize) {
-        self.total_data_block_size += raw_size + decoded_size;
+    fn commit_data_block(&mut self, reserved_size: usize, decoded_size: usize) {
+        self.total_data_block_size += reserved_size + decoded_size;
         self.data_block_count = self.data_block_count.saturating_add(1);
     }
 
@@ -706,24 +697,21 @@ impl StreamBudget {
 ///
 /// ## Memory limits
 ///
-/// The stream parser has three configurable memory limits to prevent unbounded growth:
+/// The stream parser has two configurable resource budgets:
 ///
 /// 1. **Buffer size limit** (for raw byte parsing): Controls the maximum size of the
 ///    unread input when using `push_chunk()`. Default is 64 MiB. Configure via
 ///    `set_max_buffer_size()` and query via `max_buffer_size()`.
 ///
-/// 2. **Data block size limit**: Counts accumulated raw payload bytes plus decoded
-///    bytes for compressed blocks. Default is 32 MiB. Configure via
+/// 2. **Data block size limit**: Counts accumulated raw payload bytes, decoded
+///    bytes for compressed blocks, and one block-index entry per processed block.
+///    This is an accounting budget, not an exact heap-memory measurement.
+///    Default is 32 MiB. Configure via
 ///    `set_max_data_block_size()` and query via `max_data_block_size()` /
 ///    `total_data_block_size()`.
 ///
-/// 3. **Data block count limit**: Counts every processed DataBlock, including tables
-///    and zero-size blocks. Default is 256. Configure or disable via
-///    `set_max_data_block_count()` and query via `max_data_block_count()` /
-///    `data_block_count()`.
-///
 /// Exceeding these limits returns [`ParseError::BufferSizeExceeded`],
-/// [`ParseError::DataBlockSizeExceeded`], or [`ParseError::DataBlockCountExceeded`].
+/// or [`ParseError::DataBlockSizeExceeded`].
 /// Stop processing the stream after an error.
 ///
 /// ## Processing limits
@@ -1755,8 +1743,9 @@ impl VgmStream {
 
     /// Sets the maximum allowed size for accumulated data blocks.
     ///
-    /// Counts raw payload bytes for all processed DataBlocks, including returned
-    /// blocks and replaced tables, plus decoded bytes for compressed blocks.
+    /// Counts raw payload bytes and one block-index entry for every processed
+    /// DataBlock, including returned blocks and replaced tables, plus decoded
+    /// bytes for compressed blocks. The accounting is not an exact heap size.
     /// Waits and loop rewinds do not reset the total; a full reset does.
     ///
     /// When data blocks are added that would exceed this limit, a
@@ -1774,25 +1763,9 @@ impl VgmStream {
         self.budget.max_data_block_size
     }
 
-    /// Returns accumulated raw payload bytes plus decoded bytes for compressed blocks.
+    /// Returns accumulated payload, decoded, and per-block metadata accounting.
     pub fn total_data_block_size(&self) -> usize {
         self.budget.total_data_block_size
-    }
-
-    /// Sets the data-block count limit (256 by default).
-    ///
-    /// All successfully processed DataBlocks count, including zero-size blocks,
-    /// decompression tables, and blocks returned to the caller. Waits, chunk
-    /// boundaries, and loop rewinds do not reset the count; a full reset does.
-    /// `None` disables the limit; `Some(0)` rejects every DataBlock. Exceeding it
-    /// returns [`ParseError::DataBlockCountExceeded`]; stop processing on this error.
-    pub fn set_max_data_block_count(&mut self, limit: Option<usize>) {
-        self.budget.max_data_block_count = limit;
-    }
-
-    /// Returns the data-block count limit.
-    pub fn max_data_block_count(&self) -> Option<usize> {
-        self.budget.max_data_block_count
     }
 
     /// Returns the number of successfully processed DataBlocks since the last full reset.
@@ -2142,7 +2115,7 @@ impl VgmStream {
 
     /// Handles a data block command by parsing it and storing or returning it.
     fn handle_data_block(&mut self, block: DataBlock) -> Result<Option<StreamResult>, ParseError> {
-        self.budget.check_data_block(block.data.len())?;
+        let reserved_size = self.budget.check_data_block(block.data.len())?;
         // block is passed by value (unboxed at call site)
         let block_size = block.size as usize;
         let block_data_type = block.data_type;
@@ -2173,7 +2146,7 @@ impl VgmStream {
                     }
                     DataBlockType::CompressedStream(stream) => {
                         decoded_size =
-                            self.process_compressed_stream(data_type, stream, data_len)?;
+                            self.process_compressed_stream(data_type, stream, reserved_size)?;
                         Ok(None)
                     }
                     DataBlockType::DecompressionTable(table) => {
@@ -2264,7 +2237,7 @@ impl VgmStream {
             }
         };
         if result.is_ok() {
-            self.budget.commit_data_block(data_len, decoded_size);
+            self.budget.commit_data_block(reserved_size, decoded_size);
         }
         result
     }
@@ -2275,10 +2248,10 @@ impl VgmStream {
         &mut self,
         data_type: u8,
         mut stream: CompressedStream,
-        data_len: usize,
+        reserved_size: usize,
     ) -> Result<usize, ParseError> {
         // Calculate remaining space in data block limit
-        let remaining_space = self.budget.remaining_data_block_bytes(data_len);
+        let remaining_space = self.budget.remaining_data_block_bytes(reserved_size);
 
         let decompressed_data = match &mut stream.compression {
             CompressedStreamData::BitPacking(bp) => {
@@ -3476,7 +3449,10 @@ mod tests {
     /// Check that table-based decompression respects cumulative size limits.
     fn table_based_compression_counts_decoded_output_atomically() {
         for compression_type in [0, 1] {
-            for limit in [200, 284] {
+            for limit in [
+                200 + 2 * DATA_BLOCK_METADATA_SIZE,
+                284 + 2 * DATA_BLOCK_METADATA_SIZE,
+            ] {
                 let sub_type = if compression_type == 0 { 2 } else { 0 };
                 let mut stream = VgmStream::new();
                 stream.set_max_data_block_size(limit);
@@ -3518,10 +3494,13 @@ mod tests {
                     ],
                 };
                 assert_eq!(stream.handle_data_block(block.clone()).unwrap(), None);
-                assert_eq!(stream.total_data_block_size(), 142);
+                assert_eq!(
+                    stream.total_data_block_size(),
+                    142 + DATA_BLOCK_METADATA_SIZE
+                );
                 assert_eq!(stream.data_block_count(), 1);
                 let result = stream.handle_data_block(block);
-                let accepted = if limit == 200 {
+                let accepted = if limit == 200 + 2 * DATA_BLOCK_METADATA_SIZE {
                     assert!(matches!(
                         result,
                         Err(ParseError::DataBlockSizeExceeded { .. })
@@ -3531,7 +3510,10 @@ mod tests {
                     assert_eq!(result.unwrap(), None);
                     2
                 };
-                assert_eq!(stream.total_data_block_size(), 142 * accepted);
+                assert_eq!(
+                    stream.total_data_block_size(),
+                    (142 + DATA_BLOCK_METADATA_SIZE) * accepted
+                );
                 assert_eq!(stream.data_block_count(), accepted);
                 assert_eq!(
                     stream.get_uncompressed_stream(0x40).unwrap().data.len(),

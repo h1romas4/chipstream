@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove `GeneratorStreamLimits::max_data_block_count`; the data-block size
+  budget now includes per-block metadata.
 - Add `PlaybackOptions::max_document_commands` for MDX, S98, and XGM
   playback constructors. This changes public `PlaybackOptions` literals.
 - Replace generator and format-specific wait-reset command limits with

@@ -1299,10 +1299,8 @@ impl GeneratorLoopMarker {
 pub struct GeneratorStreamLimits {
     /// Shared raw-command and DAC-step budget, replenished by source time.
     pub work_limits: Option<soundlog::stream_budget::StreamWorkLimits>,
-    /// Maximum cumulative raw and decoded data-block bytes.
+    /// Maximum cumulative data-block payload, decoded data, and metadata budget.
     pub max_data_block_size: usize,
-    /// Maximum number of data blocks processed; `None` disables the limit.
-    pub max_data_block_count: Option<usize>,
 }
 
 impl Default for GeneratorStreamLimits {
@@ -1310,7 +1308,6 @@ impl Default for GeneratorStreamLimits {
         Self {
             work_limits: Some(soundlog::stream_budget::StreamWorkLimits::default()),
             max_data_block_size: 32 * 1024 * 1024,
-            max_data_block_count: Some(256),
         }
     }
 }
@@ -1319,7 +1316,6 @@ impl GeneratorStreamLimits {
     pub(super) fn apply(&self, stream: &mut VgmStream) {
         stream.set_work_limits(self.work_limits);
         stream.set_max_data_block_size(self.max_data_block_size);
-        stream.set_max_data_block_count(self.max_data_block_count);
     }
 }
 

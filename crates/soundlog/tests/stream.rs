@@ -993,6 +993,7 @@ fn no_time_budget_persists_across_zero_waits_output_yields_and_loop_rewinds() {
 
 #[test]
 fn compressed_data_block_limit_includes_aggregate_decoded_size() {
+    let metadata = std::mem::size_of::<(u8, usize, usize)>();
     for prefix_size in [0, 64] {
         let mut builder = VgmBuilder::new();
         builder.attach_data_block(UncompressedStream {
@@ -1013,12 +1014,15 @@ fn compressed_data_block_limit_includes_aggregate_decoded_size() {
             VgmStream::from_document(document.clone()),
             VgmStream::from_vgm(Vec::<u8>::try_from(&document).unwrap()).unwrap(),
         ] {
-            limited.set_max_data_block_size(prefix_size + 200);
+            limited.set_max_data_block_size(prefix_size + 200 + 2 * metadata);
             assert!(matches!(
                 limited.next(),
                 Some(Err(soundlog::ParseError::DataBlockSizeExceeded { .. }))
             ));
-            assert_eq!(limited.total_data_block_size(), prefix_size + 142);
+            assert_eq!(
+                limited.total_data_block_size(),
+                prefix_size + 142 + 2 * metadata
+            );
             assert_eq!(limited.data_block_count(), 2);
             assert_eq!(
                 limited.get_uncompressed_stream(0x40).unwrap().data.len(),
@@ -1027,9 +1031,12 @@ fn compressed_data_block_limit_includes_aggregate_decoded_size() {
         }
 
         let mut stream = VgmStream::from_document(document);
-        stream.set_max_data_block_size(prefix_size + 284);
+        stream.set_max_data_block_size(prefix_size + 284 + 3 * metadata);
         assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
-        assert_eq!(stream.total_data_block_size(), prefix_size + 284);
+        assert_eq!(
+            stream.total_data_block_size(),
+            prefix_size + 284 + 3 * metadata
+        );
         assert_eq!(stream.data_block_count(), 3);
         assert_eq!(
             stream.get_uncompressed_stream(0x40).unwrap().data.len(),
@@ -1038,14 +1045,20 @@ fn compressed_data_block_limit_includes_aggregate_decoded_size() {
         stream.reset().unwrap();
         assert_eq!(stream.total_data_block_size(), 0);
         assert_eq!(stream.data_block_count(), 0);
-        assert_eq!(stream.max_data_block_size(), prefix_size + 284);
+        assert_eq!(
+            stream.max_data_block_size(),
+            prefix_size + 284 + 3 * metadata
+        );
         assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
-        assert_eq!(stream.total_data_block_size(), prefix_size + 284);
+        assert_eq!(
+            stream.total_data_block_size(),
+            prefix_size + 284 + 3 * metadata
+        );
     }
 }
 
 #[test]
-fn data_block_count_limit_for_every_source_and_block_kind() {
+fn data_block_size_limit_includes_metadata_for_every_source_and_block_kind() {
     #[derive(Debug)]
     struct Commands(std::vec::IntoIter<VgmCommand>);
     impl soundlog::VgmCommandGenerator for Commands {
@@ -1083,7 +1096,9 @@ fn data_block_count_limit_for_every_source_and_block_kind() {
     let mut document = VgmBuilder::new().finalize();
     document.commands = commands;
     let raw: Vec<u8> = (&document).try_into().unwrap();
-    for limit in [Some(0), Some(6), Some(7), None] {
+    let metadata = std::mem::size_of::<(u8, usize, usize)>();
+    let prefix_size = 156 + 6 * metadata;
+    for (limit, expected_count) in [(0, 0), (prefix_size, 6), (prefix_size + 6 + metadata, 7)] {
         let mut buffer = VgmStream::new();
         push_vgm_bytes(&mut buffer, &raw);
         for mut stream in [
@@ -1092,29 +1107,23 @@ fn data_block_count_limit_for_every_source_and_block_kind() {
             buffer,
             VgmStream::from_generator(Box::new(Commands(document.commands.clone().into_iter()))),
         ] {
-            assert_eq!(stream.max_data_block_count(), Some(256));
-            stream.set_max_data_block_count(limit);
+            stream.set_max_data_block_size(limit);
             stream.set_work_limits(Some(soundlog::stream_budget::StreamWorkLimits {
                 max_burst: 2,
                 ..Default::default()
             }));
-            assert_eq!(stream.max_data_block_count(), limit);
             let mut finished = false;
             for _ in 0..20 {
                 match stream.next().unwrap() {
-                    Err(soundlog::ParseError::DataBlockCountExceeded {
-                        current_count,
-                        limit,
-                    }) => {
-                        assert!(limit < 7);
-                        assert_eq!(current_count, limit);
-                        assert_eq!(stream.data_block_count(), limit);
+                    Err(soundlog::ParseError::DataBlockSizeExceeded { .. }) => {
+                        assert!(expected_count < 7);
+                        assert_eq!(stream.data_block_count(), expected_count);
                         assert!(stream.get_decompression_table(0x7f).is_none());
                         finished = true;
                         break;
                     }
                     Ok(StreamResult::EndOfStream) => {
-                        assert!(limit.is_none_or(|limit| limit >= 7));
+                        assert_eq!(expected_count, 7);
                         assert_eq!(stream.data_block_count(), 7);
                         assert!(stream.get_decompression_table(0x7f).is_some());
                         finished = true;
@@ -1130,16 +1139,16 @@ fn data_block_count_limit_for_every_source_and_block_kind() {
 }
 
 #[test]
-fn data_block_count_limit_persists_across_chunks_and_reset_preserves_limit() {
+fn data_block_size_limit_persists_across_chunks_and_reset_preserves_limit() {
     let block = [0x67, 0x66, 0xff, 0, 0, 0, 0];
     let mut stream = VgmStream::new();
-    stream.set_max_data_block_count(Some(1));
-    stream.set_max_data_block_size(0);
+    let metadata = std::mem::size_of::<(u8, usize, usize)>();
+    stream.set_max_data_block_size(metadata);
     for _ in 0..2 {
         stream.push_chunk(&block).unwrap();
         assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
         assert_eq!(stream.data_block_count(), 1);
-        assert_eq!(stream.total_data_block_size(), 0);
+        assert_eq!(stream.total_data_block_size(), metadata);
         assert!(matches!(
             stream.next(),
             Some(Ok(StreamResult::NeedsMoreData))
@@ -1147,21 +1156,17 @@ fn data_block_count_limit_persists_across_chunks_and_reset_preserves_limit() {
         stream.push_chunk(&block).unwrap();
         assert!(matches!(
             stream.next(),
-            Some(Err(soundlog::ParseError::DataBlockCountExceeded {
-                current_count: 1,
-                limit: 1,
-            }))
+            Some(Err(soundlog::ParseError::DataBlockSizeExceeded { .. }))
         ));
         assert_eq!(stream.data_block_count(), 1);
         stream.reset().unwrap();
         assert_eq!(stream.data_block_count(), 0);
-        assert_eq!(stream.max_data_block_count(), Some(1));
-        assert_eq!(stream.max_data_block_size(), 0);
+        assert_eq!(stream.max_data_block_size(), metadata);
     }
 }
 
 #[test]
-fn data_block_count_limit_persists_across_loop_rewinds() {
+fn data_block_size_limit_persists_across_loop_rewinds() {
     let mut builder = VgmBuilder::new();
     builder.set_loop_index(0);
     builder.add_vgm_command(soundlog::vgm::command::DataBlock {
@@ -1179,28 +1184,26 @@ fn data_block_count_limit_persists_across_loop_rewinds() {
         VgmStream::from_vgm(Vec::<u8>::try_from(document).unwrap()).unwrap(),
     ] {
         stream.set_loop_count(Some(3));
-        stream.set_max_data_block_count(Some(2));
-        stream.set_max_data_block_size(0);
+        let metadata = std::mem::size_of::<(u8, usize, usize)>();
+        stream.set_max_data_block_size(2 * metadata);
         for _ in 0..2 {
             assert!(matches!(stream.next(), Some(Ok(StreamResult::Command(_)))));
         }
         assert!(matches!(
             stream.next(),
-            Some(Err(soundlog::ParseError::DataBlockCountExceeded {
-                current_count: 2,
-                limit: 2,
-            }))
+            Some(Err(soundlog::ParseError::DataBlockSizeExceeded { .. }))
         ));
         assert_eq!(stream.data_block_count(), 2);
-        assert_eq!(stream.total_data_block_size(), 0);
+        assert_eq!(stream.total_data_block_size(), 2 * metadata);
     }
 }
 
 #[test]
-fn data_block_count_default_limit_stops_zero_size_blocks_with_waits() {
+fn data_block_size_budget_limits_zero_size_blocks_with_waits() {
     let mut stream = VgmStream::new();
-    stream.set_max_data_block_size(0);
-    for _ in 0..256 {
+    let metadata = std::mem::size_of::<(u8, usize, usize)>();
+    stream.set_max_data_block_size(512 * metadata);
+    for _ in 0..512 {
         stream
             .push_chunk(&[0x67, 0x66, 0xff, 0, 0, 0, 0, 0x61, 1, 0])
             .unwrap();
@@ -1211,14 +1214,11 @@ fn data_block_count_default_limit_stops_zero_size_blocks_with_waits() {
     stream.push_chunk(&[0x67, 0x66, 0xff, 0, 0, 0, 0]).unwrap();
     assert!(matches!(
         stream.next(),
-        Some(Err(soundlog::ParseError::DataBlockCountExceeded {
-            current_count: 256,
-            limit: 256,
-        }))
+        Some(Err(soundlog::ParseError::DataBlockSizeExceeded { .. }))
     ));
-    assert_eq!(stream.data_block_count(), 256);
-    assert_eq!(stream.current_sample(), 256);
-    assert_eq!(stream.total_data_block_size(), 0);
+    assert_eq!(stream.data_block_count(), 512);
+    assert_eq!(stream.current_sample(), 512);
+    assert_eq!(stream.total_data_block_size(), 512 * metadata);
 }
 
 #[test]
@@ -1268,7 +1268,6 @@ fn no_time_data_block_chain_is_iterative_and_counted() {
     assert!(limited.get_uncompressed_stream(0x40).is_none());
 
     let mut stream = VgmStream::from_document(document);
-    stream.set_max_data_block_count(None);
     assert!(matches!(stream.next(), Some(Ok(StreamResult::EndOfStream))));
     assert_eq!(
         stream.get_uncompressed_stream(0).unwrap().data.len(),
@@ -5243,7 +5242,10 @@ fn test_data_block_size_limit_exceeded() {
             }) => {
                 got_error = true;
                 assert_eq!(limit, 1000);
-                assert_eq!(attempted_size, block_size);
+                assert_eq!(
+                    attempted_size,
+                    block_size + std::mem::size_of::<(u8, usize, usize)>()
+                );
                 assert_eq!(current_size, 0);
                 break;
             }

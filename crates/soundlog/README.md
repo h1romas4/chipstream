@@ -24,10 +24,11 @@ Key features:
 - Callback-based processing: [`VgmCallbackStream`] wraps [`VgmStream`] to provide
   callback registration for chip register writes with automatic state tracking
   and event detection (KeyOn, KeyOff, ToneChange).
-- Memory limits: 32 MiB of data blocks (including decoded data), 256 blocks,
-  and a 64 MiB parsing buffer by default.
-- Processing limits: Configurable budgets for commands without time progress
-  and for DAC stream expansion per wait.
+- Resource budgets: 32 MiB for data-block payloads, decoded data, and
+  per-block metadata, plus a 64 MiB parsing buffer by default. The data-block
+  budget is accounting, not an exact measurement of heap memory.
+- Processing limits: A configurable source-time-replenished work budget for
+  commands and DAC stream expansion.
 - Chip state tracking: Monitor register writes to track key on/off events and
   extract tone information (frequency, pitch) as writes are processed.
 - Format conversion: MDX, XGM v1, and S98 can use the same VGM stream-processing
@@ -97,9 +98,10 @@ Stop processing after an error.
   and expanded by the crate so compressed streams and their associated
   decompression tables are applied transparently.
 - Configure memory limits with [`set_max_data_block_size()`](VgmStream::set_max_data_block_size),
-  [`set_max_data_block_count()`](VgmStream::set_max_data_block_count), and
   [`set_max_buffer_size()`](VgmStream::set_max_buffer_size). The buffer limit
-  applies to chunked input. Pass `None` to disable the block count limit.
+  applies to chunked input. The data-block budget includes one block-index
+  entry per processed block, including empty blocks and tables; it is not an
+  exact heap-memory measurement.
 - Raw VGM commands and DAC steps share a work budget: by default it permits a
     burst of 150,000 units and replenishes 1,000,000 units per second of source
     time. Use [`set_work_limits()`](VgmStream::set_work_limits) to configure or

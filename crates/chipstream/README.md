@@ -310,14 +310,20 @@ let config = GeneratorConfig {
 # let _ = config;
 ```
 
-Defaults: a shared burst of 150,000 raw commands and DAC steps, replenished at
-1,000,000 units per second of source time; 32 MiB of raw and decoded data-block
-bytes; and 256 blocks. `None` disables an optional limit; a zero burst rejects
-all work. Exceeding a limit stops playback with a parsing error. These limits
-also apply to duration scans and checkpoint reconstruction. MDX, S98, and XGM
-source generators have separately configured work limits. Arbitrary external
-generators can still block inside a `next_command` call.
-The soundlog input-buffer limit applies only to chunk-fed input.
+Defaults:
+
+- Work: 150,000 shared command and DAC-step units, replenished at 1,000,000
+  units per second of source time.
+- Data blocks: 32 MiB of payloads, decoded data, and per-block metadata. This
+  is an accounting budget, not an exact heap-memory measurement.
+
+`None` disables an optional limit; a zero burst rejects all work. Exceeding a
+limit stops playback with a parsing error. Limits also apply to duration scans
+and checkpoint reconstruction.
+
+MDX, S98, and XGM source generators have separate work limits. External
+generators can still block inside `next_command`. The soundlog input-buffer
+limit applies only to chunk-fed input.
 
 For other sequencers, call `set_stream_work_limits` before rendering or seeking
 to configure the VGM stream's work budget. This does not replace the source
