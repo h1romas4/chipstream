@@ -494,6 +494,7 @@ fn callback_timing_is_chunk_invariant_across_loops_and_fadeout() {
         playback: PlaybackOptions {
             loop_count: Some(2),
             fadeout: Some(std::time::Duration::from_secs_f64(150.0 / 44_100.0)),
+            ..Default::default()
         },
         ..Default::default()
     };

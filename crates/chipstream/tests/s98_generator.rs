@@ -18,6 +18,29 @@ struct Bridge {
     marker: GeneratorLoopMarker,
 }
 
+#[test]
+fn playback_options_control_s98_document_command_limit() {
+    use chipstream::sequencer::{PlaybackOptions, S98Sequencer, S98SequencerOptions};
+
+    let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+    builder.push(S98Command::Wait(1));
+    let bytes = builder.finalize().unwrap().to_bytes().unwrap();
+    for (limit, expected) in [(Some(0), false), (None, true)] {
+        let options = S98SequencerOptions {
+            playback: PlaybackOptions {
+                max_document_commands: limit,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = S98Sequencer::from_s98(bytes.clone(), 44_100, 64, options);
+        assert_eq!(result.is_ok(), expected);
+        if let Err(error) = result {
+            assert!(error.to_string().contains("command count"));
+        }
+    }
+}
+
 impl VgmCommandGenerator for Bridge {
     fn next_command(&mut self) -> Result<Option<VgmCommand>, ParseError> {
         let command = self.generator.next_command()?;
@@ -244,6 +267,7 @@ fn s98_natural_end_and_tick_limit() {
         playback: PlaybackOptions {
             loop_count: Some(2),
             fadeout: Some(Duration::from_secs(1)),
+            ..Default::default()
         },
         ..Default::default()
     };

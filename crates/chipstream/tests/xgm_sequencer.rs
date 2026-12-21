@@ -29,6 +29,25 @@ fn document(timing: XgmTiming, looping: bool) -> XgmDocument {
 }
 
 #[test]
+fn playback_options_control_xgm_document_command_limit() {
+    let bytes = document(XgmTiming::Ntsc, false).to_bytes().unwrap();
+    for (limit, expected) in [(Some(0), false), (None, true)] {
+        let options = XgmSequencerOptions {
+            playback: PlaybackOptions {
+                max_document_commands: limit,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = XgmSequencer::from_xgm(bytes.clone(), 44_100, 64, options);
+        assert_eq!(result.is_ok(), expected);
+        if let Err(error) = result {
+            assert!(error.to_string().contains("command count"));
+        }
+    }
+}
+
+#[test]
 fn xgm_dereferences_to_its_vgm_sequencer() {
     fn position(player: &VgmSequencer<'_>) -> usize {
         player.position_frames()
@@ -61,6 +80,7 @@ fn duration_and_seek_match_rendering_with_loop_and_fade() {
                 playback: PlaybackOptions {
                     loop_count: Some(2),
                     fadeout: Some(Duration::from_millis(10)),
+                    ..Default::default()
                 },
                 ..Default::default()
             };
@@ -112,6 +132,7 @@ fn unlimited_playback_still_allows_natural_end() {
         playback: PlaybackOptions {
             loop_count: None,
             fadeout: Some(Duration::from_secs(1)),
+            ..Default::default()
         },
         max_duration: None,
         ..Default::default()
@@ -139,6 +160,7 @@ fn natural_end_and_resource_limits_are_preserved() {
         playback: PlaybackOptions {
             loop_count: Some(3),
             fadeout: Some(Duration::from_secs(1)),
+            ..Default::default()
         },
         ..Default::default()
     };

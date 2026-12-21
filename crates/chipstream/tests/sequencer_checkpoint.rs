@@ -837,6 +837,7 @@ fn vgm_checkpoint_restores_parser_chip_and_audio_state() {
             playback: PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: Some(Duration::from_secs_f64(2_000.0 / 44_100.0)),
+                ..Default::default()
             },
             loop_modifier: Some(0x10),
             loop_base: Some(0),
@@ -1064,6 +1065,7 @@ fn mdx_checkpoint_restores_generator_and_audio_state() {
         playback: PlaybackOptions {
             loop_count: Some(2),
             fadeout: Some(Duration::from_secs_f64(2_000.0 / 44_100.0)),
+            ..Default::default()
         },
         ..MdxSequencerOptions::default()
     };
@@ -1108,6 +1110,7 @@ fn mdx_checkpoint_restores_fade_start_position() {
         playback: PlaybackOptions {
             loop_count: Some(2),
             fadeout: Some(Duration::from_secs(2)),
+            ..Default::default()
         },
         ..Default::default()
     };

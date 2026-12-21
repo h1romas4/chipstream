@@ -7,7 +7,66 @@ use soundlog::vgm::command::{
 };
 use soundlog::vgm::detail::StreamChipType;
 use soundlog::vgm::header::ChipId;
-use soundlog::{VgmBuilder, VgmDocument, VgmHeader};
+use soundlog::{VgmBuilder, VgmDocument, VgmHeader, VgmParseLimits};
+
+#[test]
+fn document_command_limit_counts_end_and_can_be_disabled() {
+    let mut builder = VgmBuilder::new();
+    builder.add_vgm_command(WaitSamples(1));
+    let bytes = Vec::<u8>::try_from(builder.finalize()).unwrap();
+    for (limit, expected) in [
+        (Some(0), false),
+        (Some(1), false),
+        (Some(2), true),
+        (None, true),
+    ] {
+        let limits = VgmParseLimits {
+            max_commands: limit,
+            ..Default::default()
+        };
+        assert_eq!(
+            VgmDocument::parse_with_limits(&bytes, limits).is_ok(),
+            expected
+        );
+    }
+    assert_eq!(VgmParseLimits::default().max_commands, Some(60_000_000));
+}
+
+#[test]
+fn document_configured_command_limit_enforces_one_million() {
+    let limits = VgmParseLimits {
+        max_commands: Some(1_000_000),
+        ..Default::default()
+    };
+    let mut bytes = Vec::<u8>::try_from(VgmBuilder::new().finalize()).unwrap();
+    assert_eq!(bytes.last(), Some(&0x66));
+    bytes.splice(
+        bytes.len() - 1..bytes.len() - 1,
+        std::iter::repeat_n(0x70, 999_999),
+    );
+    let eof = u32::try_from(bytes.len() - 4).unwrap();
+    bytes[4..8].copy_from_slice(&eof.to_le_bytes());
+    assert_eq!(
+        VgmDocument::parse_with_limits(&bytes, limits)
+            .unwrap()
+            .commands
+            .len(),
+        1_000_000
+    );
+    bytes.insert(bytes.len() - 1, 0x70);
+    let eof = u32::try_from(bytes.len() - 4).unwrap();
+    bytes[4..8].copy_from_slice(&eof.to_le_bytes());
+    assert_eq!(
+        VgmDocument::parse(&bytes).unwrap().commands.len(),
+        1_000_001
+    );
+    assert!(
+        VgmDocument::parse_with_limits(&bytes, limits)
+            .unwrap_err()
+            .to_string()
+            .contains("command count")
+    );
+}
 
 #[test]
 fn checked_serialization_rejects_unrepresentable_vgm_commands() {

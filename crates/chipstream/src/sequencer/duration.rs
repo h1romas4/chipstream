@@ -443,6 +443,7 @@ mod tests {
             playback: PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: Some(std::time::Duration::from_millis(50)),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -477,6 +478,7 @@ mod tests {
                     playback: PlaybackOptions {
                         loop_count: Some(2),
                         fadeout,
+                        ..Default::default()
                     },
                     loop_base: base,
                     loop_modifier: modifier,
@@ -506,6 +508,7 @@ mod tests {
             playback: crate::sequencer::PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: Some(std::time::Duration::from_millis(50)),
+                ..Default::default()
             },
             ..MdxSequencerOptions::default()
         };
@@ -532,6 +535,7 @@ mod tests {
                     playback: PlaybackOptions {
                         loop_count: None,
                         fadeout: None,
+                        ..Default::default()
                     },
                     ..Default::default()
                 }
@@ -547,6 +551,7 @@ mod tests {
                     playback: PlaybackOptions {
                         loop_count: None,
                         fadeout: None,
+                        ..Default::default()
                     },
                     ..Default::default()
                 }
@@ -568,6 +573,7 @@ mod tests {
                     playback: PlaybackOptions {
                         loop_count: None,
                         fadeout: None,
+                        ..Default::default()
                     },
                     ..Default::default()
                 }
@@ -593,6 +599,7 @@ mod tests {
             playback: crate::sequencer::PlaybackOptions {
                 loop_count: None,
                 fadeout: None,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -617,6 +624,7 @@ mod tests {
             playback: PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: Some(Duration::from_millis(50)),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -650,6 +658,7 @@ mod tests {
             playback: PlaybackOptions {
                 loop_count: None,
                 fadeout: None,
+                ..Default::default()
             },
             max_duration: None,
             ..Default::default()

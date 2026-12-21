@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 
 use soundlog::stream_budget::StreamWorkLimits;
 use soundlog::vgm::{VgmCommandGenerator, VgmStream};
-use soundlog::xgm::{XgmDocument, XgmPlaybackOptions, XgmVgmGenerator};
+use soundlog::xgm::{XgmDocument, XgmParseLimits, XgmPlaybackOptions, XgmVgmGenerator};
 
 use super::factory::ChipFactoryRegistry;
 use super::vgm::config::ChipConfiguration;
@@ -113,7 +113,14 @@ impl<'a> XgmSequencer<'a> {
         options: XgmSequencerOptions,
         factories: ChipFactoryRegistry,
     ) -> Result<Self, VgmSequencerError> {
-        let document = XgmDocument::parse(&xgm).map_err(VgmSequencerError::Parse)?;
+        let document = XgmDocument::parse_with_limits(
+            &xgm,
+            XgmParseLimits {
+                max_commands: options.playback.max_document_commands,
+                ..Default::default()
+            },
+        )
+        .map_err(VgmSequencerError::Parse)?;
         Self::new_with_factories(document, output_rate, chunk_frames, options, factories)
     }
 

@@ -18,7 +18,7 @@ use soundlog::mdx::convert::{
     check_playback, to_vgm_document, to_vgm_document_with_diagnostics, to_vgm_stream_generator,
     to_vgm_stream_generator_with_observer,
 };
-use soundlog::mdx::document::{MdxBuilder, MdxDocument};
+use soundlog::mdx::document::{MdxBuilder, MdxDocument, MdxParseLimits};
 use soundlog::mdx::header::parse_mdx_header;
 use soundlog::mdx::lz::encode as encode_lz;
 use soundlog::mdx::package::MdxPackage;
@@ -29,6 +29,40 @@ use soundlog::mdx::tone::{MdxOperator, MdxTone};
 use soundlog::vgm::command::{VgmCommand, WaitSamples};
 use soundlog::vgm::stream::{StreamResult, VgmCommandGenerator};
 use soundlog::vgm::{VgmCallbackStream, VgmDocument, VgmStream};
+
+#[test]
+fn mdx_command_limit_counts_all_tracks_and_can_be_disabled() {
+    let mut builder = MdxBuilder::new();
+    builder.add_mdx_command(0, MdxRest { ticks: 1 });
+    builder.add_mdx_command(1, MdxRest { ticks: 1 });
+    let bytes = builder.finalize().unwrap().to_bytes().unwrap();
+    let document = MdxDocument::parse(&bytes).unwrap();
+    let total: usize = document.tracks.iter().map(Vec::len).sum();
+    assert!(total > 2);
+    for (limit, expected) in [
+        (Some(0), false),
+        (Some(total - 1), false),
+        (Some(total), true),
+        (None, true),
+    ] {
+        let limits = MdxParseLimits {
+            max_commands: limit,
+        };
+        assert_eq!(
+            MdxDocument::parse_with_limits(&bytes, limits).is_ok(),
+            expected
+        );
+        assert_eq!(
+            MdxPackage::parse_with_limits(&bytes, None, limits).is_ok(),
+            expected
+        );
+        assert_eq!(
+            MdxPackage::parse_owned_with_limits(bytes.clone(), None, limits).is_ok(),
+            expected
+        );
+    }
+    assert_eq!(MdxParseLimits::default().max_commands, Some(1_000_000));
+}
 
 #[test]
 fn mdx_observer_reports_execution_positions_without_changing_vgm() {

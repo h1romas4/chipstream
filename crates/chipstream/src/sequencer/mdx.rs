@@ -14,6 +14,7 @@ use soundlog::mdx::convert::{
     AdpcmMode, MdxConvertError, MdxToVgmOptions, to_vgm_stream_generator_with_observer,
     to_vgm_stream_generator_with_observer_and_loop_marker,
 };
+use soundlog::mdx::document::MdxParseLimits;
 use soundlog::mdx::package::MdxPackage;
 use soundlog::vgm::{VgmHeader, VgmStream};
 
@@ -220,7 +221,14 @@ impl<'a> MdxSequencer<'a> {
                 Cow::Borrowed(_) => mdx,
                 Cow::Owned(normalized) => normalized,
             };
-        let package = MdxPackage::parse_owned(normalized, pdx).map_err(MdxSequencerError::Parse)?;
+        let package = MdxPackage::parse_owned_with_limits(
+            normalized,
+            pdx,
+            MdxParseLimits {
+                max_commands: options.playback.max_document_commands,
+            },
+        )
+        .map_err(MdxSequencerError::Parse)?;
         Self::new_with_factories(package, output_rate, chunk_frames, options, factories)
     }
 

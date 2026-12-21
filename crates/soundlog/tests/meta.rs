@@ -89,7 +89,8 @@ fn gd3_and_vgm_document_apply_configurable_chunk_limits() {
         VgmDocument::parse_with_limits(
             &exact_document,
             VgmParseLimits {
-                max_gd3_bytes: Some(exact.len() - 1)
+                max_gd3_bytes: Some(exact.len() - 1),
+                ..Default::default()
             }
         )
         .is_err()
@@ -140,7 +141,8 @@ fn gd3_and_vgm_document_apply_configurable_chunk_limits() {
         VgmDocument::parse_with_limits(
             &bytes,
             VgmParseLimits {
-                max_gd3_bytes: Some(raw.len())
+                max_gd3_bytes: Some(raw.len()),
+                ..Default::default()
             }
         )
         .unwrap()
@@ -151,7 +153,8 @@ fn gd3_and_vgm_document_apply_configurable_chunk_limits() {
         VgmDocument::parse_with_limits(
             &bytes,
             VgmParseLimits {
-                max_gd3_bytes: None
+                max_gd3_bytes: None,
+                ..Default::default()
             }
         )
         .unwrap()
@@ -163,7 +166,8 @@ fn gd3_and_vgm_document_apply_configurable_chunk_limits() {
         VgmDocument::parse_with_limits(
             &no_gd3,
             VgmParseLimits {
-                max_gd3_bytes: Some(0)
+                max_gd3_bytes: Some(0),
+                ..Default::default()
             }
         )
         .is_ok()

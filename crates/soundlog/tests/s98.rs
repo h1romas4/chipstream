@@ -145,10 +145,6 @@ fn malformed_inputs_and_resource_limits_are_rejected() {
     assert!(S98Document::parse(&bad).is_err());
     for limits in [
         S98ParseLimits {
-            max_file_bytes: Some(input.len() - 1),
-            ..Default::default()
-        },
-        S98ParseLimits {
             max_commands: Some(2),
             ..Default::default()
         },
@@ -162,6 +158,13 @@ fn malformed_inputs_and_resource_limits_are_rejected() {
     let mut document = S98Document::parse(&input).unwrap();
     document.commands.push(S98Command::Wait(0));
     assert!(document.to_bytes().is_err());
+}
+
+#[test]
+fn file_size_is_not_limited_by_the_parser() {
+    let mut input = fixture(b'3');
+    input.resize(64 * 1024 * 1024 + 1, 0);
+    assert!(S98Document::parse(&input).is_ok());
 }
 
 #[test]

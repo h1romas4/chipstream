@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Limit VGM document parsing to 60 million retained commands and MDX document
+  parsing to one million by default, configurable through their parse limits.
+  Multi-track MDX commands count toward one shared limit.
+- Remove `S98ParseLimits::max_file_bytes`; applications are responsible for
+  limiting input size before reading files. Adding `VgmParseLimits::max_commands`
+  and removing the S98 field change public struct literals.
 - Replace wait-reset command and DAC limits with configurable burst and
   source-time-replenished work budgets for VGM, MDX, S98, and XGM. The removed
   limit fields, setters, and error variants are breaking API changes.

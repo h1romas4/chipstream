@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `PlaybackOptions::max_document_commands` for MDX, S98, and XGM
+  playback constructors. This changes public `PlaybackOptions` literals.
 - Replace generator and format-specific wait-reset command limits with
   source-time-replenished work limits. Configure VGM stream work before
   playback with `set_stream_work_limits`. This changes public options fields.

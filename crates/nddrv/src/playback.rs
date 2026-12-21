@@ -1142,6 +1142,7 @@ fn mdx_options(looped: bool, settings: PlaybackSettings) -> MdxSequencerOptions 
                 Some(settings.loop_count)
             },
             fadeout: (!looped).then(|| Duration::from_millis(u64::from(settings.fadeout_millis))),
+            ..Default::default()
         },
         max_duration: if looped {
             None
@@ -5630,6 +5631,7 @@ mod tests {
                         playback: PlaybackOptions {
                             loop_count: Some(2),
                             fadeout: Some(Duration::from_secs(2)),
+                            ..Default::default()
                         },
                         loop_base: Some(0),
                         loop_modifier: Some(0x10),
@@ -5802,6 +5804,7 @@ mod tests {
                     playback: PlaybackOptions {
                         loop_count: Some(2),
                         fadeout: Some(Duration::from_secs(2)),
+                        ..Default::default()
                     },
                     loop_base: Some(0),
                     loop_modifier: Some(0x10),
@@ -6839,6 +6842,7 @@ mod tests {
                 playback: PlaybackOptions {
                     loop_count: Some(2),
                     fadeout: Some(Duration::from_secs(2)),
+                    ..Default::default()
                 },
                 ..MdxSequencerOptions::default()
             };
@@ -7014,6 +7018,7 @@ mod tests {
                 playback: PlaybackOptions {
                     loop_count: Some(2),
                     fadeout: None,
+                    ..Default::default()
                 },
                 ..MdxSequencerOptions::default()
             };

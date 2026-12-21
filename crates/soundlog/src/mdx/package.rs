@@ -77,8 +77,17 @@ impl MdxPackage {
     /// case-sensitivity-dependent. The input slices are borrowed only while
     /// parsing; the returned package owns its parsed MDX and PDX documents.
     pub fn parse(mdx_bytes: &[u8], pdx_bytes: Option<&[u8]>) -> Result<Self, ParseError> {
+        Self::parse_with_limits(mdx_bytes, pdx_bytes, Default::default())
+    }
+
+    /// Parses an MDX package with caller-selected MDX document limits.
+    pub fn parse_with_limits(
+        mdx_bytes: &[u8],
+        pdx_bytes: Option<&[u8]>,
+        limits: crate::mdx::document::MdxParseLimits,
+    ) -> Result<Self, ParseError> {
         Ok(Self {
-            mdx: MdxDocument::parse(mdx_bytes)?,
+            mdx: MdxDocument::parse_with_limits(mdx_bytes, limits)?,
             pdx: pdx_bytes.map(PdxDocument::parse).transpose()?,
         })
     }
@@ -91,8 +100,17 @@ impl MdxPackage {
     /// parser retains decoded sample data only, not the original compressed
     /// input representation.
     pub fn parse_owned(mdx_bytes: Vec<u8>, pdx_bytes: Option<Vec<u8>>) -> Result<Self, ParseError> {
+        Self::parse_owned_with_limits(mdx_bytes, pdx_bytes, Default::default())
+    }
+
+    /// Parses owned MDX and PDX buffers with caller-selected MDX document limits.
+    pub fn parse_owned_with_limits(
+        mdx_bytes: Vec<u8>,
+        pdx_bytes: Option<Vec<u8>>,
+        limits: crate::mdx::document::MdxParseLimits,
+    ) -> Result<Self, ParseError> {
         Ok(Self {
-            mdx: MdxDocument::parse(&mdx_bytes)?,
+            mdx: MdxDocument::parse_with_limits(&mdx_bytes, limits)?,
             pdx: pdx_bytes.map(PdxDocument::parse_owned).transpose()?,
         })
     }

@@ -177,8 +177,6 @@ impl S98Header {
 /// Bounds applied when parsing an S98 document.
 #[derive(Debug, Clone, Copy)]
 pub struct S98ParseLimits {
-    /// Maximum total file size. Default: 64 MiB.
-    pub max_file_bytes: Option<usize>,
     /// Maximum retained command count. Default: 1,000,000.
     pub max_commands: Option<usize>,
     /// Maximum tag size in bytes. Default: 1 MiB.
@@ -188,8 +186,7 @@ pub struct S98ParseLimits {
 impl Default for S98ParseLimits {
     fn default() -> Self {
         Self {
-            max_file_bytes: Some(64 * 1024 * 1024),
-            max_commands: Some(1_000_000),
+            max_commands: Some(crate::DEFAULT_MAX_DOCUMENT_COMMANDS),
             max_tag_bytes: Some(1024 * 1024),
         }
     }
@@ -257,7 +254,6 @@ impl S98Document {
 
     /// Parse an uncompressed S98 file using caller-selected limits.
     pub fn parse_with_limits(bytes: &[u8], limits: S98ParseLimits) -> Result<Self, ParseError> {
-        limit("file size", bytes.len(), limits.max_file_bytes)?;
         let head = read_slice(bytes, 0, 0x20)?;
         if &head[..3] != b"S98" {
             return Err(ParseError::InvalidIdent(head[..4].try_into().unwrap()));

@@ -25,6 +25,22 @@ const LZ_STREAM_MARKER: [u8; 4] = [0x7f, 0xff, 0xff, 0x4c];
 /// Maximum decoded MDX size accepted by the LZ parser.
 const MAX_DECODED_MDX_SIZE: usize = 64 * 1024 * 1024;
 
+/// Resource limits for MDX document parsing.
+#[derive(Debug, Clone, Copy)]
+pub struct MdxParseLimits {
+    /// Maximum retained commands across all tracks, including track endings.
+    /// Default: 1,000,000. `None` disables the limit.
+    pub max_commands: Option<usize>,
+}
+
+impl Default for MdxParseLimits {
+    fn default() -> Self {
+        Self {
+            max_commands: Some(crate::DEFAULT_MAX_DOCUMENT_COMMANDS),
+        }
+    }
+}
+
 /// An in-memory MDX document consisting of a header, tone definitions, and
 /// typed per-track command streams.
 ///
@@ -394,6 +410,11 @@ impl MdxDocument {
     /// contains the decoded representation and does not retain the compressed
     /// source bytes.
     pub fn parse(bytes: &[u8]) -> Result<Self, ParseError> {
+        Self::parse_with_limits(bytes, MdxParseLimits::default())
+    }
+
+    /// Parse an MDX document with caller-selected resource limits.
+    pub fn parse_with_limits(bytes: &[u8], limits: MdxParseLimits) -> Result<Self, ParseError> {
         let decoded = decode_mdx_body(bytes)?;
         let parse_bytes = decoded.as_deref().unwrap_or(bytes);
         let (header, _) = MdxHeader::parse(parse_bytes)?;
@@ -420,6 +441,7 @@ impl MdxDocument {
             ));
         }
         let mut tracks = Vec::with_capacity(header.track_count());
+        let mut command_count = 0;
 
         for track in 0..header.track_count() {
             let Some(position) = header.track_position(track) else {
@@ -432,7 +454,14 @@ impl MdxDocument {
                 .chain((tone_start > position).then_some(tone_start))
                 .min()
                 .unwrap_or(parse_bytes.len());
-            tracks.push(parse_track(parse_bytes, position, track_end, track)?);
+            tracks.push(parse_track(
+                parse_bytes,
+                position,
+                track_end,
+                track,
+                &mut command_count,
+                limits.max_commands,
+            )?);
         }
 
         Ok(Self {
@@ -703,6 +732,8 @@ fn parse_track(
     mut offset: usize,
     end: usize,
     track: usize,
+    command_count: &mut usize,
+    max_commands: Option<usize>,
 ) -> Result<Vec<MdxCommand>, ParseError> {
     let track_bytes = bytes.get(..end).ok_or_else(|| {
         ParseError::DataInconsistency(format!("MDX track {track} end is outside the file"))
@@ -710,6 +741,11 @@ fn parse_track(
     let mut commands = Vec::new();
 
     while offset < end {
+        if max_commands.is_some_and(|limit| *command_count >= limit) {
+            return Err(ParseError::DataInconsistency(
+                "MDX command count limit exceeded".into(),
+            ));
+        }
         let (command, length) = parse_mdx_command(track_bytes, offset)?;
         if length == 0 {
             return Err(ParseError::DataInconsistency(format!(
@@ -724,6 +760,7 @@ fn parse_track(
             MdxCommand::EndOfTrack(_) | MdxCommand::EndOfTrackLoop(_)
         );
         commands.push(command);
+        *command_count += 1;
         if end_of_track {
             return Ok(commands);
         }

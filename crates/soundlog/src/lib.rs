@@ -15,6 +15,9 @@ pub mod vgm;
 #[cfg(feature = "xgm")]
 pub mod xgm;
 
+/// Default maximum number of commands retained in a parsed document.
+pub const DEFAULT_MAX_DOCUMENT_COMMANDS: usize = 1_000_000;
+
 pub use error::ParseError;
 pub use execution::ExecutionEvent;
 pub use vgm::command::*;

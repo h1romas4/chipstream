@@ -19,6 +19,27 @@ use soundlog::mdx::pdx::PdxBuilder;
 use soundlog::mdx::tone::{MdxOperator, MdxTone};
 
 #[test]
+fn playback_options_control_mdx_document_command_limit() {
+    let mut builder = MdxBuilder::new();
+    builder.add_mdx_command(0, MdxRest { ticks: 1 });
+    let bytes = builder.finalize().unwrap().to_bytes().unwrap();
+    for (limit, expected) in [(Some(0), false), (None, true)] {
+        let options = MdxSequencerOptions {
+            playback: PlaybackOptions {
+                max_document_commands: limit,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = MdxSequencer::from_mdx(bytes.clone(), None, 44_100, 64, options);
+        assert_eq!(result.is_ok(), expected);
+        if let Err(error) = result {
+            assert!(error.to_string().contains("command count"));
+        }
+    }
+}
+
+#[test]
 fn mdx_execution_events_match_source_and_output_timeline() {
     use soundlog::mdx::command::MdxTempo;
     use soundlog::mdx::convert::{MdxToVgmOptions, to_vgm_stream_generator_with_observer};
@@ -119,6 +140,7 @@ fn mdx_execution_events_work_with_loop_fade_and_reconstruction() {
         playback: PlaybackOptions {
             loop_count: Some(2),
             fadeout: Some(Duration::from_millis(30)),
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -428,6 +450,7 @@ fn finite_and_infinite_loops_are_driven_incrementally() {
         playback: PlaybackOptions {
             loop_count,
             fadeout: None,
+            ..Default::default()
         },
         max_duration: None,
         ..Default::default()
@@ -463,6 +486,7 @@ fn mdx_constructors_apply_explicit_loop_options() {
         playback: PlaybackOptions {
             loop_count: Some(2),
             fadeout: None,
+            ..Default::default()
         },
         max_duration: None,
         ..Default::default()

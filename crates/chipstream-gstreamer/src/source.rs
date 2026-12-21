@@ -1538,6 +1538,7 @@ fn load_sequencer_with_factories(
         fadeout: settings.fadeout_samples.map(|samples| {
             Duration::from_secs_f64(f64::from(samples) / f64::from(FADEOUT_REFERENCE_RATE))
         }),
+        ..Default::default()
     };
     let bytes = read_path(path, MAX_FILE_BYTES)?;
     match path.extension().and_then(|extension| extension.to_str()) {
@@ -3136,6 +3137,7 @@ mod tests {
             playback: PlaybackOptions {
                 loop_count: Some(settings.play_count),
                 fadeout: None,
+                ..Default::default()
             },
             ..Default::default()
         };

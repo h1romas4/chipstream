@@ -47,6 +47,7 @@ fn construction_options_apply_to_all_file_and_document_paths() {
             playback: PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: None,
+                ..Default::default()
             },
             loop_base,
             loop_modifier,

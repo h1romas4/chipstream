@@ -39,7 +39,7 @@ impl Default for XgmParseLimits {
             max_sample_bytes: Some(MAX_SAMPLE_DATA_BYTES),
             max_samples: Some(XGM_SAMPLE_COUNT),
             max_tracks: Some(256),
-            max_commands: Some(1_000_000),
+            max_commands: Some(crate::DEFAULT_MAX_DOCUMENT_COMMANDS),
             max_gd3_bytes: Gd3ParseLimits::default().max_gd3_bytes,
             max_total_gd3_bytes: Some(256 * 1024),
         }

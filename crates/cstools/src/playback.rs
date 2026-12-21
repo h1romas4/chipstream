@@ -123,6 +123,7 @@ impl Player {
             fadeout: options
                 .fadeout_samples
                 .map(|samples| Duration::from_secs_f64(f64::from(samples) / 44_100.0)),
+            ..Default::default()
         };
         Ok(match input {
             Input::Vgm(data) => {
@@ -344,6 +345,7 @@ fn count_samples(data: &Input, options: &Options) -> Result<Option<u64>> {
                     fadeout: options
                         .fadeout_samples
                         .map(|samples| Duration::from_secs_f64(f64::from(samples) / 44_100.0)),
+                    ..Default::default()
                 },
                 ..Default::default()
             };
@@ -360,6 +362,7 @@ fn count_samples(data: &Input, options: &Options) -> Result<Option<u64>> {
                     fadeout: options
                         .fadeout_samples
                         .map(|samples| Duration::from_secs_f64(f64::from(samples) / 44_100.0)),
+                    ..Default::default()
                 },
                 max_duration: if options.loop_count.is_none() {
                     None
@@ -1677,6 +1680,7 @@ mod playback_tests {
                 playback: PlaybackOptions {
                     loop_count: Some(2),
                     fadeout: None,
+                    ..Default::default()
                 },
                 max_duration: None,
                 ..Default::default()
@@ -2028,6 +2032,7 @@ mod playback_tests {
                         playback: PlaybackOptions {
                             loop_count: Some(2),
                             fadeout: Some(Duration::from_secs_f64(2111.0 / 44_100.0)),
+                            ..Default::default()
                         },
                         ..Default::default()
                     },
@@ -2113,6 +2118,7 @@ mod playback_tests {
                 playback: PlaybackOptions {
                     loop_count: Some(2),
                     fadeout: Some(Duration::from_secs_f64(2111.0 / 44_100.0)),
+                    ..Default::default()
                 },
                 max_duration: None,
                 ..Default::default()

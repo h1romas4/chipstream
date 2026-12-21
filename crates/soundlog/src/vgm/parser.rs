@@ -71,6 +71,14 @@ pub(crate) fn parse_vgm(bytes: &[u8], limits: VgmParseLimits) -> Result<VgmDocum
             break;
         }
 
+        if limits
+            .max_commands
+            .is_some_and(|limit| commands.len() >= limit)
+        {
+            return Err(ParseError::DataInconsistency(
+                "VGM command count limit exceeded".into(),
+            ));
+        }
         let (cmd, cons) = parse_vgm_command(bytes, off)?;
         let is_end = matches!(cmd, VgmCommand::EndOfData(_));
         commands.push(cmd);

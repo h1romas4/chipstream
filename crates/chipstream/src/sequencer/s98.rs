@@ -3,7 +3,7 @@
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
-use soundlog::s98::{S98Document, S98PlaybackOptions, S98VgmGenerator};
+use soundlog::s98::{S98Document, S98ParseLimits, S98PlaybackOptions, S98VgmGenerator};
 use soundlog::stream_budget::StreamWorkLimits;
 use soundlog::vgm::{VgmCommandGenerator, VgmStream};
 
@@ -91,7 +91,14 @@ impl<'a> S98Sequencer<'a> {
         options: S98SequencerOptions,
         factories: ChipFactoryRegistry,
     ) -> Result<Self, VgmSequencerError> {
-        let document = S98Document::parse(&s98).map_err(VgmSequencerError::Parse)?;
+        let document = S98Document::parse_with_limits(
+            &s98,
+            S98ParseLimits {
+                max_commands: options.playback.max_document_commands,
+                ..Default::default()
+            },
+        )
+        .map_err(VgmSequencerError::Parse)?;
         Self::new_with_factories(document, output_rate, chunk_frames, options, factories)
     }
 

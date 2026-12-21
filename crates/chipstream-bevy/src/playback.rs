@@ -2585,6 +2585,7 @@ mod tests {
             playback: PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: Some(Duration::from_millis(50)),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -2629,6 +2630,7 @@ mod tests {
             playback: PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: Some(Duration::from_secs(2)),
+                ..Default::default()
             },
             loop_base: Some(0),
             ..Default::default()

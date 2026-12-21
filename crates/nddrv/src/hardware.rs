@@ -1045,6 +1045,7 @@ mod tests {
             playback: chipstream::sequencer::PlaybackOptions {
                 loop_count: Some(2),
                 fadeout: None,
+                ..Default::default()
             },
             ..Default::default()
         };

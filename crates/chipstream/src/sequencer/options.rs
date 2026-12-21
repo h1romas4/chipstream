@@ -21,6 +21,10 @@ pub struct PlaybackOptions {
     /// are rounded to the nearest 44,100 Hz sample; values rounding to zero
     /// also disable it, and values exceeding `u32::MAX` samples are rejected.
     pub fadeout: Option<Duration>,
+    /// Maximum commands retained when a playback constructor parses an MDX,
+    /// S98, or XGM document. `None` disables the limit. Default: 1,000,000.
+    /// This does not apply to already parsed documents or VGM streams.
+    pub max_document_commands: Option<usize>,
 }
 
 impl Default for PlaybackOptions {
@@ -29,6 +33,7 @@ impl Default for PlaybackOptions {
         Self {
             loop_count: Some(1),
             fadeout: None,
+            max_document_commands: Some(soundlog::DEFAULT_MAX_DOCUMENT_COMMANDS),
         }
     }
 }

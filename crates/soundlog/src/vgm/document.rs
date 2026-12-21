@@ -49,10 +49,11 @@ pub struct VgmDocument {
 }
 
 /// Resource limits for VGM document parsing.
-///
-/// These limits apply only to GD3 metadata, not to the VGM command stream.
 #[derive(Debug, Clone, Copy)]
 pub struct VgmParseLimits {
+    /// Maximum retained command count, including the end command. Default: 60,000,000.
+    /// `None` disables the limit; zero permits no commands.
+    pub max_commands: Option<usize>,
     /// Maximum GD3 chunk size including its 12-byte header. Default: 16 KiB.
     /// `None` disables the limit; zero permits no GD3 bytes.
     pub max_gd3_bytes: Option<usize>,
@@ -61,6 +62,7 @@ pub struct VgmParseLimits {
 impl Default for VgmParseLimits {
     fn default() -> Self {
         Self {
+            max_commands: Some(60_000_000),
             max_gd3_bytes: Gd3ParseLimits::default().max_gd3_bytes,
         }
     }
@@ -80,12 +82,12 @@ impl VgmDocument {
         Ok(())
     }
 
-    /// Parse an uncompressed VGM document with default metadata limits.
+    /// Parse an uncompressed VGM document with default resource limits.
     pub fn parse(bytes: &[u8]) -> Result<Self, crate::ParseError> {
         Self::parse_with_limits(bytes, VgmParseLimits::default())
     }
 
-    /// Parse an uncompressed VGM document with caller-selected metadata limits.
+    /// Parse an uncompressed VGM document with caller-selected resource limits.
     pub fn parse_with_limits(
         bytes: &[u8],
         limits: VgmParseLimits,

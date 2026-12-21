@@ -447,7 +447,10 @@ overflow.
 The sequencers accept options at construction; their defaults request one
 traversal without fading. VGM header loop base and modifier values may change
 the effective number of traversals. Use [`PlaybackOptions`](sequencer::PlaybackOptions)
-to set the loop count and fade duration:
+to set the loop count and fade duration. `max_document_commands` also controls
+the retained command limit when the MDX, S98, and XGM playback constructors
+parse their input (default one million; `None` disables the limit). It does not
+apply to already parsed documents or VGM streaming playback:
 
 ```rust,no_run
 use std::time::Duration;
@@ -462,6 +465,7 @@ use chipstream::sequencer::{XgmSequencer, XgmSequencerOptions};
 let playback = PlaybackOptions {
     loop_count: Some(2),
     fadeout: Some(Duration::from_secs(2)),
+    ..Default::default()
 };
 let vgm = VgmSequencer::from_vgm(
     std::fs::read("song.vgm")?,
