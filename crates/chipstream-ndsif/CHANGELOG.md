@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.11.0
+
+- Update the `chipstream` dependency to v0.11.0 and `soundlog` to v0.23.0.
+
 ## v0.10.0
 
 - Update the `chipstream` dependency to v0.10.0.
