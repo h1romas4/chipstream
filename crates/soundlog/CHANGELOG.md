@@ -7,6 +7,7 @@
   limit fields, setters, and error variants are breaking API changes.
 - Reject MDX tracks that re-enter an unfinished repeat, preventing unbounded
   loop-stack growth during playback and conversion.
+- Avoid repeated linear searches when resolving MDX jumps and looking up tones.
 
 ## v0.22.1
 

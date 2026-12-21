@@ -2992,6 +2992,78 @@ fn mdx_converter_reports_missing_fm_tone() {
 }
 
 #[test]
+fn mdx_tone_lookup_uses_first_duplicate_after_document_edits_and_parsing() {
+    let first = MdxTone {
+        voice_number: 255,
+        con: 7,
+        fl: 2,
+        op: 15,
+        operators: [MdxOperator::default(); 4],
+    };
+    let mut builder = MdxBuilder::new();
+    builder
+        .append_tone(first.clone())
+        .add_mdx_command(0, MdxVoiceOrPcmBank { value: 255 })
+        .add_mdx_command(
+            0,
+            MdxNote {
+                note: 0x80,
+                length: 1,
+            },
+        )
+        .add_mdx_command(0, MdxVolume { value: 8 })
+        .add_mdx_command(0, MdxRest { ticks: 1 });
+    let reference = MdxPackage {
+        mdx: builder.finalize().unwrap(),
+        pdx: None,
+    };
+    let expected = to_vgm_document(&reference, &MdxToVgmOptions::default()).unwrap();
+    let expected_stream = drain_finite_stream(VgmStream::from_document(expected.clone()));
+    let mut edited = reference.clone();
+    let mut filler = first.clone();
+    filler.voice_number = 0;
+    edited.mdx.tone_bank.tones.splice(0..0, vec![filler; 2048]);
+    let mut duplicate = first;
+    duplicate.con = 0;
+    duplicate.operators[3].ol = 0x7f;
+    edited.mdx.tone_bank.tones.push(duplicate);
+    let parsed = MdxPackage::parse(&edited.mdx.to_bytes().unwrap(), None).unwrap();
+    for package in [edited, parsed] {
+        assert_eq!(
+            to_vgm_document(&package, &MdxToVgmOptions::default())
+                .unwrap()
+                .commands,
+            expected.commands
+        );
+        let generator =
+            to_vgm_stream_generator(package.clone(), MdxToVgmOptions::default()).unwrap();
+        assert_eq!(
+            drain_finite_stream(VgmStream::from_generator(generator)),
+            expected_stream
+        );
+        let mut missing = package;
+        missing.mdx.tracks[0][0] = MdxVoiceOrPcmBank { value: 254 }.into();
+        missing.mdx.tracks[0].insert(1, MdxVolume { value: 8 }.into());
+        assert_eq!(
+            to_vgm_document(&missing, &MdxToVgmOptions::default()).unwrap_err(),
+            MdxConvertError::MissingTone { voice: 254 }
+        );
+        let mut generator = to_vgm_stream_generator(missing, MdxToVgmOptions::default()).unwrap();
+        let error = loop {
+            match generator.next_command() {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("missing tone should fail before end of stream"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<MdxConvertError>(),
+            Some(&MdxConvertError::MissingTone { voice: 254 })
+        );
+    }
+}
+
+#[test]
 fn mdx_converter_writes_ym2151_keycode_and_key_fraction() {
     let mut builder = MdxBuilder::new();
     builder

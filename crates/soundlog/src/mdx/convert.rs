@@ -1506,6 +1506,8 @@ struct PlaybackState<P: Borrow<MdxPackage>> {
     steps: u32,
     /// Per-track command cursors and playback state for the MDX tracks.
     tracks: Vec<TrackState>,
+    /// Index of the first tone for each voice number, or `None` if absent.
+    tone_indices: [Option<usize>; 256],
     /// Current document ranges, cached on the first jump for this playback.
     jump_source_map: Option<Vec<Vec<(usize, usize)>>>,
     /// Optional diagnostic tracking, with budgets only for playback checking.
@@ -1537,6 +1539,10 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
         mark_native_loop: bool,
     ) -> Self {
         let has_pcm = package.borrow().drives_okim6258();
+        let mut tone_indices = [None; 256];
+        for (index, tone) in package.borrow().mdx.tone_bank.tones.iter().enumerate() {
+            tone_indices[usize::from(tone.voice_number)].get_or_insert(index);
+        }
         let has_fadeout_command = package.borrow().mdx.tracks.iter().flatten().any(|command| {
             matches!(
                 command,
@@ -1599,6 +1605,7 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             work: StreamWorkBudget::new(None),
             steps: 0,
             tracks,
+            tone_indices,
             jump_source_map: None,
             check_state: None,
             observer: None,
@@ -2235,14 +2242,8 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
         builder: &mut VgmBuilder,
     ) -> Result<(), MdxConvertError> {
         let voice = self.tracks[track].fm.voice;
-        let tone = self
-            .package
-            .borrow()
-            .mdx
-            .tone_bank
-            .tones
-            .iter()
-            .find(|tone| tone.voice_number == voice)
+        let tone = self.tone_indices[usize::from(voice)]
+            .and_then(|index| self.package.borrow().mdx.tone_bank.tones.get(index))
             .ok_or(MdxConvertError::MissingTone { voice })?;
         let fm_channel = self.tracks[track].fm.fm_channel;
         self.tracks[track].fm.con_fl = tone.con | (tone.fl << 3);
@@ -2409,14 +2410,8 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
     /// Takes into account the base volume, LFO-induced attenuation, and the carrier mask
     /// for the tone's operators.
     fn emit_volume(&self, track: usize, builder: &mut VgmBuilder) {
-        let Some(tone) = self
-            .package
-            .borrow()
-            .mdx
-            .tone_bank
-            .tones
-            .iter()
-            .find(|tone| tone.voice_number == self.tracks[track].fm.voice)
+        let Some(tone) = self.tone_indices[usize::from(self.tracks[track].fm.voice)]
+            .and_then(|index| self.package.borrow().mdx.tone_bank.tones.get(index))
         else {
             return;
         };
@@ -2534,9 +2529,11 @@ impl<P: Borrow<MdxPackage>> PlaybackState<P> {
             command_end.checked_sub(offset.unsigned_abs() as usize)
         };
         Ok(target_offset.and_then(|target_offset| {
+            let index = track_ranges.partition_point(|(offset, _)| *offset < target_offset);
             track_ranges
-                .iter()
-                .position(|(offset, _)| *offset == target_offset)
+                .get(index)
+                .filter(|(offset, _)| *offset == target_offset)
+                .map(|_| index)
         }))
     }
 
@@ -4266,6 +4263,47 @@ mod tests {
         assert_eq!(state.resolve_jump_target(1, -7).unwrap(), Some(0));
         assert_eq!(state.resolve_jump_target(1, -5).unwrap(), None);
         assert_eq!(state.resolve_jump_target(1, 0).unwrap(), Some(3));
+    }
+
+    #[test]
+    fn jump_resolution_matches_linear_lookup_for_long_tracks() {
+        let mut builder = MdxBuilder::new();
+        builder.set_track(0, vec![MdxCommand::Rest(MdxRest { ticks: 1 }); 40_000]);
+        builder
+            .add_mdx_command(
+                0,
+                MdxCommand::OpmRegisterWrite(crate::mdx::command::MdxOpmRegisterWrite {
+                    register: 0x1a,
+                    value: 0x55,
+                }),
+            )
+            .add_mdx_command(
+                0,
+                MdxCommand::Jump(crate::mdx::command::MdxRelativeOffset {
+                    opcode: 0xf1,
+                    offset: -6,
+                }),
+            );
+        let package = MdxPackage {
+            mdx: builder.finalize().unwrap(),
+            pdx: None,
+        };
+        let ranges = package.mdx.sourcemap().unwrap().remove(0);
+        let mut state = PlaybackState::new(
+            package,
+            MdxPcmMode::LegacyAdpcm,
+            AdpcmMode::Through,
+            Some(1),
+            false,
+        );
+        state.tracks[0].command_index = 40_002;
+        let (position, length) = ranges[40_001];
+        for offset in [i16::MIN, -10, -7, -6, -5, -4, -3, -2, -1, 0, 1, i16::MAX] {
+            let target = (position + length).checked_add_signed(isize::from(offset));
+            let expected =
+                target.and_then(|target| ranges.iter().position(|(pos, _)| *pos == target));
+            assert_eq!(state.resolve_jump_target(0, offset).unwrap(), expected);
+        }
     }
 
     #[test]
