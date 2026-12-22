@@ -5,7 +5,8 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use super::{
-    AppView, Button, ContextMenuExt, Disableable, PopupMenuItem, ScrollableElement, WindowExt,
+    AppView, Button, ContextMenuExt, Disableable, HEADING_WEIGHT, PopupMenuItem, ScrollableElement,
+    WindowExt,
 };
 use crate::properties::{self, Properties};
 
@@ -32,7 +33,7 @@ pub(super) fn render_sections(properties: &Properties, id_prefix: &'static str) 
                         .gap_1()
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(HEADING_WEIGHT)
                                 .child(section.title.clone()),
                         )
                         .children(section.rows.iter().enumerate().map(

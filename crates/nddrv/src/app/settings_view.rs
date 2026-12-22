@@ -2,7 +2,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::*;
 
 use super::{
-    AppView, Button, ButtonVariants, Cell, DEVICE_DEFAULT_SAMPLE_RATE, Disableable,
+    AppView, Button, ButtonVariants, Cell, DEVICE_DEFAULT_SAMPLE_RATE, Disableable, HEADING_WEIGHT,
     MetadataLanguage, NumberFieldOptions, Rc, RefCell, SYSTEM_DEFAULT_AUDIO_DEVICE, SettingField,
     SettingGroup, SettingItem, SettingPage, Settings, Sizable, WindowExt, audio_device_options,
     audio_sample_rate_options, diagnostics, error_notification, playback, recording,
@@ -626,7 +626,7 @@ fn shortcut_section(title: &'static str, rows: &[(&'static str, &'static str)]) 
             div()
                 .pb_1()
                 .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(HEADING_WEIGHT)
                 .text_color(rgb(0x64eadc))
                 .child(title),
         )

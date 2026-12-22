@@ -8,8 +8,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{
-    AppView, Button, ButtonVariants, Disableable, InlineToken, SettingGroup, SettingItem,
-    SettingPage, Settings, Sizable, WindowExt, error_notification, search,
+    AppView, Button, ButtonVariants, Disableable, EMPHASIS_WEIGHT, InlineToken, SettingGroup,
+    SettingItem, SettingPage, Settings, Sizable, WindowExt, error_notification, search,
 };
 use crate::advanced_search::AdvancedSearch;
 
@@ -33,7 +33,7 @@ fn version_field(draft: Draft) -> SettingItem {
                 Label::new("VGM version")
                     .text_sm()
                     .when(selected.is_some(), |label| {
-                        label.font_weight(FontWeight::BOLD)
+                        label.font_weight(EMPHASIS_WEIGHT)
                     }),
             )
             .child(
@@ -104,7 +104,7 @@ fn option_field(
                 Label::new(label)
                     .text_sm()
                     .when(selected.is_some(), |label| {
-                        label.font_weight(FontWeight::BOLD)
+                        label.font_weight(EMPHASIS_WEIGHT)
                     }),
             )
             .child(
@@ -154,7 +154,7 @@ fn checkbox_field(
             .child(
                 Label::new(label)
                     .text_sm()
-                    .when(selected, |label| label.font_weight(FontWeight::BOLD)),
+                    .when(selected, |label| label.font_weight(EMPHASIS_WEIGHT)),
             )
             .child(
                 Checkbox::new("field")

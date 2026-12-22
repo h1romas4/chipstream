@@ -1,10 +1,10 @@
 use gpui_kit::*;
 
 use super::{
-    ACCENT_COLOR, AppView, Button, ButtonVariants, DeviceStatus, Disableable, FluentBuilder, Input,
-    Notification, ScrollableElement, Select, Sizable, Tooltip, WindowExt, can_remove_device,
-    connection_action, error_notification, mame, mame_system_row, patchbay, routing,
-    setting_path_display,
+    ACCENT_COLOR, AppView, Button, ButtonVariants, DeviceStatus, Disableable, FluentBuilder,
+    HEADING_WEIGHT, Input, Notification, ScrollableElement, Select, Sizable, Tooltip, WindowExt,
+    can_remove_device, connection_action, error_notification, mame, mame_system_row, patchbay,
+    routing, setting_path_display,
 };
 
 impl AppView {
@@ -123,7 +123,7 @@ impl AppView {
                         .h(px(patchbay::HEADER))
                         .flex()
                         .items_center()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(HEADING_WEIGHT)
                         .child(if self.mame_mode { "MAME" } else { "Emulation" }),
                 )
                 .when(self.mame_mode, |panel| {
@@ -315,7 +315,7 @@ impl AppView {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_weight(HEADING_WEIGHT)
                                             .text_ellipsis()
                                             .child(device.name.clone()),
                                     )
@@ -575,7 +575,7 @@ impl AppView {
                     .mt_2()
                     .mb_1()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(HEADING_WEIGHT)
                     .child("MAME HOME directory"),
             )
             .child(
@@ -699,7 +699,7 @@ impl AppView {
                     .flex()
                     .items_center()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(HEADING_WEIGHT)
                     .child("Output NanoDrive"),
             )
             .child(
@@ -733,7 +733,7 @@ impl AppView {
                     .flex()
                     .items_center()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(HEADING_WEIGHT)
                     .child("MAME bridge server"),
             )
             .child(
@@ -829,7 +829,7 @@ impl AppView {
                     .mt_2()
                     .mb_1()
                     .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(HEADING_WEIGHT)
                     .child("MAME launch command"),
             )
             .when_some(route.and_then(Result::ok), |panel, plugin| {

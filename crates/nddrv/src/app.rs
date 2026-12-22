@@ -80,6 +80,17 @@ const DEVICE_DEFAULT_SAMPLE_RATE: &str = "device-default";
 const LIBRARY_SCAN_NOTIFICATION_DURATION: Duration = Duration::from_millis(2_500);
 
 const ALBUM_ANIMATION_DURATION: Duration = Duration::from_millis(180);
+// Linux font fallback can resolve semibold to a substantially heavier bold face.
+const HEADING_WEIGHT: FontWeight = if cfg!(target_os = "linux") {
+    FontWeight::MEDIUM
+} else {
+    FontWeight::SEMIBOLD
+};
+const EMPHASIS_WEIGHT: FontWeight = if cfg!(target_os = "linux") {
+    FontWeight::MEDIUM
+} else {
+    FontWeight::BOLD
+};
 
 pub(super) fn run() {
     application().with_assets(assets::AllAssets).run(|cx| {
@@ -2311,12 +2322,7 @@ impl Render for AppView {
                             view.save_music_search(cx);
                             window.remove_window();
                         }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(APP_TITLE),
-                        ),
+                        .child(div().text_sm().font_weight(HEADING_WEIGHT).child(APP_TITLE)),
                 )
             })
             .child(
@@ -2668,7 +2674,7 @@ fn track_title(
         .items_center()
         .min_w_0()
         .overflow_hidden()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(HEADING_WEIGHT)
         .when(dimmed, |label| label.text_color(rgb(0x82919b)))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .when(show_game, |row| {

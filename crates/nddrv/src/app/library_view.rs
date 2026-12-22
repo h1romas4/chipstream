@@ -4,10 +4,10 @@ use gpui_kit::*;
 use super::{
     ACCENT_COLOR, ARTWORK_BACKGROUND_COLOR, AppView, Bubble, BubbleContent, Button, ButtonVariants,
     ChipTag, ContextMenuExt, DetailsSelection, Disableable, Duration, ElementExt, FluentBuilder,
-    Icon, Input, InputToken, ListKey, MetadataLanguage, MusicListRow, PathBuf, PopupMenuItem,
-    Range, ScanOrigin, ScrollableElement, Sizable, Slider, Tooltip, Track, TrackMetadata,
-    VolumeMode, artwork, chip_colors, chip_tag, copy_path_menu_item, h_resizable, inclusive_range,
-    library, list_cursor_index, list_key, music_format, planned_routing_labels,
+    HEADING_WEIGHT, Icon, Input, InputToken, ListKey, MetadataLanguage, MusicListRow, PathBuf,
+    PopupMenuItem, Range, ScanOrigin, ScrollableElement, Sizable, Slider, Tooltip, Track,
+    TrackMetadata, VolumeMode, artwork, chip_colors, chip_tag, copy_path_menu_item, h_resizable,
+    inclusive_range, library, list_cursor_index, list_key, music_format, planned_routing_labels,
     playback_level_meter, playback_routing_labels, playback_state_label, playback_time_label,
     resizable_panel, routing, scrollbar, search_suggestion_kind, search_suggestion_label,
     select_for_context, select_item, select_range, single_queue_selection, system_tag, track_title,
@@ -497,9 +497,15 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(
-                        playback_time_label(self.elapsed, self.duration_estimate.total),
-                    ))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(HEADING_WEIGHT)
+                            .child(playback_time_label(
+                                self.elapsed,
+                                self.duration_estimate.total,
+                            )),
+                    )
                     .child(
                         div()
                             .text_sm()
@@ -817,7 +823,7 @@ impl AppView {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_size(px(19.6))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(HEADING_WEIGHT)
                             .child(metadata.title),
                     )
                     .child(
