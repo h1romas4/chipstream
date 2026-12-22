@@ -11,10 +11,10 @@ members = [
 	"crates/ndsif",
 	"crates/soundlog",
 	"crates/soundlog-cli",
-	"crates/soundlog-gui",
 	"crates/chipstream-gstreamer/xtasks",
 	"crates/nddrv",
 ]
+exclude = ["crates/soundlog-gui"]
 
 [workspace.dependencies]
 mmlx = { path = "crates/mmlx", version = "0.8.0" }

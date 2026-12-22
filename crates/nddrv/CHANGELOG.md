@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Update `gpui-kit` to 1.1.0.
+
 ## v1.2.0
 
 - Fix playback of RF5C68 and RF5C164 songs containing writes to unused

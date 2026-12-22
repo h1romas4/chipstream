@@ -7,6 +7,13 @@ source mapping used by the native GUI.
 Inspect parsed VGM, MDX, XGM, and S98 structure, browse the raw bytes, and navigate
 between the displayed data and its source locations.
 
+This crate is temporarily excluded from the root workspace. Run it from the
+repository root with:
+
+```bash
+cargo run --manifest-path crates/soundlog-gui/Cargo.toml --release
+```
+
 ## Executables
 
 ### `soundlog-inspector`
