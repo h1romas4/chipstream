@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Focus a Piano Roll channel and dim other channels instead of hiding notes.
 - Update `gpui-kit` to 1.1.0.
 
 ## v1.2.0

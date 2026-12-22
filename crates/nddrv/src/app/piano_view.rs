@@ -8,6 +8,10 @@ use super::{
     playback_time_parts, seek_target, visualizer,
 };
 
+fn toggle_channel_focus(current: Option<(u8, u8)>, channel: (u8, u8)) -> Option<(u8, u8)> {
+    (current != Some(channel)).then_some(channel)
+}
+
 impl AppView {
     fn piano_channel_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut rows = Vec::new();
@@ -113,34 +117,37 @@ impl AppView {
                         {
                             continue;
                         }
-                        let hidden = self
-                            .roll_hidden_channels
-                            .contains(&(chip_id, color_channel));
+                        let focused = self.roll_focused_channel == Some((chip_id, color_channel));
+                        let dimmed = self.roll_focused_channel.is_some() && !focused;
                         let color = visualizer::channel_color(chip_id, color_channel);
                         swatches.push(
-                            Button::new(format!("piano-visible-{chip_id}-{color_channel}"))
+                            Button::new(format!("piano-focus-{chip_id}-{color_channel}"))
                                 .w(px(25.))
                                 .h(px(25.))
                                 .flex_shrink_0()
                                 .p_0()
-                                .tooltip(if hidden { "Show notes" } else { "Hide notes" })
+                                .tooltip(if focused {
+                                    "Clear channel focus"
+                                } else {
+                                    "Focus channel"
+                                })
                                 .accessibility_label(format!(
-                                    "{} instance {} channel {} notes",
+                                    "Focus {} instance {} channel {} notes",
                                     source.display_name(),
                                     source.instance as u8 + 1,
                                     color_channel + 1
                                 ))
-                                .toggled(!hidden)
-                                .child(div().size(px(16.)).rounded_none().bg(rgba(if hidden {
+                                .toggled(focused)
+                                .child(div().size(px(16.)).rounded_none().bg(rgba(if dimmed {
                                     (color & 0xffffff00) | 0x55
                                 } else {
                                     color
                                 })))
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    if !view.roll_hidden_channels.remove(&(chip_id, color_channel))
-                                    {
-                                        view.roll_hidden_channels.insert((chip_id, color_channel));
-                                    }
+                                    view.roll_focused_channel = toggle_channel_focus(
+                                        view.roll_focused_channel,
+                                        (chip_id, color_channel),
+                                    );
                                     cx.notify();
                                 })),
                         );
@@ -617,6 +624,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some((focused_source, focused_channel)) = self.roll_focused_channel
+            && let Some(sources) = self.piano_sources()
+            && !sources.iter().any(|source| {
+                visualizer::tracked_chip(&source.chip).is_some_and(|(chip, channels)| {
+                    visualizer::source_color_index(chip, source.instance as u8) == focused_source
+                        && focused_channel < channels
+                })
+            })
+        {
+            self.roll_focused_channel = None;
+        }
         let seek_total = self.seekable_total();
         if self.seek_drag_generation != Some(self.player.generation()) {
             self.seek_drag_generation = None;
@@ -729,7 +747,7 @@ impl AppView {
                             progress: playback_progress(self.elapsed, self.duration_estimate.total),
                         },
                         self.roll_mode,
-                        self.roll_hidden_channels.clone(),
+                        self.roll_focused_channel,
                         snapshot,
                         self.playback_buttons(cx),
                         seek_control,
@@ -786,5 +804,19 @@ impl AppView {
                     ),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toggle_channel_focus;
+
+    #[test]
+    fn channel_focus_switches_and_toggles_off() {
+        let first = (2, 1);
+        let second = (2, 3);
+        assert_eq!(toggle_channel_focus(None, first), Some(first));
+        assert_eq!(toggle_channel_focus(Some(first), second), Some(second));
+        assert_eq!(toggle_channel_focus(Some(second), second), None);
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -636,22 +636,43 @@ fn note_color(note: &Note) -> u32 {
     channel_color(source_color_index(note.chip, note.instance), note.channel)
 }
 
-fn ordered_notes<'a>(notes: &'a [Note], hidden: &HashSet<(u8, u8)>) -> Vec<&'a Note> {
-    let mut ordered: Vec<_> = notes
-        .iter()
-        .filter(|note| {
-            !hidden.contains(&(source_color_index(note.chip, note.instance), note.channel))
-        })
-        .collect();
-    ordered.sort_by_key(|note| (note.start, note.chip, note.instance, note.channel));
+fn focused_note_color(note: &Note, focused: Option<(u8, u8)>) -> u32 {
+    let color = note_color(note);
+    if focused.is_some_and(|channel| {
+        channel != (source_color_index(note.chip, note.instance), note.channel)
+    }) {
+        (color & 0xffffff00) | 0x40
+    } else {
+        color
+    }
+}
+
+fn ordered_notes(notes: &[Note], focused: Option<(u8, u8)>) -> Vec<&Note> {
+    let mut ordered: Vec<_> = notes.iter().collect();
+    ordered.sort_by_key(|note| {
+        (
+            focused == Some((source_color_index(note.chip, note.instance), note.channel)),
+            note.start,
+            note.chip,
+            note.instance,
+            note.channel,
+        )
+    });
     ordered
 }
 
-fn active_key_colors(notes: &[&Note], position: u64, started: bool) -> [Option<u32>; 128] {
+fn active_key_colors(
+    notes: &[&Note],
+    position: u64,
+    started: bool,
+    focused: Option<(u8, u8)>,
+) -> [Option<u32>; 128] {
     let mut active = [None; 128];
     if started {
         for note in notes {
-            if (21..=108).contains(&note.pitch)
+            if focused.is_none_or(|channel| {
+                channel == (source_color_index(note.chip, note.instance), note.channel)
+            }) && (21..=108).contains(&note.pitch)
                 && note.start <= position
                 && note.end.is_none_or(|end| end > position)
             {
@@ -756,7 +777,7 @@ struct RollPaint<'a> {
     mode: RollMode,
     started: bool,
     scanned: u64,
-    hidden_channels: &'a HashSet<(u8, u8)>,
+    focused_channel: Option<(u8, u8)>,
 }
 
 fn paint_roll(window: &mut Window, bounds: Bounds<Pixels>, data: RollPaint<'_>) {
@@ -767,7 +788,7 @@ fn paint_roll(window: &mut Window, bounds: Bounds<Pixels>, data: RollPaint<'_>) 
         mode,
         started,
         scanned,
-        hidden_channels,
+        focused_channel,
     } = data;
     let x = bounds.origin.x.as_f32();
     let y = bounds.origin.y.as_f32();
@@ -821,8 +842,8 @@ fn paint_roll(window: &mut Window, bounds: Bounds<Pixels>, data: RollPaint<'_>) 
         );
     }
 
-    let ordered = ordered_notes(notes, hidden_channels);
-    let active = active_key_colors(&ordered, position, started);
+    let ordered = ordered_notes(notes, focused_channel);
+    let active = active_key_colors(&ordered, position, started, focused_channel);
     for note in ordered {
         let Some((key, key_width)) = key_position(note.pitch) else {
             continue;
@@ -839,7 +860,7 @@ fn paint_roll(window: &mut Window, bounds: Bounds<Pixels>, data: RollPaint<'_>) 
                 project(key + half, near),
                 project(key - half, near),
             ],
-            rgba(note_color(note)),
+            rgba(focused_note_color(note, focused_channel)),
         );
     }
 
@@ -968,7 +989,7 @@ pub fn view(
     artist: Option<String>,
     playback: ViewPlayback,
     mode: RollMode,
-    hidden_channels: HashSet<(u8, u8)>,
+    focused_channel: Option<(u8, u8)>,
     snapshot: Result<Snapshot, String>,
     playback_buttons: Div,
     seek_control: Option<AnyElement>,
@@ -1015,7 +1036,7 @@ pub fn view(
                             mode,
                             started,
                             scanned,
-                            hidden_channels: &hidden_channels,
+                            focused_channel,
                         },
                     )
                 },
@@ -1151,9 +1172,9 @@ mod tests {
     use super::{
         AY8910_INDEX, GB_DMG_INDEX, MAX_NOTES, Note, PianoRoll, RollMode, RollProjection,
         SN76489_INDEX, SPECTRUM_BINS, SPECTRUM_FFT_SIZE, SPECTRUM_MAX_HZ, SpectrumMonitor,
-        WONDERSWAN_INDEX, YMF271_INDEX, active_key_colors, channel_color, frequency_to_pitch,
-        interpolate_spectrum_gaps, is_pcm_spectrum_output, key_position, note_color, note_depths,
-        ordered_notes, source_color_index, spectrum_bin, tracked_chip,
+        WONDERSWAN_INDEX, YMF271_INDEX, active_key_colors, channel_color, focused_note_color,
+        frequency_to_pitch, interpolate_spectrum_gaps, is_pcm_spectrum_output, key_position,
+        note_color, note_depths, ordered_notes, source_color_index, spectrum_bin, tracked_chip,
     };
     use chipstream::audio::NativeEffect;
     use chipstream::chip::SampleRate;
@@ -1165,6 +1186,29 @@ mod tests {
 
     fn tone(frequency: f32) -> ToneInfo {
         ToneInfo::new(0, 0, Some(frequency))
+    }
+
+    #[test]
+    fn focused_note_color_dims_only_other_channels_and_instances() {
+        let note = Note {
+            pitch: 60,
+            chip: SN76489_INDEX,
+            instance: 1,
+            channel: 2,
+            start: 0,
+            end: None,
+        };
+        let source = source_color_index(note.chip, note.instance);
+        assert_eq!(focused_note_color(&note, None), note_color(&note));
+        assert_eq!(
+            focused_note_color(&note, Some((source, 2))),
+            note_color(&note)
+        );
+        assert_eq!(focused_note_color(&note, Some((source, 1))) & 0xff, 0x40);
+        assert_eq!(
+            focused_note_color(&note, Some((source_color_index(note.chip, 0), 2))) & 0xff,
+            0x40
+        );
     }
 
     #[test]
@@ -1289,7 +1333,7 @@ mod tests {
     }
 
     #[test]
-    fn channels_and_instances_have_distinct_colors_and_independent_filters() {
+    fn channels_and_instances_have_distinct_colors_and_independent_focus() {
         let notes: Vec<_> = (0..=8)
             .map(|channel| Note {
                 pitch: 60 + channel,
@@ -1341,21 +1385,14 @@ mod tests {
             2 * WONDERSWAN_INDEX + 1
         );
 
-        let mut hidden = HashSet::from([(0, 6), (0, 7)]);
-        let filtered = ordered_notes(&notes, &hidden);
-        assert_eq!(filtered.len(), 7);
-        assert!(
-            filtered
-                .iter()
-                .all(|note| note.channel != 6 && note.channel != 7)
-        );
-        assert!(
-            active_key_colors(&filtered, 0, true)[66..=67]
-                .iter()
-                .all(Option::is_none)
-        );
-        hidden.clear();
-        assert_eq!(ordered_notes(&notes, &hidden).len(), 9);
+        let focused = Some((0, 6));
+        let ordered = ordered_notes(&notes, focused);
+        assert_eq!(ordered.len(), 9);
+        assert_eq!(ordered.last().unwrap().channel, 6);
+        let active = active_key_colors(&ordered, 0, true, focused);
+        assert_eq!(active[66], Some(note_color(&notes[6])));
+        assert_eq!(active[67], None);
+        assert_eq!(ordered_notes(&notes, None).len(), 9);
 
         let psg_notes = vec![
             Note {
@@ -1375,13 +1412,13 @@ mod tests {
                 end: None,
             },
         ];
-        let hidden = HashSet::from([(source_color_index(SN76489_INDEX, 0), 0)]);
-        let filtered = ordered_notes(&psg_notes, &hidden);
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].instance, 1);
+        let focused = Some((source_color_index(SN76489_INDEX, 0), 0));
+        let ordered = ordered_notes(&psg_notes, focused);
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered.last().unwrap().instance, 0);
         assert_eq!(
-            active_key_colors(&filtered, 0, true)[69],
-            Some(note_color(&psg_notes[1]))
+            active_key_colors(&ordered, 0, true, focused)[69],
+            Some(note_color(&psg_notes[0]))
         );
         let mute = crate::channel_mute::ChannelMute::default();
         assert!(mute.set_soloed(
@@ -1453,25 +1490,24 @@ mod tests {
                 end: None,
             },
         ];
-        let visible = HashSet::new();
-        let ordered = ordered_notes(&notes, &visible);
+        let ordered = ordered_notes(&notes, None);
         assert!(
-            active_key_colors(&ordered, 25, false)
+            active_key_colors(&ordered, 25, false, None)
                 .iter()
                 .all(Option::is_none)
         );
-        let active = active_key_colors(&ordered, 25, true);
+        let active = active_key_colors(&ordered, 25, true, None);
         assert_eq!(active[60], Some(note_color(&notes[0])));
         assert_eq!(active[61], Some(note_color(&notes[1])));
         assert_ne!(active[60], active[61]);
-        let active = active_key_colors(&ordered, 40, true);
+        let active = active_key_colors(&ordered, 40, true, None);
         assert_eq!(active[60], Some(note_color(&notes[3])));
         assert!(note_color(&notes[0]) & 0xff == 0xff);
 
         let reversed: Vec<_> = notes.iter().rev().cloned().collect();
         assert_eq!(
-            active_key_colors(&ordered_notes(&reversed, &visible), 25, true),
-            active_key_colors(&ordered, 25, true)
+            active_key_colors(&ordered_notes(&reversed, None), 25, true, None),
+            active_key_colors(&ordered, 25, true, None)
         );
 
         let tied = vec![
@@ -1492,20 +1528,20 @@ mod tests {
                 end: None,
             },
         ];
-        let ordered = ordered_notes(&tied, &visible);
+        let ordered = ordered_notes(&tied, None);
         assert_eq!(
-            active_key_colors(&ordered, 15, true)[60],
+            active_key_colors(&ordered, 15, true, None)[60],
             Some(note_color(&tied[0]))
         );
         assert_eq!(
-            active_key_colors(&ordered, 20, true)[60],
+            active_key_colors(&ordered, 20, true, None)[60],
             Some(note_color(&tied[1]))
         );
-        assert_eq!(active_key_colors(&ordered, 9, true)[60], None);
+        assert_eq!(active_key_colors(&ordered, 9, true, None)[60], None);
     }
 
     #[test]
-    fn color_visibility_filters_notes_and_matching_keys_without_changing_model() {
+    fn focus_preserves_notes_and_limits_active_keys() {
         let notes = vec![
             Note {
                 pitch: 60,
@@ -1540,38 +1576,29 @@ mod tests {
                 end: None,
             },
         ];
-        let mut visible = HashSet::new();
-        let all = ordered_notes(&notes, &visible);
+        let all = ordered_notes(&notes, None);
         assert_eq!(all.len(), 4);
         assert_eq!(
-            active_key_colors(&all, 25, true)[60],
+            active_key_colors(&all, 25, true, None)[60],
             Some(note_color(&notes[1]))
         );
 
-        visible.insert((1, 0));
-        let filtered = ordered_notes(&notes, &visible);
-        assert_eq!(filtered.len(), 3);
+        let focused = Some((0, 0));
+        let ordered = ordered_notes(&notes, focused);
+        assert_eq!(ordered.len(), 4);
+        assert_eq!(ordered.last().unwrap().chip, 0);
         assert_eq!(
-            active_key_colors(&filtered, 25, true)[60],
+            active_key_colors(&ordered, 25, true, focused)[60],
             Some(note_color(&notes[0]))
         );
+        assert_eq!(active_key_colors(&ordered, 25, true, focused)[61], None);
+        assert_eq!(active_key_colors(&ordered, 25, true, focused)[62], None);
         assert_eq!(
-            active_key_colors(&filtered, 25, true)[61],
-            Some(note_color(&notes[2]))
+            focused_note_color(&notes[0], focused),
+            note_color(&notes[0])
         );
-        assert_eq!(active_key_colors(&filtered, 25, true)[62], None);
-
-        visible.insert((0, 0));
-        visible.insert((8, 0));
-        let filtered = ordered_notes(&notes, &visible);
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(active_key_colors(&filtered, 25, true)[60], None);
-        assert_eq!(active_key_colors(&filtered, 25, true)[61], None);
-
-        visible.insert((2, 0));
-        assert!(ordered_notes(&notes, &visible).is_empty());
-        visible.clear();
-        assert_eq!(ordered_notes(&notes, &visible).len(), 4);
+        assert_eq!(focused_note_color(&notes[1], focused) & 0xff, 0x40);
+        assert_eq!(ordered_notes(&notes, None).len(), 4);
     }
 
     #[test]
