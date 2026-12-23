@@ -9,6 +9,15 @@ permissions:
   contents: read
 
 jobs:
+  deny:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: 1.100.1
+          arguments: --locked --all-features
+
   build:
     uses: ./.github/workflows/build-release.yml
     with:
