@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Allow disabling the automatic GitHub Releases update check.
 - Reduce the weight of NDDRV headings and emphasized labels on Linux.
 - Focus a Piano Roll channel and dim other channels instead of hiding notes.
 - Update `gpui-kit` to 1.1.0.

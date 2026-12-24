@@ -706,12 +706,17 @@ impl AppView {
     }
 
     fn check_for_updates(&self, cx: &mut Context<Self>) {
+        if self.config.general.disable_update_check {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async { update::check() }).await;
             if let Ok(Some(version)) = result {
                 let _ = this.update(cx, |view, cx| {
-                    view.update_available = Some(version);
-                    cx.notify();
+                    if !view.config.general.disable_update_check {
+                        view.update_available = Some(version);
+                        cx.notify();
+                    }
                 });
             }
         })

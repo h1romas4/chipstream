@@ -853,6 +853,7 @@ pub struct GeneralSettings {
     pub vgm_metadata_language: MetadataLanguage,
     pub ym2608_rhythm_rom: Option<PathBuf>,
     pub mame_home: Option<PathBuf>,
+    pub disable_update_check: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1852,6 +1853,7 @@ mod tests {
         assert_eq!(config.audio_output_device, None);
         assert_eq!(config.audio_sample_rate, None);
         assert_eq!(config.general, GeneralSettings::default());
+        assert!(!config.general.disable_update_check);
         assert_eq!(config.window, None);
         assert_eq!(config.music_search, None);
         fs::write(
@@ -1865,6 +1867,19 @@ mod tests {
                 .to_string()
                 .contains("library_width")
         );
+    }
+
+    #[test]
+    fn update_check_setting_defaults_and_round_trips() {
+        let legacy: GeneralSettings = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.disable_update_check);
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        let mut config = Config::default();
+        config.general.disable_update_check = true;
+        save_config(&path, &config).unwrap();
+        assert!(load_config(&path).unwrap().general.disable_update_check);
     }
 
     #[test]
@@ -2916,6 +2931,7 @@ mod tests {
                 vgm_metadata_language: MetadataLanguage::Original,
                 ym2608_rhythm_rom: Some(dir.path().join("rhythm.rom")),
                 mame_home: Some(dir.path().join("mame")),
+                disable_update_check: true,
             },
             vgm: VgmSettings {
                 ay8910_ym2149: true,

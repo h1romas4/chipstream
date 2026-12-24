@@ -328,6 +328,26 @@ impl AppView {
                 },
             )
             .default_value("english");
+            let update_get = view.clone();
+            let update_set = view.clone();
+            let update_field = SettingField::checkbox(
+                move |cx| {
+                    update_get
+                        .upgrade()
+                        .is_some_and(|view| view.read(cx).config.general.disable_update_check)
+                },
+                move |disabled, cx| {
+                    let _ = update_set.update(cx, |view, cx| {
+                        view.config.general.disable_update_check = disabled;
+                        if disabled {
+                            view.update_available = None;
+                        }
+                        view.save();
+                        cx.notify();
+                    });
+                },
+            )
+            .default_value(false);
             let loop_get = view.clone();
             let loop_set = view.clone();
             let fade_get = view.clone();
@@ -527,6 +547,7 @@ impl AppView {
                                     SettingItem::new("VGM/XGM metadata language", language_field),
                                     SettingItem::new("YM2608 rhythm ROM", rom_field)
                                         .layout(Axis::Vertical),
+                                    SettingItem::new("Disable automatic update checks", update_field),
                                 ])),
                         )
                         .page(
