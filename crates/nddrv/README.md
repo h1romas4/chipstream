@@ -130,7 +130,7 @@ Settings are organized into General, Playback, Recording, VGM, and Diagnostics p
 | --- | --- |
 | VGM/XGM metadata language | Choose English (default) or original-language GD3 metadata. Missing fields fall back to the other language; search matches both. MDX metadata is unaffected. |
 | YM2608 rhythm ROM | Select an optional external ROM for software playback (not bundled); changes apply to the next track. If unset, `ym2608_adpcm_rom.bin` is searched for beside the track, then in the working directory. A selected missing, unreadable, or empty file is an error. |
-| Disable automatic update checks | Skip the GitHub Releases update check on startup and hide any update notification. Off by default. |
+| Disable update checks via GitHub Releases API | Skip the GitHub Releases update check on startup and hide any update notification. Off by default. |
 
 ### Playback
 

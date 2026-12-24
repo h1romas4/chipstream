@@ -547,7 +547,7 @@ impl AppView {
                                     SettingItem::new("VGM/XGM metadata language", language_field),
                                     SettingItem::new("YM2608 rhythm ROM", rom_field)
                                         .layout(Axis::Vertical),
-                                    SettingItem::new("Disable automatic update checks", update_field),
+                                    SettingItem::new("Disable update checks via GitHub Releases API", update_field),
                                 ])),
                         )
                         .page(
