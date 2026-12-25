@@ -357,3 +357,5 @@ NDDRV before backing up or restoring the configuration.
 ## License
 
 BSD-3-Clause License
+
+Third-party notices are collected in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

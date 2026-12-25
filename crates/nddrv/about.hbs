@@ -1,0 +1,14 @@
+# Rust dependencies
+
+{{#each licenses}}
+## {{{name}}} ({{{id}}})
+
+{{#each used_by}}
+- {{#if crate.repository}}[{{{crate.name}}} {{{crate.version}}}]({{{crate.repository}}}){{else}}{{{crate.name}}} {{{crate.version}}}{{/if}}
+{{/each}}
+
+````````````
+{{{text}}}
+````````````
+
+{{/each}}

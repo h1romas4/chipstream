@@ -1,0 +1,46 @@
+name: Generate nddrv third-party notices
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.3 --locked
+
+      - name: Generate third-party notices
+        shell: bash
+        run: |
+          licenses="$(mktemp)"
+          trap 'rm -f "$licenses"' EXIT
+          cargo about generate --manifest-path crates/nddrv/Cargo.toml \
+            --config crates/nddrv/about.toml --locked --fail \
+            --output-file "$licenses" crates/nddrv/about.hbs
+          {
+            cat crates/chipstream/THIRD_PARTY_NOTICES.md
+            printf '\n\n# MAME plugins\n\n'
+            cat crates/nddrv/assets/mame-plugins/LICENSE
+            printf '\n\n'
+            cat "$licenses"
+          } > crates/nddrv/THIRD_PARTY_NOTICES.md
+
+      - name: Upload third-party notices
+        uses: actions/upload-artifact@v7
+        with:
+          name: nddrv-third-party-notices
+          path: crates/nddrv/THIRD_PARTY_NOTICES.md
+          if-no-files-found: error
