@@ -3,10 +3,10 @@ use gpui_kit::*;
 
 use super::{
     AppView, Button, ButtonVariants, Cell, DEVICE_DEFAULT_SAMPLE_RATE, Disableable, HEADING_WEIGHT,
-    MetadataLanguage, NumberFieldOptions, Rc, RefCell, SYSTEM_DEFAULT_AUDIO_DEVICE, SettingField,
-    SettingGroup, SettingItem, SettingPage, Settings, Sizable, WindowExt, audio_device_options,
-    audio_sample_rate_options, diagnostics, error_notification, playback, recording,
-    setting_path_display, show_all_audio_devices_field,
+    MetadataLanguage, NumberFieldOptions, Rc, RefCell, SYSTEM_DEFAULT_AUDIO_DEVICE,
+    ScrollableElement, SettingField, SettingGroup, SettingItem, SettingPage, Settings, Sizable,
+    WindowExt, audio_device_options, audio_sample_rate_options, diagnostics, error_notification,
+    notices, playback, recording, scrollbar, setting_path_display, show_all_audio_devices_field,
 };
 
 impl AppView {
@@ -113,7 +113,12 @@ impl AppView {
         }
         let view = cx.weak_entity();
         let show_all_audio_devices = Rc::new(Cell::new(false));
-        window.open_dialog(cx, move |dialog, _, cx| {
+        let notices_scroll = UniformListScrollHandle::new();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let viewport = window.viewport_size();
+            let dialog_width = px((viewport.width.as_f32() - 32.).clamp(240., 900.));
+            let settings_height = px((viewport.height.as_f32() - 160.).clamp(200., 500.));
+            let notices_height = px((settings_height.as_f32() - 150.).max(80.));
             let diagnostics_view = view.clone();
             let diagnostic_outputs = output_diagnostics.clone();
             let diagnostic_inputs = input_diagnostics.clone();
@@ -535,8 +540,9 @@ impl AppView {
                 },
             )
             .default_value(false);
-            dialog.title("Settings").width(px(760.)).centered().child(
-                div().h(px(400.)).w_full().child(
+            let notices_scroll = notices_scroll.clone();
+            dialog.title("Settings").width(dialog_width).centered().child(
+                div().h(settings_height).w_full().child(
                     Settings::new("nddrv-settings")
                         .sidebar_width(px(180.))
                         .sidebar_size_range(px(150.)..px(240.))
@@ -629,6 +635,64 @@ impl AppView {
                                                         }),
                                                 ),
                                             )
+                                    },
+                                ))),
+                        )
+                        .page(
+                            SettingPage::new("Third-party notices")
+                                .icon(assets::IconName::Info)
+                                .resettable(false)
+                                .group(SettingGroup::new().item(SettingItem::render(
+                                    move |_, _, _| match notices::load() {
+                                        Ok(notices) => {
+                                            let scroll = notices_scroll.clone();
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(
+                                                    div().flex().justify_end().child(
+                                                        Button::new("copy-third-party-notices")
+                                                            .icon(assets::IconName::Copy)
+                                                            .label("Copy notices")
+                                                            .on_click(move |_, _, cx| {
+                                                                cx.write_to_clipboard(ClipboardItem::new_string(notices.text.clone()));
+                                                            }),
+                                                    ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .h(notices_height)
+                                                        .min_w_0()
+                                                        .child(
+                                                            div()
+                                                            .id("third-party-notices-horizontal")
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .h_full()
+                                                            .overflow_x_scrollbar()
+                                                            .child(
+                                                                uniform_list("third-party-notices", notices.lines.len(), move |range, _, _| {
+                                                                    range.map(|index| {
+                                                                        div()
+                                                                            .h(px(18.))
+                                                                            .text_size(px(12.))
+                                                                            .line_height(px(18.))
+                                                                            .font_family("monospace")
+                                                                            .whitespace_nowrap()
+                                                                            .child(notices.lines[index].clone())
+                                                                    }).collect::<Vec<_>>()
+                                                                })
+                                                                .track_scroll(&scroll)
+                                                                .w(px(560.))
+                                                                .h_full(),
+                                                            ),
+                                                        )
+                                                        .child(scrollbar("third-party-notices-scrollbar", &scroll)),
+                                                )
+                                        }
+                                        Err(error) => div().text_sm().child(format!("Unable to load third-party notices: {error}")),
                                     },
                                 ))),
                         ),

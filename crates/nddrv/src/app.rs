@@ -5,6 +5,7 @@ mod diagnostics;
 mod folder_properties;
 mod library_scan;
 mod library_view;
+mod notices;
 mod notification;
 mod piano_view;
 mod properties;
