@@ -30,6 +30,7 @@ allow = [
 ignore = true
 
 [advisories]
+unsound = "all"
 ignore = []
 
 [bans]
