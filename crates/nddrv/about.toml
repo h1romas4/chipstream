@@ -47,3 +47,121 @@ checksum = "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c"
 path = "LICENSE-WHATWG"
 license = "BSD-3-Clause"
 checksum = "838118388fe5c2e7f1dbbaeed13e1c7f3ebf88be91319c7c1d77c18e987d1a50"
+
+[globwalk.clarify]
+license = "MIT"
+
+[[globwalk.clarify.files]]
+path = "LICENSE"
+checksum = "3234ac55816264ee7b6c7ee27efd61cf0a1fe775806870e3d9b4c41ea73c5cb1"
+
+[schemars.clarify]
+license = "MIT"
+
+[[schemars.clarify.files]]
+path = "LICENSE"
+checksum = "1954992a2b32e8a2af24a4c11b726902e344c1934b947a77f04d404908f8db30"
+
+[[schemars.clarify.files]]
+path = "src/_private/regex_syntax.rs"
+start = "// Copied from regex_syntax"
+end = "// DEALINGS IN THE SOFTWARE."
+checksum = "42cca38f4a2545be4d9aa07eda3c389814a7550793b69cc19599b4526923af85"
+
+[qoi.clarify]
+license = "MIT OR Apache-2.0"
+
+[[qoi.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "45adbcb6d50e4b2875f22f2b997bbf6689c6825fbf7e8285a29ed35896dbfa21"
+
+[[qoi.clarify.files]]
+path = "ext/qoi/qoifuzz.c"
+license = "MIT"
+start = "-- LICENSE:"
+end = "SOFTWARE."
+checksum = "ce71824c6ee9d0cd326023e5ff04efb4bcfd6fbb65dcf356e5ce2473c1a4d0b7"
+
+[freetype-sys]
+accepted = ["FTL"]
+
+[freetype-sys.clarify]
+license = "MIT AND FTL AND Zlib"
+
+[[freetype-sys.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "8911cb953a89daca54f0ab96616f5e447e2b1399fba7ec098872cfdacde5354b"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/docs/FTL.TXT"
+license = "FTL"
+checksum = "08c135755dd589039470f1fdbb400daaabaaa50d0b366d19cebff4d22986baa1"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/gzip/zlib.h"
+license = "Zlib"
+end = "*/"
+checksum = "4ce814c61160ae6c1aa3feb2e09924106741b66ade821c19a910677018ab3742"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/bdf/README"
+license = "MIT"
+start = "Copyright (C) 2001-2002 by Francesco"
+end = "OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR\nTHE USE OR OTHER DEALINGS IN THE SOFTWARE."
+checksum = "e02bd4c0a91fd8f1bb1e84fed2012909f2d3413b507fc1b7f830fd7dc40729e2"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/bdf/module.mk"
+license = "MIT"
+end = "# THE SOFTWARE."
+checksum = "4197838cf4125b00986458666b43c234cf16c65d88f84bf2ea1d92b29413bc1e"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/pcf/module.mk"
+license = "MIT"
+end = "# THE SOFTWARE."
+checksum = "dba13da2ac33765b637493e784cb4e6e2911cf54551ecb1c5c8cdc406fe6199b"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/bdf/bdferror.h"
+license = "MIT"
+end = "*/"
+checksum = "de05fb891839cca7215680b7fc33efb2e7f1514a7394ba78bcaca33d7aeafe6d"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/bdf/bdf.c"
+license = "MIT"
+end = "*/"
+checksum = "9035002e9a7905467feaefb8acd9c8c7bcdc7279f969c8b45e60cb55352a912e"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/bdf/bdfdrivr.h"
+license = "MIT"
+end = "*/"
+checksum = "17d1d9b23f52eba9e74d8edef702e8edbdbbb01557d130dc6fc08c587c88e839"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/pcf/pcf.c"
+license = "MIT"
+end = "*/"
+checksum = "0a9fa8aa9bdb7bc6d07b2ad5b713f2e789916e7feb4b08527d5f68fe24253cdd"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/pcf/pcfdrivr.h"
+license = "MIT"
+end = "*/"
+checksum = "32864207d3e8a4f37e060e6aa12a3fa2d1cbb9e19d3a843ed1a52ce499153c32"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/pcf/pcfread.h"
+license = "MIT"
+end = "*/"
+checksum = "531a7be77990f12425b3e46e07f2e3153a6ae413fa4e83fa094065e76e1f122e"
+
+[[freetype-sys.clarify.files]]
+path = "freetype2/src/pcf/pcfutil.h"
+license = "MIT"
+end = "*/"
+checksum = "fbfc4533c4d7f1a81445028ef51c71ab37eb07013147a025ed7c5948468579ef"

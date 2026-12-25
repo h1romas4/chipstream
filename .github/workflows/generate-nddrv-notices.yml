@@ -26,7 +26,22 @@ jobs:
         shell: bash
         run: |
           licenses="$(mktemp)"
-          trap 'rm -f "$licenses"' EXIT
+          metadata="$(mktemp)"
+          trap 'rm -f "$licenses" "$metadata"' EXIT
+          cargo about generate --manifest-path crates/nddrv/Cargo.toml \
+            --config crates/nddrv/about.toml --locked --fail --format json \
+            --output-file "$metadata"
+          jq -e '
+            def has_source($crate; $path):
+              any(.licenses[]; .source_path == $path and
+                any(.used_by[]; .crate.name == $crate));
+            has_source("globwalk"; "LICENSE") and
+            has_source("schemars"; "src/_private/regex_syntax.rs") and
+            has_source("qoi"; "ext/qoi/qoifuzz.c") and
+            has_source("freetype-sys"; "freetype2/docs/FTL.TXT") and
+            has_source("freetype-sys"; "freetype2/src/bdf/README") and
+            has_source("freetype-sys"; "freetype2/src/gzip/zlib.h")
+          ' "$metadata" > /dev/null
           cargo about generate --manifest-path crates/nddrv/Cargo.toml \
             --config crates/nddrv/about.toml --locked --fail \
             --output-file "$licenses" crates/nddrv/about.hbs
