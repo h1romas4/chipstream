@@ -35,7 +35,7 @@ jobs:
             printf '\n\n# MAME plugins\n\n'
             cat crates/nddrv/assets/mame-plugins/LICENSE
             printf '\n\n'
-            cat "$licenses"
+            sed 's/\r$//' "$licenses"
           } > crates/nddrv/THIRD_PARTY_NOTICES.md
 
       - name: Upload third-party notices

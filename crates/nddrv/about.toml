@@ -23,3 +23,27 @@ targets = [
 ]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+
+[ymfm-sys.clarify]
+license = "BSD-3-Clause"
+
+[[ymfm-sys.clarify.files]]
+path = "LICENSE"
+checksum = "9b80ae122bd06fcd3e6196b141c45d841946255b2bdda061d88c71b60cc6088d"
+
+[[ymfm-sys.clarify.files]]
+path = "components/ymfm/LICENSE"
+checksum = "2d2e9213c170a9866c616fa85b6da993a6724e10befc61f468ed9bfb84c4691c"
+
+[encoding_rs.clarify]
+license = "(Apache-2.0 OR MIT) AND BSD-3-Clause"
+
+[[encoding_rs.clarify.files]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c"
+
+[[encoding_rs.clarify.files]]
+path = "LICENSE-WHATWG"
+license = "BSD-3-Clause"
+checksum = "838118388fe5c2e7f1dbbaeed13e1c7f3ebf88be91319c7c1d77c18e987d1a50"
