@@ -105,6 +105,8 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = io.github.h1romas4.nddrv
           test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist")"
           cmp crates/nddrv/assets/icon/nddrv-icon.icns "$app/Contents/Resources/nddrv-icon.icns"
+          cmp crates/nddrv/LICENSE "$app/Contents/Resources/LICENSE"
+          cmp crates/nddrv/THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
           case "$TARGET" in
             aarch64-apple-darwin) arch=arm64 ;;
             x86_64-apple-darwin) arch=x86_64 ;;
@@ -121,7 +123,6 @@ jobs:
           mkdir -p package
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp "target/$TARGET/release/nddrv.exe" package/
-            cp "target/$TARGET/release/nddrv.exe" "nddrv-${{ matrix.name }}.exe"
           else
             cp "target/$TARGET/release/nddrv" package/
           fi
@@ -131,6 +132,8 @@ jobs:
           fi
           cp crates/nddrv/README.md package/README.md
           cp crates/nddrv/CHANGELOG.md package/CHANGELOG.md
+          cp crates/nddrv/LICENSE package/LICENSE
+          cp crates/nddrv/THIRD_PARTY_NOTICES.md package/THIRD_PARTY_NOTICES.md
 
       - name: Package Windows binary
         if: runner.os == 'Windows'
@@ -142,16 +145,35 @@ jobs:
         shell: bash
         run: tar -czf 'nddrv-${{ matrix.name }}.tar.gz' -C package .
 
-      - name: Verify Linux distribution
-        if: runner.os == 'Linux'
+      - name: Verify Windows distribution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'nddrv-distribution-check'
+          Expand-Archive -Path 'nddrv-${{ matrix.name }}.zip' -DestinationPath $directory
+          foreach ($file in @('LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+            $source = Get-FileHash (Join-Path 'crates/nddrv' $file)
+            $packaged = Get-FileHash (Join-Path $directory $file)
+            if ($source.Hash -ne $packaged.Hash) {
+              throw "Packaged $file does not match the source"
+            }
+          }
+
+      - name: Verify Unix distribution
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/nddrv-linux-check"
-          tar -xzf 'nddrv-${{ matrix.name }}.tar.gz' -C "$RUNNER_TEMP/nddrv-linux-check"
-          test -x "$RUNNER_TEMP/nddrv-linux-check/nddrv"
-          cmp crates/nddrv/assets/nddrv.desktop "$RUNNER_TEMP/nddrv-linux-check/nddrv.desktop"
-          cmp crates/nddrv/assets/icon/nddrv-icon.svg "$RUNNER_TEMP/nddrv-linux-check/nddrv.svg"
-          desktop-file-validate "$RUNNER_TEMP/nddrv-linux-check/nddrv.desktop"
+          directory="$RUNNER_TEMP/nddrv-distribution-check"
+          mkdir -p "$directory"
+          tar -xzf 'nddrv-${{ matrix.name }}.tar.gz' -C "$directory"
+          test -x "$directory/nddrv"
+          cmp crates/nddrv/LICENSE "$directory/LICENSE"
+          cmp crates/nddrv/THIRD_PARTY_NOTICES.md "$directory/THIRD_PARTY_NOTICES.md"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmp crates/nddrv/assets/nddrv.desktop "$directory/nddrv.desktop"
+            cmp crates/nddrv/assets/icon/nddrv-icon.svg "$directory/nddrv.svg"
+            desktop-file-validate "$directory/nddrv.desktop"
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -177,7 +199,6 @@ jobs:
         with:
           files: |
             dist/nddrv-windows-x86_64.zip
-            dist/nddrv-windows-x86_64.exe
             dist/nddrv-linux-x86_64.tar.gz
             dist/nddrv-macos-aarch64.tar.gz
             dist/nddrv-macos-aarch64.dmg

@@ -25,7 +25,7 @@ Download an `nddrv-` release from [GitHub Releases](https://github.com/h1romas4/
 | Platform | Download | Notes |
 | --- | --- | --- |
 | Linux x86-64 | Archive | Requires compatible ALSA, PipeWire, and GPUI platform libraries. |
-| Windows x86-64 | Archive or standalone executable | Not signed; Windows may show a security warning. |
+| Windows x86-64 | Archive | Not signed; Windows may show a security warning. |
 | macOS, Apple Silicon or Intel | App bundle | Not signed or notarized; macOS may show a security warning. |
 
 The Linux archive also includes `nddrv.desktop` and `nddrv.svg`. To install

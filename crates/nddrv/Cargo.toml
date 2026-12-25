@@ -15,6 +15,7 @@ workspace = true
 product-name = "NDDRV"
 identifier = "io.github.h1romas4.nddrv"
 icons = ["assets/icon/nddrv-icon.icns"]
+resources = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 
 [package.metadata.packager.macos]
 info_plist_path = "assets/recording-info.plist"
