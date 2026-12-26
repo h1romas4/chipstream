@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Show third-party notices in the settings window.
+- Show third-party notices as Markdown in the settings window.
 - Include the license and third-party notices in distribution archives.
 - Allow disabling the automatic GitHub Releases update check.
 - Reduce the weight of NDDRV headings and emphasized labels on Linux.

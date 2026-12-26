@@ -1,13 +1,13 @@
 use std::io::Read;
 use std::sync::OnceLock;
 
+use gpui_kit::SharedString;
+
 const EMBEDDED_NOTICES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/third-party-notices.md.gz"));
-const DISPLAY_LINE_WIDTH: usize = 80;
 
 pub(super) struct Notices {
-    pub text: String,
-    pub lines: Vec<String>,
+    pub text: SharedString,
 }
 
 pub(super) fn load() -> Result<&'static Notices, &'static str> {
@@ -21,50 +21,20 @@ pub(super) fn load() -> Result<&'static Notices, &'static str> {
 fn decode(compressed: &[u8]) -> std::io::Result<Notices> {
     let mut text = String::new();
     flate2::read::GzDecoder::new(compressed).read_to_string(&mut text)?;
-    let lines = text.lines().flat_map(display_lines).collect();
-    Ok(Notices { text, lines })
-}
-
-fn display_lines(line: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    let mut start = 0;
-    for (count, (index, _)) in line.char_indices().enumerate() {
-        if count > 0 && count % DISPLAY_LINE_WIDTH == 0 {
-            result.push(line[start..index].to_string());
-            start = index;
-        }
-    }
-    result.push(line[start..].to_string());
-    result
+    Ok(Notices { text: text.into() })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DISPLAY_LINE_WIDTH, EMBEDDED_NOTICES, decode, display_lines};
+    use super::{EMBEDDED_NOTICES, decode};
 
     #[test]
     fn embedded_notices_match_source() {
         let notices = decode(EMBEDDED_NOTICES).unwrap();
-        assert_eq!(notices.text, include_str!("../../THIRD_PARTY_NOTICES.md"));
-    }
-
-    #[test]
-    fn display_lines_preserve_unicode_and_empty_lines() {
-        let text = format!("{}終", "a".repeat(DISPLAY_LINE_WIDTH));
-        assert_eq!(display_lines(&text).concat(), text);
-        assert_eq!(display_lines("").as_slice(), [""]);
-        assert!(
-            display_lines(&text)
-                .iter()
-                .all(|line| line.chars().count() <= DISPLAY_LINE_WIDTH)
+        assert_eq!(
+            notices.text.as_ref(),
+            include_str!("../../THIRD_PARTY_NOTICES.md")
         );
-    }
-
-    #[test]
-    fn display_lines_keep_typical_license_lines_together() {
-        let line = "a".repeat(80);
-        assert_eq!(display_lines(&line), vec![line.clone()]);
-        assert_eq!(display_lines(&format!("{line}b")), vec![line, "b".into()]);
     }
 
     #[test]
