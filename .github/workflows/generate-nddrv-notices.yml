@@ -35,6 +35,7 @@ jobs:
             def has_source($crate; $path):
               any(.licenses[]; .source_path == $path and
                 any(.used_by[]; .crate.name == $crate));
+            has_source("aws-lc-rs"; "LICENSE") and
             has_source("aws-lc-sys"; "LICENSE") and
             has_source("gpui-kit-assets"; "LICENSE-LUCIDE") and
             has_source("exr"; "LICENSE.md") and
