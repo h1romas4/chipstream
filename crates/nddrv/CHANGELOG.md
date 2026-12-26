@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.0
 
 - Show third-party notices as Markdown in the settings window.
 - Include the license and third-party notices in distribution archives.
