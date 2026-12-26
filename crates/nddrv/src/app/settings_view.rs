@@ -685,7 +685,7 @@ impl AppView {
                                                                     }).collect::<Vec<_>>()
                                                                 })
                                                                 .track_scroll(&scroll)
-                                                                .w(px(560.))
+                                                                .w(px(640.))
                                                                 .h_full(),
                                                             ),
                                                         )

@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 const EMBEDDED_NOTICES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/third-party-notices.md.gz"));
-const DISPLAY_LINE_WIDTH: usize = 64;
+const DISPLAY_LINE_WIDTH: usize = 80;
 
 pub(super) struct Notices {
     pub text: String,
@@ -58,6 +58,13 @@ mod tests {
                 .iter()
                 .all(|line| line.chars().count() <= DISPLAY_LINE_WIDTH)
         );
+    }
+
+    #[test]
+    fn display_lines_keep_typical_license_lines_together() {
+        let line = "a".repeat(80);
+        assert_eq!(display_lines(&line), vec![line.clone()]);
+        assert_eq!(display_lines(&format!("{line}b")), vec![line, "b".into()]);
     }
 
     #[test]
