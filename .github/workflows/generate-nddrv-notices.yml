@@ -20,7 +20,7 @@ jobs:
           toolchain: 1.100.1
 
       - name: Install cargo-about
-        run: cargo install cargo-about --version 0.9.3 --locked
+        run: cargo install cargo-about --version 0.9.3 --locked --features cli
 
       - name: Generate third-party notices
         shell: bash
@@ -35,6 +35,11 @@ jobs:
             def has_source($crate; $path):
               any(.licenses[]; .source_path == $path and
                 any(.used_by[]; .crate.name == $crate));
+            has_source("aws-lc-sys"; "LICENSE") and
+            has_source("gpui-kit-assets"; "LICENSE-LUCIDE") and
+            has_source("exr"; "LICENSE.md") and
+            has_source("sha1_smol"; "LICENSE") and
+            has_source("sha1_smol"; "AUTHORS") and
             has_source("globwalk"; "LICENSE") and
             has_source("schemars"; "src/_private/regex_syntax.rs") and
             has_source("qoi"; "ext/qoi/qoifuzz.c") and
@@ -50,7 +55,7 @@ jobs:
             printf '\n\n# MAME plugins\n\n'
             cat crates/nddrv/assets/mame-plugins/LICENSE
             printf '\n\n'
-            sed 's/\r$//' "$licenses"
+            sed 's/\r$//; s/[[:blank:]]*$//' "$licenses"
           } > crates/nddrv/THIRD_PARTY_NOTICES.md
 
       - name: Upload third-party notices
