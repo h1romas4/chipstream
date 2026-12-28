@@ -29,6 +29,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pdx_parse"
+path = "fuzz_targets/pdx_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mdx_package"
+path = "fuzz_targets/mdx_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "s98_parse"
 path = "fuzz_targets/s98_parse.rs"
 test = false
