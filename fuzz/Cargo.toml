@@ -1,0 +1,43 @@
+[package]
+name = "chipstream-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+soundlog = { path = "../crates/soundlog", features = ["mdx", "s98", "xgm"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "vgm_parse"
+path = "fuzz_targets/vgm_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mdx_parse"
+path = "fuzz_targets/mdx_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "s98_parse"
+path = "fuzz_targets/s98_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xgm_parse"
+path = "fuzz_targets/xgm_parse.rs"
+test = false
+doc = false
+bench = false
