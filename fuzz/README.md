@@ -1,7 +1,30 @@
 # Fuzzing
 
 This directory is a separate Cargo workspace for the `soundlog` parsers.
-It is not built by the main workspace or run automatically in CI.
+It is not built by the main workspace.
+
+## Scheduled fuzzing
+
+The `Scheduled fuzzing` GitHub Actions workflow runs daily at 18:17 UTC
+(03:17 JST the following day) and can also be started manually. Scheduled
+workflows run only from the default branch. The six targets run sequentially
+for approximately 100 seconds each, or 10 minutes of fuzzing in total. Tool
+installation, builds, corpus replay and report generation take additional time.
+
+The workflow restores the most recent corpus cache and saves a new cache after
+each run, including runs where a target fails. GitHub cache branch scope,
+quota and eviction rules apply. The initial corpus uses small repository test
+fixtures and generated S98/XGM examples; it can also be created locally with
+`python3 fuzz/seed_corpus.py`.
+
+The Actions job summary shows each target's result and LLVM source coverage
+totals. The workflow artifact contains detailed text and HTML coverage reports,
+libFuzzer logs and any crash inputs, retained for 30 days. The `cov` and `ft`
+values in the libFuzzer logs describe its exploration and are distinct from
+source coverage. Coverage replays the corpus and has a 10-minute timeout per
+target; a replay timeout or failure marks the job as failed. Corpus inputs are
+not uploaded as report artifacts, but crash inputs are, so do not seed CI with
+private or copyrighted data without permission.
 
 ## Setup
 

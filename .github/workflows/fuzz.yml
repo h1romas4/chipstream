@@ -1,0 +1,138 @@
+name: Scheduled fuzzing
+
+on:
+  schedule:
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare report
+        run: mkdir -p fuzz-report fuzz/corpus
+
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: llvm-tools-preview
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Restore corpus
+        uses: actions/cache/restore@v6
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-v1-
+
+      - name: Seed corpus
+        id: seed
+        run: python3 fuzz/seed_corpus.py
+
+      - name: Build fuzz targets
+        id: build
+        run: cargo +nightly fuzz build --codegen-units 16
+
+      - name: Run fuzz targets
+        id: fuzz
+        shell: bash
+        run: |
+          set -uo pipefail
+          failed=0
+          printf '## Fuzz results\n\n| Target | Result |\n| --- | --- |\n' > fuzz-report/fuzz-summary.md
+          for target in vgm_parse mdx_parse pdx_parse mdx_package s98_parse xgm_parse; do
+            if cargo +nightly fuzz run --codegen-units 16 "$target" -- \
+              -max_total_time=100 -max_len=65536 -rss_limit_mb=2048 \
+              -timeout=5 -print_final_stats=1 2>&1 | tee "fuzz-report/$target.log"; then
+              result=passed
+            else
+              result=failed
+              failed=1
+            fi
+            printf '| `%s` | %s |\n' "$target" "$result" >> fuzz-report/fuzz-summary.md
+          done
+          exit "$failed"
+
+      - name: Generate coverage reports
+        id: coverage
+        if: ${{ !cancelled() && (steps.fuzz.outcome == 'success' || steps.fuzz.outcome == 'failure') }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          failed=0
+          host="$(rustc +nightly -vV | sed -n 's/^host: //p')"
+          llvm_cov="$(rustc +nightly --print sysroot)/lib/rustlib/$host/bin/llvm-cov"
+          coverage_target="$RUNNER_TEMP/fuzz-coverage-target"
+          printf '## Source coverage\n\n' > fuzz-report/coverage-summary.md
+          for target in vgm_parse mdx_parse pdx_parse mdx_package s98_parse xgm_parse; do
+            printf '### `%s`\n\n' "$target" >> fuzz-report/coverage-summary.md
+            binary="$coverage_target/$host/release/$target"
+            profile="fuzz/coverage/$target/coverage.profdata"
+            report="fuzz-report/$target-coverage.txt"
+            log="fuzz-report/$target-coverage.log"
+            if timeout --kill-after=30s 600s cargo +nightly fuzz coverage \
+              --jobs 1 --codegen-units 16 --target-dir "$coverage_target" "$target" > "$log" 2>&1 &&
+              "$llvm_cov" report "$binary" -instr-profile="$profile" \
+                -ignore-filename-regex='(/rustc/|/\.cargo/registry/)' > "$report" 2>> "$log" &&
+              "$llvm_cov" show "$binary" -instr-profile="$profile" -format=html \
+                -ignore-filename-regex='(/rustc/|/\.cargo/registry/)' \
+                -output-dir="fuzz-report/html/$target" >> "$log" 2>&1; then
+              printf '```text\n' >> fuzz-report/coverage-summary.md
+              awk '/^Filename/ || /^TOTAL/' "$report" >> fuzz-report/coverage-summary.md
+              printf '```\n\n' >> fuzz-report/coverage-summary.md
+            else
+              printf 'Coverage failed or timed out; see the coverage log.\n\n' >> fuzz-report/coverage-summary.md
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Save corpus
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        uses: actions/cache/save@v6
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Publish job summary
+        if: ${{ always() }}
+        shell: bash
+        env:
+          BUILD_RESULT: ${{ steps.build.outcome }}
+          FUZZ_RESULT: ${{ steps.fuzz.outcome }}
+          COVERAGE_RESULT: ${{ steps.coverage.outcome }}
+        run: |
+          {
+            printf '# Scheduled fuzzing\n\n'
+            printf 'Build: %s; fuzz: %s; coverage: %s.\n\n' "$BUILD_RESULT" "$FUZZ_RESULT" "$COVERAGE_RESULT"
+            for report in fuzz-report/fuzz-summary.md fuzz-report/coverage-summary.md; do
+              if [[ -f "$report" ]]; then
+                cat "$report"
+              fi
+            done
+            printf '\nFull logs, HTML coverage and any crash artifacts are in the workflow artifact.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports and findings
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            fuzz-report/
+            fuzz/artifacts/
+          if-no-files-found: warn
+          retention-days: 30
