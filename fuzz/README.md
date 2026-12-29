@@ -91,6 +91,20 @@ cargo +nightly fuzz run vgm_parse -- \
   -rss_limit_mb=1024 -malloc_limit_mb=256 -timeout=5
 ```
 
+Optionally minimize the corpus after fuzzing and before generating coverage:
+
+```sh
+cargo +nightly fuzz cmin vgm_parse
+```
+
+`cmin` replaces the target's corpus with a smaller set of inputs selected for
+libFuzzer's coverage. Back up `fuzz/corpus/vgm_parse/` first if individual
+inputs must be retained. Minimize periodically when the corpus has grown; it is
+not required after every run. Unlike `tmin`, `cmin` minimizes the corpus as a
+whole, not an individual crash input. It does not guarantee identical LLVM
+source coverage, so regenerate the report afterward. This local operation does
+not change the corpus stored in the scheduled workflow's cache.
+
 Generate coverage by replaying the resulting corpus:
 
 ```sh
