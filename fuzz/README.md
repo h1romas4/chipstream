@@ -1,7 +1,7 @@
 # Fuzzing
 
-This directory is a separate Cargo workspace for the `soundlog` parsers.
-It is not built by the main workspace.
+This directory is a separate Cargo workspace for `soundlog` and `chipstream`
+fuzzing. It is not built by the main workspace.
 
 The VGM, MDX, S98, and XGM targets also iterate their playback streams with
 chip-state tracking. The MDX package target exercises playback with PDX samples;
@@ -9,12 +9,19 @@ PDX alone is sample data and has no command stream. Stream iteration stops at
 the first error or after 4,096 results, with additional playback work and
 memory limits to keep individual inputs bounded.
 
+`chipstream_vgm` feeds VGM bytes to `VgmSequencer::from_vgm` and renders up to
+eight 512-frame blocks with bounded stream and render work. It enables all
+optional chip backends. Construction and backend execution are not completely
+bounded by the render limits, so the libFuzzer timeout and memory limits remain
+important. Unsupported or malformed input and resource-limit errors end that
+input's run.
+
 ## Scheduled fuzzing
 
 The `Scheduled fuzzing` GitHub Actions workflow runs daily at 18:17 UTC
 (03:17 JST the following day) and can also be started manually. Scheduled
-workflows run only from the default branch. The six targets run sequentially
-for approximately 100 seconds each, or 10 minutes of fuzzing in total. Tool
+workflows run only from the default branch. The seven targets run sequentially
+for approximately 100 seconds each, or 11 minutes 40 seconds of fuzzing in total. Tool
 installation, builds, corpus replay and report generation take additional time.
 
 The workflow restores the most recent corpus cache and saves a new cache after
@@ -45,8 +52,8 @@ Run commands from the repository root. See [Local coverage report](#local-covera
 for an example fuzzing run. Start with one target and adjust the time and
 memory limits to the machine.
 
-The other targets are `mdx_parse`, `pdx_parse`, `mdx_package`, `s98_parse`, and
-`xgm_parse`. Each target ignores inputs larger than 64 KiB. Targets that parse
+The other targets are `chipstream_vgm`, `mdx_parse`, `pdx_parse`, `mdx_package`,
+`s98_parse`, and `xgm_parse`. Each target ignores inputs larger than 64 KiB. Targets that parse
 commands limit retained commands to 4,096.
 These limits do not guarantee a particular memory usage: MDX and PDX parsing
 can each decompress an input to as much as 64 MiB. The package target can hold
@@ -73,7 +80,8 @@ python3 -c 'import pathlib, sys; mdx = pathlib.Path(sys.argv[1]).read_bytes(); p
 ```
 
 Minimize a failure with `cargo +nightly fuzz tmin <target> <artifact>`, then
-add a suitable regression test to `crates/soundlog/tests/`. Do not assume that
+add a suitable regression test to `crates/soundlog/tests/` or
+`crates/chipstream/tests/`, as appropriate. Do not assume that
 the serialized result must be byte-for-byte identical to the original input.
 
 ## Local coverage report
@@ -136,15 +144,15 @@ to report on another target.
 ### Combined targets
 
 As an alternative to the single-target report, replay each target's corpus,
-merge the profiles, and include all six binaries in one HTML report. Run the
+merge the profiles, and include all seven binaries in one HTML report. Run the
 fuzzing and optional `cmin` commands above for each target whose corpus you
 want to expand or minimize first. The seed script creates an initial corpus for
-all six targets.
+all seven targets.
 
 ```bash
 (
   set -e
-  targets=(vgm_parse mdx_parse s98_parse xgm_parse pdx_parse mdx_package)
+  targets=(vgm_parse chipstream_vgm mdx_parse s98_parse xgm_parse pdx_parse mdx_package)
   llvm_bin="$(rustc +nightly --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
   binary_dir="target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release"
   profiles=()

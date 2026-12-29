@@ -45,3 +45,11 @@ for target, data in seeds.items():
     directory = corpus / target
     directory.mkdir(parents=True, exist_ok=True)
     (directory / hashlib.sha1(data).hexdigest()).write_bytes(data)
+
+directory = corpus / "chipstream_vgm"
+directory.mkdir(parents=True, exist_ok=True)
+for path in sorted((assets / "vgm").glob("*_a4*.vgm")):
+    data = path.read_bytes()
+    if len(data) > 65_536:
+        raise ValueError(f"seed {path} exceeds the fuzz input limit")
+    (directory / hashlib.sha1(data).hexdigest()).write_bytes(data)

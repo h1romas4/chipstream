@@ -5,6 +5,8 @@ use soundlog::mdx::package::MdxPackage;
 use soundlog::stream_budget::StreamWorkLimits;
 use soundlog::{VgmCallbackStream, VgmHeader, VgmStream, VgmStreamResult};
 
+pub mod chipstream_vgm;
+
 pub const WORK_LIMITS: StreamWorkLimits = StreamWorkLimits {
     max_burst: 4_096,
     work_per_second: 4_096,

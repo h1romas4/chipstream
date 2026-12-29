@@ -10,6 +10,13 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 soundlog = { path = "../crates/soundlog", features = ["mdx", "s98", "xgm"] }
+chipstream = { path = "../crates/chipstream", features = [
+    "ay8910", "c140", "c352", "es5503", "es550x", "gb_dmg", "ga20",
+    "huc6280", "k051649", "k053260", "k054539", "mikey", "multipcm",
+    "nes_apu", "nes_fds", "okim6258", "okim6295", "pokey", "qsound",
+    "pwm", "rf5c", "saa1099", "scsp", "segapcm", "sn76496", "upd7759",
+    "vsu", "wonderswan", "x1010", "ymz280b", "ymf271",
+] }
 
 [workspace]
 members = ["."]
@@ -17,6 +24,13 @@ members = ["."]
 [[bin]]
 name = "vgm_parse"
 path = "fuzz_targets/vgm_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chipstream_vgm"
+path = "fuzz_targets/chipstream_vgm.rs"
 test = false
 doc = false
 bench = false

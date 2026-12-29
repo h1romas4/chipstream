@@ -53,7 +53,7 @@ jobs:
           set -uo pipefail
           failed=0
           printf '## Fuzz results\n\n| Target | Result |\n| --- | --- |\n' > fuzz-report/fuzz-summary.md
-          for target in vgm_parse mdx_parse pdx_parse mdx_package s98_parse xgm_parse; do
+          for target in vgm_parse chipstream_vgm mdx_parse pdx_parse mdx_package s98_parse xgm_parse; do
             if cargo +nightly fuzz run --codegen-units 16 "$target" -- \
               -max_total_time=100 -max_len=65536 -rss_limit_mb=2048 \
               -timeout=5 -print_final_stats=1 2>&1 | tee "fuzz-report/$target.log"; then
@@ -77,7 +77,7 @@ jobs:
           llvm_cov="$(rustc +nightly --print sysroot)/lib/rustlib/$host/bin/llvm-cov"
           coverage_target="$RUNNER_TEMP/fuzz-coverage-target"
           printf '## Source coverage\n\n' > fuzz-report/coverage-summary.md
-          for target in vgm_parse mdx_parse pdx_parse mdx_package s98_parse xgm_parse; do
+          for target in vgm_parse chipstream_vgm mdx_parse pdx_parse mdx_package s98_parse xgm_parse; do
             printf '### `%s`\n\n' "$target" >> fuzz-report/coverage-summary.md
             binary="$coverage_target/$host/release/$target"
             profile="fuzz/coverage/$target/coverage.profdata"
