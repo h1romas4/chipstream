@@ -55,6 +55,7 @@ pub use effect::{
 };
 #[cfg(feature = "sn76496")]
 pub use effect::{Sn76489EffectConfig, Sn76496Config};
+pub use output::OutputControl;
 pub use playback::{
     Chipstream, ControlError, EffectChannel, EffectOperation, PlaybackEvent, PlaybackEventReceiver,
     SequencerOperationId, SongChannel, SongController, SongOperation, SongPlaybackState,
@@ -160,6 +161,7 @@ impl Plugin for ChipstreamPlugin {
             .attach(worker, metrics.clone())
             .expect("failed to initialize chipstream Web output");
         app.insert_resource(control)
+            .insert_resource(OutputControl(metrics.clone()))
             .insert_resource(PlaybackClock::new(metrics))
             .add_message::<PlaybackEvent>()
             .add_systems(PreUpdate, dispatch_events)

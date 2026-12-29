@@ -220,13 +220,14 @@ impl PlaybackClock {
         self.sync
     }
 
-    /// The latest observation, or `None` before the decoder starts.
+    /// The latest observation, or `None` before playback starts and while
+    /// re-anchoring after an [`crate::OutputControl`] pause.
     pub fn observation(&self) -> Option<ClockObservation> {
         self.observation
     }
 
     /// Total source frames delivered to the output, including silence rendered
-    /// by the mixer but excluding silence inserted for decoder underruns.
+    /// by the mixer but excluding decoder underruns and output pauses.
     ///
     /// This counter wraps at `u32::MAX` and does not include device latency.
     pub fn output_frames(&self) -> u32 {
@@ -242,6 +243,15 @@ impl PlaybackClock {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn speed(&self) -> f32 {
         self.speed
+    }
+
+    /// Do not treat virtual time spent paused as a growing audio lag.
+    fn observe(&mut self, elapsed: Duration) -> Result<Option<ClockObservation>, &'static str> {
+        if self.metrics.is_paused() {
+            self.observer = ClockObserver::default();
+            return Ok(None);
+        }
+        self.observer.observe(elapsed, self.metrics.snapshot())
     }
 
     /// Restore normal sink speed and undo any pause applied by correction.
@@ -302,20 +312,24 @@ pub(crate) fn update_clock(
         clock.release_control(sink);
     }
 
-    let snapshot = clock.metrics.snapshot();
-    match clock.observer.observe(time.elapsed(), snapshot) {
+    match clock.observe(time.elapsed()) {
         Ok(observation) => {
             clock.observation = observation;
-            if let Some(observation) = observation
-                && clock.sync
+            if clock.sync
                 && !time.is_paused()
                 && let Some(sink) = sink
             {
-                let speed = clock
-                    .correction
-                    .step(observation.drift_frames, time.delta_secs());
-                clock.speed = speed;
-                sink.set_speed(speed);
+                if let Some(observation) = observation {
+                    let speed = clock
+                        .correction
+                        .step(observation.drift_frames, time.delta_secs());
+                    clock.speed = speed;
+                    sink.set_speed(speed);
+                } else if clock.speed != 1.0 {
+                    clock.correction.reset();
+                    clock.speed = 1.0;
+                    sink.set_speed(1.0);
+                }
             }
         }
         Err(error) => {
@@ -350,8 +364,7 @@ pub(crate) fn update_clock(
         return;
     };
     *missing_time_reported = false;
-    let snapshot = clock.metrics.snapshot();
-    match clock.observer.observe(time.elapsed(), snapshot) {
+    match clock.observe(time.elapsed()) {
         Ok(observation) => clock.observation = observation,
         Err(error) => {
             eprintln!("chipstream clock observation failed: {error}");
@@ -638,6 +651,23 @@ mod tests {
                 .observation()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn output_pause_excludes_elapsed_virtual_time_from_drift() {
+        let metrics = Arc::new(StreamMetrics::default());
+        let control = crate::OutputControl(metrics.clone());
+        let mut clock = PlaybackClock::new(metrics.clone());
+        metrics.record_output(1, 0);
+        clock.observe(Duration::ZERO).unwrap();
+        control.pause();
+        assert!(clock.observe(Duration::from_secs(10)).unwrap().is_none());
+        control.resume();
+        clock.observe(Duration::from_secs(11)).unwrap();
+        metrics.record_output(RATE, 0);
+        let resumed = clock.observe(Duration::from_secs(12)).unwrap().unwrap();
+        assert_eq!(resumed.drift_frames, 0);
+        assert_eq!(clock.output_frames(), RATE + 1);
     }
 
     #[test]

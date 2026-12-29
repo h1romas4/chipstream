@@ -1,7 +1,7 @@
 use bevy::asset::AssetPlugin;
 use bevy::audio::AudioPlugin;
 use bevy::prelude::*;
-use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, PlaybackClock};
+use chipstream_bevy::{ChipSong, Chipstream, ChipstreamPlugin, OutputControl, PlaybackClock};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -19,6 +19,7 @@ fn plugin_registers_vgm_loader_and_audio_controls() {
     app.finish();
     app.cleanup();
     assert!(!app.world().resource::<PlaybackClock>().sync_enabled());
+    assert!(!app.world().resource::<OutputControl>().is_paused());
     let server = app.world().resource::<AssetServer>();
     for extension in ["mdx", "MDX"] {
         let loader = bevy::tasks::block_on(server.get_asset_loader_with_extension(extension));

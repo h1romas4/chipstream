@@ -34,6 +34,12 @@ impl WebDecoder {
     /// Fill interleaved stereo output, substituting silence on underrun.
     pub fn fill(&mut self, output: &mut [f32]) {
         output.fill(0.0);
+        if self.metrics.is_paused() {
+            if self.frames.is_abandoned() {
+                self.worker_stopped.store(true, Ordering::Release);
+            }
+            return;
+        }
         let mut consumed = 0;
         let mut underruns = 0;
         for frame in output.chunks_exact_mut(2) {
@@ -61,6 +67,32 @@ mod tests {
 
     use super::*;
     use rtrb::RingBuffer;
+
+    #[test]
+    fn pause_preserves_queued_pcm_without_starting_clock_or_counting_underruns() {
+        let (mut producer, consumer) = RingBuffer::new(1);
+        let metrics = Arc::new(StreamMetrics::default());
+        let control = crate::OutputControl(metrics.clone());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut decoder = WebDecoder::new(consumer, metrics.clone(), stopped.clone());
+        producer.push([0.25, -0.5]).unwrap();
+        control.pause();
+        let mut output = [1.0; 4];
+        decoder.fill(&mut output);
+        assert_eq!(output, [0.0; 4]);
+        assert!(!metrics.snapshot().started);
+        assert_eq!(metrics.snapshot().underruns, 0);
+        assert_eq!(metrics.consumed(), 0);
+        control.resume();
+        decoder.fill(&mut output[..2]);
+        assert_eq!(output[..2], [0.25, -0.5]);
+        assert_eq!(metrics.consumed(), 1);
+        control.pause();
+        drop(producer);
+        decoder.fill(&mut output);
+        assert!(stopped.load(Ordering::Acquire));
+        assert_eq!(metrics.snapshot().underruns, 0);
+    }
 
     #[test]
     fn consumes_stereo_frames_and_reports_underrun_and_worker_exit() {

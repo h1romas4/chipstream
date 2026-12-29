@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `OutputControl` to pause and resume the entire mix on native and Web
+  without consuming queued PCM or advancing the output frame counter.
+
 ## v0.5.0
 
 - Update `chipstream` to v0.11.0 and `soundlog` to v0.23.0.

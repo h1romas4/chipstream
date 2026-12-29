@@ -842,9 +842,31 @@ not to queued PCM.
 Larger queues may reduce underruns but increase control latency. Queue depth
 does not guarantee device latency. Underruns insert silence.
 
-The worker can process commands while output is paused or the PCM queue is
-full. They take effect at the next unrendered frame. While output remains
-stalled, queued audio is preserved and the mixer timeline does not advance.
+Use [`OutputControl`] to pause the entire mix, including effects, on native
+and Web without pausing Bevy time or suspending the device:
+
+```rust,no_run
+use bevy::prelude::*;
+use chipstream_bevy::OutputControl;
+
+fn toggle_output(output: Res<OutputControl>) {
+    if output.is_paused() {
+        output.resume();
+    } else {
+        output.pause();
+    }
+}
+```
+
+The decoder switches to silence at a stereo frame (native) or buffer (Web)
+boundary. It preserves queued PCM and advances neither the output frame
+counter nor underruns. Already submitted audio may still play. The worker
+can render ahead until the queue fills and continues to process commands
+for the next unrendered frame. Resuming does not start a suspended browser
+audio context or resume individually paused songs.
+
+Clock observations are unavailable during a mix pause and re-anchor on
+resume so native speed correction does not try to catch up for paused time.
 
 [`PlaybackClock`] compares frames delivered to the output decoder against Bevy
 `Time<Virtual>`; it does not observe the hardware playback clock. For example:
@@ -1019,7 +1041,7 @@ Both profiles take longer to build; regular workspace profiles are unchanged.
 ### Setup and song data
 
 - [`ChipstreamPlugin`]: Registers song assets, the render Worker, output,
-    [`Chipstream`], and [`PlaybackClock`].
+    [`Chipstream`], [`OutputControl`], and [`PlaybackClock`].
 - [`ChipSong`]: VGM or feature-enabled MDX / XGM / S98 song asset.
 - [`ChipSong::vgm(bytes)`](ChipSong::vgm): Construct from uncompressed VGM bytes.
 - [`ChipSong::vgm_with_options(bytes, options)`](ChipSong::vgm_with_options):
@@ -1124,6 +1146,8 @@ Both profiles take longer to build; regular workspace profiles are unchanged.
 
 ### Clock and Web output
 
+- [`OutputControl::pause`] / [`OutputControl::resume`] / [`OutputControl::is_paused`]:
+    Request, release or query a pause of the entire mix.
 - [`PlaybackClock::observation()`](PlaybackClock::observation):
     Most recent [`ClockObservation`], if available.
 - [`PlaybackClock::output_frames()`](PlaybackClock::output_frames) /
