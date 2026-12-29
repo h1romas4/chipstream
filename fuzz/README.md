@@ -72,3 +72,43 @@ python3 -c 'import pathlib, sys; mdx = pathlib.Path(sys.argv[1]).read_bytes(); p
 Minimize a failure with `cargo +nightly fuzz tmin <target> <artifact>`, then
 add a suitable regression test to `crates/soundlog/tests/`. Do not assume that
 the serialized result must be byte-for-byte identical to the original input.
+
+## Local coverage report
+
+From the repository root, install the prerequisites from [Setup](#setup), add
+the nightly LLVM tools, and seed the corpus:
+
+```sh
+rustup component add llvm-tools-preview --toolchain nightly
+python3 fuzz/seed_corpus.py
+```
+
+Run `vgm_parse` for 60 seconds with the following input and memory limits:
+
+```sh
+cargo +nightly fuzz run vgm_parse -- \
+  -max_total_time=60 -max_len=65536 \
+  -rss_limit_mb=1024 -malloc_limit_mb=256 -timeout=5
+```
+
+Generate coverage by replaying the resulting corpus:
+
+```sh
+cargo +nightly fuzz coverage vgm_parse
+```
+
+On an `x86_64-unknown-linux-gnu` host with the default Cargo target directory,
+use the matching nightly `llvm-cov` to create an HTML report:
+
+```sh
+LLVM_COV="$(rustc +nightly --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-cov"
+"$LLVM_COV" show \
+  target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/vgm_parse \
+  -instr-profile=fuzz/coverage/vgm_parse/coverage.profdata \
+  -format=html -output-dir=/tmp/vgm-cov
+```
+
+Open `/tmp/vgm-cov/index.html` in a browser. Other hosts or custom target
+directories require adjusting the tool and binary paths. Replace `vgm_parse`
+throughout to report on another target; coverage reflects the inputs in that
+target's corpus, not just those found during the latest run.
