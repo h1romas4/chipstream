@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use soundlog::{VgmDocument, VgmParseLimits};
+use soundlog::{VgmDocument, VgmHeader, VgmParseLimits, VgmStream};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() > 65_536 {
@@ -12,4 +12,7 @@ fuzz_target!(|data: &[u8]| {
         ..Default::default()
     };
     let _ = VgmDocument::parse_with_limits(data, limits);
+    if let (Ok(header), Ok(stream)) = (VgmHeader::from_bytes(data), VgmStream::from_vgm(data)) {
+        chipstream_fuzz::consume_stream(stream, &header);
+    }
 });

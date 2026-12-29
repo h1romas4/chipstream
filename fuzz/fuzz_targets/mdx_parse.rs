@@ -2,6 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use soundlog::mdx::document::{MdxDocument, MdxParseLimits};
+use soundlog::mdx::package::MdxPackage;
 
 fuzz_target!(|data: &[u8]| {
     if data.len() > 65_536 {
@@ -10,5 +11,7 @@ fuzz_target!(|data: &[u8]| {
     let limits = MdxParseLimits {
         max_commands: Some(4_096),
     };
-    let _ = MdxDocument::parse_with_limits(data, limits);
+    if let Ok(mdx) = MdxDocument::parse_with_limits(data, limits) {
+        chipstream_fuzz::consume_mdx(MdxPackage { mdx, pdx: None });
+    }
 });

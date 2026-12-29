@@ -3,6 +3,12 @@
 This directory is a separate Cargo workspace for the `soundlog` parsers.
 It is not built by the main workspace.
 
+The VGM, MDX, S98, and XGM targets also iterate their playback streams with
+chip-state tracking. The MDX package target exercises playback with PDX samples;
+PDX alone is sample data and has no command stream. Stream iteration stops at
+the first error or after 4,096 results, with additional playback work and
+memory limits to keep individual inputs bounded.
+
 ## Scheduled fuzzing
 
 The `Scheduled fuzzing` GitHub Actions workflow runs daily at 18:17 UTC

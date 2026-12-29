@@ -18,5 +18,6 @@ fuzz_target!(|data: &[u8]| {
         for reference in package.pcm_references() {
             let _ = package.pcm_sample_bytes(&reference);
         }
+        chipstream_fuzz::consume_mdx(package);
     }
 });
