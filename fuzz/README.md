@@ -35,12 +35,9 @@ rustup toolchain install nightly --profile minimal
 cargo install cargo-fuzz --locked
 ```
 
-Run the following commands from the repository root. Start with one target and
-adjust the time and memory limits to the machine:
-
-```sh
-cargo +nightly fuzz run vgm_parse -- -max_total_time=60 -max_len=65536 -rss_limit_mb=1024 -timeout=5
-```
+Run commands from the repository root. See [Local coverage report](#local-coverage-report)
+for an example fuzzing run. Start with one target and adjust the time and
+memory limits to the machine.
 
 The other targets are `mdx_parse`, `pdx_parse`, `mdx_package`, `s98_parse`, and
 `xgm_parse`. Each target ignores inputs larger than 64 KiB. Targets that parse
@@ -105,14 +102,19 @@ whole, not an individual crash input. It does not guarantee identical LLVM
 source coverage, so regenerate the report afterward. This local operation does
 not change the corpus stored in the scheduled workflow's cache.
 
+The report commands below assume an `x86_64-unknown-linux-gnu` host and the
+default Cargo target directory. Other hosts or custom target directories require
+adjusting the tool and binary paths.
+
+### Single target
+
 Generate coverage by replaying the resulting corpus:
 
 ```sh
 cargo +nightly fuzz coverage vgm_parse
 ```
 
-On an `x86_64-unknown-linux-gnu` host with the default Cargo target directory,
-use the matching nightly `llvm-cov` to create an HTML report:
+Use the matching nightly `llvm-cov` to create an HTML report:
 
 ```sh
 LLVM_COV="$(rustc +nightly --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-cov"
@@ -122,7 +124,39 @@ LLVM_COV="$(rustc +nightly --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu
   -format=html -output-dir=/tmp/vgm-cov
 ```
 
-Open `/tmp/vgm-cov/index.html` in a browser. Other hosts or custom target
-directories require adjusting the tool and binary paths. Replace `vgm_parse`
-throughout to report on another target; coverage reflects the inputs in that
-target's corpus, not just those found during the latest run.
+Open `/tmp/vgm-cov/index.html` in a browser. Replace `vgm_parse` throughout
+to report on another target.
+
+### Combined targets
+
+As an alternative to the single-target report, replay each target's corpus,
+merge the profiles, and include all six binaries in one HTML report. Run the
+fuzzing and optional `cmin` commands above for each target whose corpus you
+want to expand or minimize first. The seed script creates an initial corpus for
+all six targets.
+
+```bash
+(
+  set -e
+  targets=(vgm_parse mdx_parse s98_parse xgm_parse pdx_parse mdx_package)
+  llvm_bin="$(rustc +nightly --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+  binary_dir="target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release"
+  profiles=()
+  objects=()
+
+  for target in "${targets[@]}"; do
+    cargo +nightly fuzz coverage "$target"
+    profiles+=("fuzz/coverage/$target/coverage.profdata")
+    objects+=(-object "$binary_dir/$target")
+  done
+
+  "$llvm_bin/llvm-profdata" merge -sparse "${profiles[@]}" -o /tmp/merged.profdata
+  "$llvm_bin/llvm-cov" show "${objects[@]}" \
+    -instr-profile=/tmp/merged.profdata \
+    -format=html -output-dir=/tmp/merged-cov
+)
+```
+
+Open `/tmp/merged-cov/index.html` in a browser. Both reports reflect the
+inputs in the corpus at coverage generation time, not just those found during
+the latest fuzzing run.
