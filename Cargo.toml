@@ -20,6 +20,10 @@ exclude = ["crates/soundlog-gui"]
 mmlx = { path = "crates/mmlx", version = "0.8.0" }
 soundlog = { path = "crates/soundlog", version = "0.23.0" }
 
+# Temporary: use the unreleased ymfm-sys upstream update.
+[patch.crates-io]
+ymfm-sys = { git = "https://github.com/h1romas4/ymfm-sys" }
+
 [workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
 
