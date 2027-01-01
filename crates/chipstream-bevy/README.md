@@ -465,7 +465,7 @@ fn start_first(
     vgm: &[u8],
     options: VgmSequencerOptions,
 ) -> Result<(SongChannel, u32), Box<dyn Error>> {
-    let duration = match measure_vgm_duration_frames(vgm, RATE, options)? {
+    let duration = match measure_vgm_duration_frames(vgm, RATE, options.clone())? {
         PlaybackDuration::Finite(frames) => frames,
         PlaybackDuration::Unbounded => return Err("song loops indefinitely".into()),
         PlaybackDuration::Unknown => return Err("song duration could not be determined".into()),
