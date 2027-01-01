@@ -26,6 +26,8 @@ pub struct PlayOptions {
     pub xgm_track: Option<usize>,
     /// Optional YM2608 rhythm ROM path for VGM or S98.
     pub ym2608_rhythm_rom: Option<PathBuf>,
+    /// Optional YMF278B ROM path for VGM/VGZ.
+    pub ymf278b_rom: Option<PathBuf>,
     /// Finite playthrough count; `None` and zero both mean one.
     pub loop_count: Option<u32>,
     /// Fade duration in 44,100 Hz samples.
@@ -56,6 +58,7 @@ pub fn play(options: PlayOptions) -> Result<()> {
         pdx,
         xgm_track,
         ym2608_rhythm_rom,
+        ymf278b_rom,
         loop_count,
         fadeout_samples,
         infinite,
@@ -83,6 +86,9 @@ pub fn play(options: PlayOptions) -> Result<()> {
     if let Some(path) = ym2608_rhythm_rom.as_deref() {
         input::protect_source(path, output_path)?;
     }
+    if let Some(path) = ymf278b_rom.as_deref() {
+        input::protect_source(path, output_path)?;
+    }
     let mut data = input::load(&file, pdx.as_deref(), output_path)
         .with_context(|| format!("failed to load {}", file.display()))?;
     match &mut data {
@@ -98,9 +104,16 @@ pub fn play(options: PlayOptions) -> Result<()> {
     if ym2608_rhythm_rom.is_some() && !matches!(data, input::Input::Vgm(_) | input::Input::S98(_)) {
         anyhow::bail!("--ym2608-rhythm-rom applies only to VGM/VGZ and S98");
     }
+    if ymf278b_rom.is_some() && !matches!(data, input::Input::Vgm(_)) {
+        anyhow::bail!("--ymf278b-rom applies only to VGM/VGZ");
+    }
     let ym2608_rhythm_rom = ym2608_rhythm_rom
         .as_deref()
         .map(input::load_ym2608_rhythm_rom)
+        .transpose()?;
+    let ymf278b_rom = ymf278b_rom
+        .as_deref()
+        .map(input::load_ymf278b_rom)
         .transpose()?;
     let options = playback::Options {
         loop_count: if infinite {
@@ -115,6 +128,7 @@ pub fn play(options: PlayOptions) -> Result<()> {
         ay8910_ym2149,
         ay8910_native,
         ym2608_rhythm_rom,
+        ymf278b_rom,
     };
     match output {
         Some(path) if path == Path::new("-") => {

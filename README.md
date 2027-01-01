@@ -87,6 +87,7 @@ Options:
       --pdx <PDX_FILE>                 PDX sample file for MDX/MML (otherwise resolved alongside the input)
       --xgm-track <INDEX>              Zero-based track index for XGM/XGZ (default: 0)
       --ym2608-rhythm-rom <ROM_FILE>   Raw YM2608 rhythm ROM for VGM/VGZ or S98 playback
+      --ymf278b-rom <ROM_FILE>         Raw YMF278B ROM for VGM/VGZ playback
       --loop-count <COUNT>             Number of playthroughs (default: 2; 0 means 1) [default: 2]
       --fadeout-samples <SAMPLES>      Fade after the final loop, in 44,100 Hz samples (default: 88,200; 0 disables) [default: 88200]
       --infinite                       Repeat indefinitely when the file has a loop point

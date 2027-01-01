@@ -42,6 +42,7 @@ pub struct Options {
     pub ay8910_ym2149: Option<bool>,
     pub ay8910_native: bool,
     pub ym2608_rhythm_rom: Option<Vec<u8>>,
+    pub ymf278b_rom: Option<Vec<u8>>,
 }
 
 enum Message {
@@ -75,6 +76,12 @@ impl Options {
         if self.ym2608_rhythm_rom.as_ref().is_some_and(Vec::is_empty) {
             bail!("YM2608 rhythm ROM is empty");
         }
+        if !matches!(input, Input::Vgm(_)) && self.ymf278b_rom.is_some() {
+            bail!("--ymf278b-rom applies only to VGM/VGZ");
+        }
+        if self.ymf278b_rom.as_ref().is_some_and(Vec::is_empty) {
+            bail!("YMF278B ROM is empty");
+        }
         Ok(())
     }
 }
@@ -97,18 +104,34 @@ fn ay_factories(options: &Options) -> ChipFactoryRegistry {
 }
 
 fn configure_ym2608_rom(sequencer: &mut VgmSequencer<'_>, rom: Option<&[u8]>) -> Result<()> {
+    configure_rom(
+        sequencer,
+        rom,
+        Chip::Ym2608,
+        "YM2608 rhythm ROM",
+        |sequencer, instance, data| sequencer.set_ym2608_rhythm_rom(instance, data),
+    )
+}
+
+fn configure_rom(
+    sequencer: &mut VgmSequencer<'_>,
+    rom: Option<&[u8]>,
+    chip: Chip,
+    description: &str,
+    set_rom: impl Fn(&mut VgmSequencer<'_>, Instance, &[u8]) -> Result<(), VgmSequencerError>,
+) -> Result<()> {
     if let Some(rom) = rom {
-        sequencer
-            .set_ym2608_rhythm_rom(Instance::Primary, rom)
-            .context("failed to configure primary YM2608 rhythm ROM")?;
-        match sequencer.set_ym2608_rhythm_rom(Instance::Secondary, rom) {
-            Ok(())
-            | Err(VgmSequencerError::ChipNotFound {
-                chip: Chip::Ym2608,
+        set_rom(sequencer, Instance::Primary, rom)
+            .with_context(|| format!("failed to configure primary {description}"))?;
+        match set_rom(sequencer, Instance::Secondary, rom) {
+            Ok(()) => {}
+            Err(VgmSequencerError::ChipNotFound {
+                chip: missing_chip,
                 instance: Instance::Secondary,
-            }) => {}
+            }) if missing_chip == chip => {}
             Err(error) => {
-                return Err(error).context("failed to configure secondary YM2608 rhythm ROM");
+                return Err(error)
+                    .with_context(|| format!("failed to configure secondary {description}"));
             }
         }
     }
@@ -142,6 +165,13 @@ impl Player {
                 )
                 .context("failed to create VGM sequencer")?;
                 configure_ym2608_rom(&mut sequencer, options.ym2608_rhythm_rom.as_deref())?;
+                configure_rom(
+                    &mut sequencer,
+                    options.ymf278b_rom.as_deref(),
+                    Chip::Ymf278b,
+                    "YMF278B ROM",
+                    |sequencer, instance, data| sequencer.set_ymf278b_rom(instance, data),
+                )?;
                 Self::Vgm(sequencer)
             }
             Input::Mdx(package) => {
@@ -1017,6 +1047,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: None,
+            ymf278b_rom: None,
         };
         let render = |options: &Options| {
             let mut player = VgmSequencer::new_with_factories(
@@ -1177,6 +1208,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: None,
+            ymf278b_rom: None,
         };
         let seek_target = AtomicU64::new(1100);
         produce_with_seek(data, 44_100, options, &sender, &seek_target).unwrap();
@@ -1212,6 +1244,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: None,
+            ymf278b_rom: None,
         };
         assert_eq!(count_samples(&data, &options).unwrap(), Some(90_300));
     }
@@ -1228,6 +1261,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: None,
+            ymf278b_rom: None,
         };
         for (commands, expected) in [
             (vec![XgmCommand::Frame, XgmCommand::Loop(0)], 735 + 2000),
@@ -1276,6 +1310,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: None,
+            ymf278b_rom: None,
         };
         let data = Input::Mdx(Box::new(package));
         let samples = count_samples(&data, &options).unwrap().unwrap();
@@ -1407,6 +1442,7 @@ mod playback_tests {
                 ay8910_ym2149: None,
                 ay8910_native: false,
                 ym2608_rhythm_rom: Some(rom.clone()),
+                ymf278b_rom: None,
                 fadeout_samples: None,
             };
             let (sender, receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
@@ -1429,6 +1465,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: Some(rom),
+            ymf278b_rom: None,
             fadeout_samples: None,
         };
         let (sender, _) = mpsc::sync_channel(1);
@@ -1481,6 +1518,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 &sender,
@@ -1512,6 +1550,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 400,
@@ -1525,6 +1564,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 700,
@@ -1538,6 +1578,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 1300,
@@ -1551,6 +1592,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 400,
@@ -1585,6 +1627,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 &sender,
@@ -1620,6 +1663,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 &sender,
@@ -1649,6 +1693,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 &sender
@@ -1670,6 +1715,7 @@ mod playback_tests {
             ay8910_ym2149: None,
             ay8910_native: false,
             ym2608_rhythm_rom: None,
+            ymf278b_rom: None,
             fadeout_samples: None,
         };
         let mut reference = MdxSequencer::new(
@@ -1746,6 +1792,7 @@ mod playback_tests {
                     ay8910_ym2149: None,
                     ay8910_native: false,
                     ym2608_rhythm_rom: None,
+                    ymf278b_rom: None,
                     fadeout_samples: None,
                 },
                 &sender,
@@ -1778,6 +1825,7 @@ mod playback_tests {
                 ay8910_ym2149: None,
                 ay8910_native: false,
                 ym2608_rhythm_rom: None,
+                ymf278b_rom: None,
                 fadeout_samples: None,
             }
         }

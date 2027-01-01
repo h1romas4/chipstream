@@ -45,6 +45,13 @@ fn cli_renders_s98_and_rejects_incompatible_options() {
                 .success()
         );
     }
+    let result = cli()
+        .arg(&input)
+        .args(["--ymf278b-rom", "yrw801.rom"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--ymf278b-rom applies only"));
     let invalid = dir.path().join("invalid.s98");
     fs::write(&invalid, b"S98broken").unwrap();
     assert!(!cli().arg(invalid).output().unwrap().status.success());
@@ -702,6 +709,7 @@ fn library_rejects_conflicting_infinite_options() {
         pdx: None,
         xgm_track: None,
         ym2608_rhythm_rom: None,
+        ymf278b_rom: None,
         loop_count: None,
         fadeout_samples: None,
         infinite: true,
@@ -793,6 +801,7 @@ fn cli_renders_wav_and_protects_input_and_existing_output() {
         pdx: None,
         xgm_track: None,
         ym2608_rhythm_rom: None,
+        ymf278b_rom: None,
         loop_count: None,
         fadeout_samples: None,
         infinite: false,
@@ -1029,6 +1038,114 @@ fn cli_applies_ym2608_rom_when_rendering_wav() {
 }
 
 #[test]
+fn cli_applies_ymf278b_rom_to_both_instances() {
+    use soundlog::chip::{Chip, Ymf278bSpec};
+    use soundlog::vgm::command::{Instance, WaitSamples};
+
+    let dir = tempfile::tempdir().unwrap();
+    let rom_path = dir.path().join("yrw801.rom");
+    let mut rom = vec![0; 512];
+    rom[..12].copy_from_slice(&[0, 1, 0, 0, 0, 0xff, 0x80, 0, 0xf0, 0, 0xf0, 0]);
+    for (i, sample) in rom[256..384].iter_mut().enumerate() {
+        *sample = if i % 32 < 16 { 0x70 } else { 0x90 };
+    }
+    fs::write(&rom_path, rom).unwrap();
+    for instance in [Instance::Primary, Instance::Secondary] {
+        let mut builder = soundlog::vgm::VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        if instance == Instance::Secondary {
+            builder.register_chip(Chip::Ymf278b, instance, 33_868_800);
+        }
+        for (port, register, value) in [
+            (1, 0x05, 0x03),
+            (2, 0xf9, 0x00),
+            (2, 0x08, 0x00),
+            (2, 0x20, 0x00),
+            (2, 0x38, 0x00),
+            (2, 0x50, 0x01),
+            (2, 0x68, 0x80),
+        ] {
+            builder.add_chip_write(
+                instance,
+                Ymf278bSpec {
+                    port,
+                    register,
+                    value,
+                },
+            );
+            builder.add_vgm_command(WaitSamples(4));
+        }
+        builder.add_vgm_command(WaitSamples(4410));
+        let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
+        let input = dir.path().join(if instance == Instance::Primary {
+            "song.vgm"
+        } else {
+            "song.vgz"
+        });
+        if instance == Instance::Secondary {
+            use std::io::Write;
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(&bytes).unwrap();
+            fs::write(&input, encoder.finish().unwrap()).unwrap();
+        } else {
+            fs::write(&input, bytes).unwrap();
+        }
+        let output = dir.path().join("song.wav");
+        let result = cli()
+            .arg(&input)
+            .arg(&output)
+            .arg("--ymf278b-rom")
+            .arg(&rom_path)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            hound::WavReader::open(output)
+                .unwrap()
+                .samples::<i16>()
+                .any(|sample| sample.unwrap().abs() > 32),
+            "no audio from {instance:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_reports_ymf278b_rom_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("song.vgm");
+    let rom = dir.path().join("yrw801.rom");
+    let output = dir.path().join("song.wav");
+    fs::write(
+        &input,
+        include_bytes!("../../soundlog/assets/vgm/ym2151_a4.vgm"),
+    )
+    .unwrap();
+    for (contents, expected) in [
+        (None, "failed to load YMF278B ROM"),
+        (Some(&[][..]), "YMF278B ROM is empty"),
+        (Some(&[1][..]), "primary YMF278B ROM"),
+    ] {
+        if let Some(contents) = contents {
+            fs::write(&rom, contents).unwrap();
+        }
+        let result = cli()
+            .arg(&input)
+            .arg(&output)
+            .arg("--ymf278b-rom")
+            .arg(&rom)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
+}
+
+#[test]
 fn cli_protects_pdx_and_rhythm_rom_from_output() {
     let dir = tempfile::tempdir().unwrap();
     let mdx = dir.path().join("song.mdx");
@@ -1053,6 +1170,15 @@ fn cli_protects_pdx_and_rhythm_rom_from_output() {
         .arg(&vgm)
         .arg(&rom)
         .arg("--ym2608-rhythm-rom")
+        .arg(&rom)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read(&rom).unwrap(), [0x77; 8192]);
+    let result = cli()
+        .arg(&vgm)
+        .arg(&rom)
+        .arg("--ymf278b-rom")
         .arg(&rom)
         .output()
         .unwrap();

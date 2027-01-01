@@ -1708,7 +1708,22 @@ fn load_sequencer_with_factories(
                 factories,
             )
             .map_err(|error| format!("failed to create VGM sequencer: {error}"))?;
-            configure_adjacent_ym2608_rhythm_rom(path, &mut player)?;
+            configure_adjacent_rom(
+                path,
+                &mut player,
+                "ym2608_adpcm_rom.bin",
+                "YM2608 ADPCM ROM",
+                Chip::Ym2608,
+                |player, instance, data| player.set_ym2608_rhythm_rom(instance, data),
+            )?;
+            configure_adjacent_rom(
+                path,
+                &mut player,
+                "yrw801.rom",
+                "YMF278B ROM",
+                Chip::Ymf278b,
+                |player, instance, data| player.set_ymf278b_rom(instance, data),
+            )?;
             Ok((Sequencer::Vgm(player), metadata, warning, duration_frames))
         }
         _ => Err(format!(
@@ -1810,24 +1825,28 @@ fn parse_ndsif_ports(settings: &NdsifSettings) -> Result<Vec<String>, String> {
     Ok(ports.into_iter().map(str::to_owned).collect())
 }
 
-/// Load the optional adjacent YM2608 rhythm ROM for available chip instances.
-fn configure_adjacent_ym2608_rhythm_rom(
+/// Load an optional adjacent ROM for each available chip instance.
+fn configure_adjacent_rom(
     input_path: &Path,
     player: &mut VgmSequencer<'_>,
+    filename: &str,
+    description: &str,
+    chip: Chip,
+    set_rom: impl Fn(&mut VgmSequencer<'_>, Instance, &[u8]) -> Result<(), VgmSequencerError>,
 ) -> Result<(), String> {
-    let rom_path = input_path.with_file_name("ym2608_adpcm_rom.bin");
+    let rom_path = input_path.with_file_name(filename);
     match fs::metadata(&rom_path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
             return Err(format!(
-                "YM2608 ADPCM ROM is not a file: {}",
+                "{description} is not a file: {}",
                 rom_path.display()
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             return Err(format!(
-                "failed to inspect YM2608 ADPCM ROM {}: {error}",
+                "failed to inspect {description} {}: {error}",
                 rom_path.display()
             ));
         }
@@ -1835,18 +1854,18 @@ fn configure_adjacent_ym2608_rhythm_rom(
 
     let rom = read_path(&rom_path, MAX_FILE_BYTES)?;
     if rom.is_empty() {
-        return Err(format!("YM2608 ADPCM ROM is empty: {}", rom_path.display()));
+        return Err(format!("{description} is empty: {}", rom_path.display()));
     }
 
     for instance in [Instance::Primary, Instance::Secondary] {
-        match player.set_ym2608_rhythm_rom(instance, &rom) {
-            Ok(())
-            | Err(VgmSequencerError::ChipNotFound {
-                chip: Chip::Ym2608, ..
-            }) => {}
+        match set_rom(player, instance, &rom) {
+            Ok(()) => {}
+            Err(VgmSequencerError::ChipNotFound {
+                chip: missing_chip, ..
+            }) if missing_chip == chip => {}
             Err(error) => {
                 return Err(format!(
-                    "failed to configure YM2608 ADPCM ROM {}: {error}",
+                    "failed to configure {description} {}: {error}",
                     rom_path.display()
                 ));
             }
@@ -2041,7 +2060,7 @@ fn is_initial_noop_time_segment(segment: &gst::Segment) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soundlog::chip::{Chip as SoundlogChip, Ym2608Spec, Ym2612Spec};
+    use soundlog::chip::{Chip as SoundlogChip, Ym2608Spec, Ym2612Spec, Ymf278bSpec};
     use soundlog::s98::{S98Builder, S98Command, S98Header, S98Version};
     use soundlog::vgm::VgmBuilder;
     use soundlog::vgm::command::{Instance as SoundlogInstance, WaitSamples};
@@ -3313,6 +3332,7 @@ mod tests {
         let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
         fs::write(&input_path, bytes).unwrap();
         fs::write(&rom_path, [0x77; 8192]).unwrap();
+        fs::write(directory.join("yrw801.rom"), [1]).unwrap();
 
         let settings = RenderSettings {
             sample_rate: 44_100,
@@ -3334,6 +3354,109 @@ mod tests {
 
         fs::remove_dir_all(&directory).unwrap();
         assert!(has_audio);
+    }
+
+    #[test]
+    fn loads_adjacent_ymf278b_rom_for_both_instances() {
+        use std::io::Write;
+
+        let directory = std::env::temp_dir().join(format!(
+            "chipstream-gstreamer-ymf278b-rom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let rom_path = directory.join("yrw801.rom");
+        let settings = RenderSettings {
+            sample_rate: 44_100,
+            chunk_frames: 256,
+            play_count: 1,
+            fadeout_samples: None,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+            xgm_track: 0,
+        };
+        let mut rom = vec![0; 512];
+        rom[..12].copy_from_slice(&[0, 1, 0, 0, 0, 0xff, 0x80, 0, 0xf0, 0, 0xf0, 0]);
+        for (i, sample) in rom[256..384].iter_mut().enumerate() {
+            *sample = if i % 32 < 16 { 0x70 } else { 0x90 };
+        }
+        for instance in [SoundlogInstance::Primary, SoundlogInstance::Secondary] {
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(SoundlogChip::Ymf278b, SoundlogInstance::Primary, 33_868_800);
+            if instance == SoundlogInstance::Secondary {
+                builder.register_chip(SoundlogChip::Ymf278b, instance, 33_868_800);
+            }
+            for (port, register, value) in [
+                (1, 0x05, 0x03),
+                (2, 0xf9, 0x00),
+                (2, 0x08, 0x00),
+                (2, 0x20, 0x00),
+                (2, 0x38, 0x00),
+                (2, 0x50, 0x01),
+                (2, 0x68, 0x80),
+            ] {
+                builder.add_chip_write(
+                    instance,
+                    Ymf278bSpec {
+                        port,
+                        register,
+                        value,
+                    },
+                );
+                builder.add_vgm_command(WaitSamples(4));
+            }
+            builder.add_vgm_command(WaitSamples(4410));
+            let bytes: Vec<u8> = builder.finalize().try_into().unwrap();
+            let input_path = directory.join(if instance == SoundlogInstance::Primary {
+                "song.vgm"
+            } else {
+                "song.vgz"
+            });
+            if instance == SoundlogInstance::Secondary {
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(&bytes).unwrap();
+                fs::write(&input_path, encoder.finish().unwrap()).unwrap();
+            } else {
+                fs::write(&input_path, bytes).unwrap();
+            }
+
+            load_sequencer(&input_path, None, settings).unwrap();
+            fs::write(&rom_path, []).unwrap();
+            assert!(
+                load_sequencer(&input_path, None, settings)
+                    .err()
+                    .unwrap()
+                    .contains("YMF278B ROM is empty")
+            );
+            fs::remove_file(&rom_path).unwrap();
+            fs::create_dir(&rom_path).unwrap();
+            assert!(
+                load_sequencer(&input_path, None, settings)
+                    .err()
+                    .unwrap()
+                    .contains("YMF278B ROM is not a file")
+            );
+            fs::remove_dir(&rom_path).unwrap();
+            fs::write(&rom_path, &rom).unwrap();
+            let (mut sequencer, _, _, _) = load_sequencer(&input_path, None, settings).unwrap();
+            let mut has_audio = false;
+            while let Some(block) = sequencer.render().unwrap() {
+                has_audio |= block
+                    .frames()
+                    .iter()
+                    .flatten()
+                    .any(|sample| sample.abs() > 0.001);
+            }
+            assert!(has_audio, "no audio from {instance:?}");
+            fs::remove_file(&rom_path).unwrap();
+            fs::remove_file(input_path).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]

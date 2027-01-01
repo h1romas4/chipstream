@@ -40,6 +40,10 @@ struct Args {
     #[arg(long, value_name = "ROM_FILE")]
     ym2608_rhythm_rom: Option<PathBuf>,
 
+    /// Raw YMF278B ROM for VGM/VGZ playback.
+    #[arg(long, value_name = "ROM_FILE")]
+    ymf278b_rom: Option<PathBuf>,
+
     /// Number of playthroughs (default: 2; 0 means 1).
     #[arg(
         long,
@@ -109,6 +113,7 @@ fn main() -> Result<()> {
         pdx,
         xgm_track,
         ym2608_rhythm_rom,
+        ymf278b_rom,
         loop_count,
         fadeout_samples,
         infinite,
@@ -140,6 +145,7 @@ fn main() -> Result<()> {
         pdx,
         xgm_track,
         ym2608_rhythm_rom,
+        ymf278b_rom,
         loop_count,
         fadeout_samples,
         infinite,
@@ -204,6 +210,8 @@ mod tests {
             "false",
             "--ym2608-rhythm-rom",
             "ym2608.rom",
+            "--ymf278b-rom",
+            "yrw801.rom",
         ])
         .unwrap();
         let Args {
@@ -213,6 +221,7 @@ mod tests {
             loop_base,
             compat_vgm_pwm,
             ym2608_rhythm_rom,
+            ymf278b_rom,
             ..
         } = args;
         assert_eq!(
@@ -222,6 +231,7 @@ mod tests {
         assert_eq!(fadeout_samples, Some(44_100));
         assert_eq!(compat_vgm_pwm, Some(false));
         assert_eq!(ym2608_rhythm_rom, Some(PathBuf::from("ym2608.rom")));
+        assert_eq!(ymf278b_rom, Some(PathBuf::from("yrw801.rom")));
         assert!(
             Args::try_parse_from(["csplay", "song.vgm", "--loop-count", "2", "--infinite",])
                 .is_err()

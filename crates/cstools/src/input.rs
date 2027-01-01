@@ -193,10 +193,18 @@ fn compile_mml(path: &Path) -> Result<MdxDocument> {
 }
 
 pub fn load_ym2608_rhythm_rom(path: &Path) -> Result<Vec<u8>> {
+    load_rom(path, "YM2608 rhythm ROM")
+}
+
+pub fn load_ymf278b_rom(path: &Path) -> Result<Vec<u8>> {
+    load_rom(path, "YMF278B ROM")
+}
+
+fn load_rom(path: &Path, description: &str) -> Result<Vec<u8>> {
     let bytes = read_file(path)
-        .with_context(|| format!("failed to load YM2608 rhythm ROM: {}", path.display()))?;
+        .with_context(|| format!("failed to load {description}: {}", path.display()))?;
     if bytes.is_empty() {
-        bail!("YM2608 rhythm ROM is empty: {}", path.display());
+        bail!("{description} is empty: {}", path.display());
     }
     Ok(bytes)
 }
