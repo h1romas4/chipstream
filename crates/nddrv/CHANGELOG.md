@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Update ymfm via `ymfm-sys` to `52955dc`, including these emulation fixes:
+  - Correct YMF278B wavetable envelope speed, DAMP, and pseudo-reverb
+    ([aaronsgiles/ymfm#98](https://github.com/aaronsgiles/ymfm/pull/98)).
+  - Synchronize OPLL operator phase resets at the carrier attack
+    ([aaronsgiles/ymfm#108](https://github.com/aaronsgiles/ymfm/pull/108)).
+  - Correct OPN SSG-EG inversion and hold behavior
+    ([aaronsgiles/ymfm#92](https://github.com/aaronsgiles/ymfm/pull/92)).
+  - Release CSM key-on at the next sample
+    ([aaronsgiles/ymfm#97](https://github.com/aaronsgiles/ymfm/pull/97)).
+  - Apply YM2151 and YM2164 DT2 to key scaling and detune
+    ([aaronsgiles/ymfm#101](https://github.com/aaronsgiles/ymfm/pull/101)).
+- Load an optional `yrw801.rom` for YMF278B software playback from beside the
+  track or the working directory.
+
 ## v1.3.0
 
 - Show third-party notices as Markdown in the settings window.
