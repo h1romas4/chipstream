@@ -4154,6 +4154,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ymf278b_rom_requires_a_chip_and_pre_render_setup() {
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        builder.add_vgm_command(WaitSamples(128));
+        let data: Vec<u8> = builder.finalize().try_into().unwrap();
+        let mut sequencer = Sequencer::new(ChipSong::vgm(data).0).unwrap();
+        let mut access = SequencerAccess::new(&mut sequencer, false, 0);
+        assert!(access.set_ymf278b_rom(Instance::Primary, &[]).is_err());
+        assert!(access.set_ymf278b_rom(Instance::Secondary, &[1]).is_err());
+        access.set_ymf278b_rom(Instance::Primary, &[1]).unwrap();
+        let mut started = SequencerAccess::new(&mut sequencer, true, 0);
+        assert!(started.set_ymf278b_rom(Instance::Primary, &[1]).is_err());
+    }
+
     #[cfg(feature = "mdx")]
     #[test]
     fn ym2608_rhythm_rom_rejects_non_vgm_songs() {

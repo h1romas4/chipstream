@@ -47,6 +47,7 @@ const SEEK_CHECKPOINT_COUNT: usize = 3;
 #[cfg(test)]
 const FADEOUT_SAMPLES: u32 = 2 * 44_100;
 const YM2608_RHYTHM_ROM: &str = "ym2608_adpcm_rom.bin";
+const YMF278B_ROM: &str = "yrw801.rom";
 
 fn validate_folder_volume_gain(gain: f32) -> Result<()> {
     if !gain.is_finite()
@@ -2136,6 +2137,7 @@ impl Sequencer {
                     routes,
                     configured_rom,
                 )?;
+                Self::configure_ymf278b_rom(&mut sequencer, path, directory, routes)?;
             }
             Ok(Self::S98(sequencer))
         } else if track_format(path) == "XGM" {
@@ -2170,6 +2172,7 @@ impl Sequencer {
                     routes,
                     configured_rom,
                 )?;
+                Self::configure_ymf278b_rom(&mut sequencer, path, directory, routes)?;
             }
             Ok(Self::Vgm(sequencer))
         }
@@ -2241,6 +2244,64 @@ impl Sequencer {
                             "configure YM2608 {instance:?} rhythm ROM {}",
                             path.display()
                         )
+                    })?;
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn configure_ymf278b_rom(
+        sequencer: &mut VgmSequencer<'_>,
+        track: &Path,
+        directory: &Path,
+        routes: &[chipstream_ndsif::NdsifRoute],
+    ) -> Result<()> {
+        let instances: Vec<_> = sequencer
+            .chip_instances()
+            .filter_map(|(chip, instance)| {
+                (chip == Chip::Ymf278b
+                    && !routes
+                        .iter()
+                        .any(|route| route.chip == chip && route.source == instance))
+                .then_some(instance)
+            })
+            .collect();
+        if instances.is_empty() {
+            return Ok(());
+        }
+        for path in [
+            track.with_file_name(YMF278B_ROM),
+            directory.join(YMF278B_ROM),
+        ] {
+            match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => bail!("YMF278B ROM is not a file: {}", path.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("inspect YMF278B ROM {}", path.display()));
+                }
+            }
+            let file = std::fs::File::open(&path)
+                .with_context(|| format!("open YMF278B ROM {}", path.display()))?;
+            if !file
+                .metadata()
+                .with_context(|| format!("inspect YMF278B ROM {}", path.display()))?
+                .is_file()
+            {
+                bail!("YMF278B ROM is not a file: {}", path.display());
+            }
+            let data = read_bounded(file)
+                .with_context(|| format!("read YMF278B ROM {}", path.display()))?;
+            if data.is_empty() {
+                bail!("YMF278B ROM is empty: {}", path.display());
+            }
+            for instance in instances {
+                sequencer
+                    .set_ymf278b_rom(instance, &data)
+                    .with_context(|| {
+                        format!("configure YMF278B {instance:?} ROM {}", path.display())
                     })?;
             }
             break;
@@ -5595,6 +5656,67 @@ mod tests {
             output.extend_from_slice(block.frames());
         }
         output
+    }
+
+    #[test]
+    fn ymf278b_rom_is_loaded_from_song_directory_then_working_directory() {
+        use soundlog::chip::Ymf278bSpec;
+        use soundlog::vgm::{VgmBuilder, command::WaitSamples};
+
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        let working = dir.path().join("working");
+        std::fs::create_dir(&music).unwrap();
+        std::fs::create_dir(&working).unwrap();
+        let track = music.join("track.vgm");
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        for (port, register, value) in [
+            (1, 0x05, 0x03),
+            (2, 0xf9, 0x00),
+            (2, 0x08, 0x00),
+            (2, 0x20, 0x00),
+            (2, 0x38, 0x00),
+            (2, 0x50, 0x01),
+            (2, 0x68, 0x80),
+        ] {
+            builder.add_chip_write(
+                Instance::Primary,
+                Ymf278bSpec {
+                    port,
+                    register,
+                    value,
+                },
+            );
+            builder.add_vgm_command(WaitSamples(4));
+        }
+        builder.add_vgm_command(WaitSamples(4410));
+        std::fs::write(&track, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+
+        let absent = rhythm_audio(&track, &working, &[]);
+        let mut rom = vec![0; 512];
+        rom[..12].copy_from_slice(&[0, 1, 0, 0, 0, 0xff, 0x80, 0, 0xf0, 0, 0xf0, 0]);
+        for (i, sample) in rom[256..384].iter_mut().enumerate() {
+            *sample = if i % 32 < 16 { 0x70 } else { 0x90 };
+        }
+        std::fs::write(working.join(YMF278B_ROM), &rom).unwrap();
+        let loaded = rhythm_audio(&track, &working, &[]);
+        assert_ne!(absent, loaded);
+        assert!(loaded.iter().flatten().any(|sample| sample.abs() > 0.001));
+        std::fs::write(music.join(YMF278B_ROM), []).unwrap();
+        let error = Sequencer::for_playback(
+            &track,
+            44_100,
+            false,
+            ChipFactoryRegistry::new(),
+            &working,
+            &[],
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("YMF278B ROM is empty"));
+        std::fs::write(music.join(YMF278B_ROM), &rom).unwrap();
+        assert_eq!(rhythm_audio(&track, &working, &[]), loaded);
     }
 
     #[test]

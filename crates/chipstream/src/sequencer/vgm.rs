@@ -510,7 +510,7 @@ impl From<AudioError> for VgmSequencerError {
     }
 }
 
-/// ROM contents and write overlays shared by voices using the same memory.
+/// Chip ROM, RAM, and write overlays shared by voices using the same memory.
 #[derive(Clone, Default)]
 struct Memory {
     /// ADPCM-A sample ROM.
@@ -519,11 +519,69 @@ struct Memory {
     adpcm_b: Vec<u8>,
     /// PCM sample ROM.
     pcm: Vec<u8>,
+    /// YMF278B RAM and memory mode, separate from its PCM ROM.
+    ymf278b: Option<Ymf278bMemory>,
     /// Writes indexed by memory class and address.
     writes: HashMap<(u8, u32), u8>,
 }
 
+/// YMF278B PCM RAM and register-controlled mapping state.
+#[derive(Clone, Default)]
+struct Ymf278bMemory {
+    /// Contents of the declared PCM RAM.
+    ram: Vec<u8>,
+    /// Whether a VGM RAM block has declared the RAM size.
+    ram_declared: bool,
+    /// Whether the NEW2 bit enables PCM register writes.
+    pcm_enabled: bool,
+    /// Whether RAM is mapped in 128 KiB banks instead of 512 KiB banks.
+    ram_128k_bank_mode: bool,
+}
+
 impl Memory {
+    /// Read a byte from chip ROM, RAM, or a write overlay.
+    fn read(&self, access: AccessClass, address: u32) -> u8 {
+        if self.ymf278b.is_some() && access == AccessClass::Pcm {
+            let address = address & 0x3f_ffff;
+            if let Some(value) = self.pcm.get(address as usize) {
+                return *value;
+            }
+            // Preserve direct PCM writes when the VGM supplies no RAM size.
+            if !self.ymf278b.as_ref().expect("YMF278B memory").ram_declared {
+                return self.writes.get(&(2, address)).copied().unwrap_or(0);
+            }
+            return self
+                .ymf278b_ram_address(address)
+                .and_then(|offset| self.ymf278b.as_ref()?.ram.get(offset))
+                .copied()
+                .unwrap_or(0xff);
+        }
+        Self::key(access)
+            .and_then(|key| self.writes.get(&(key, address)))
+            .or_else(|| self.get(access).and_then(|data| data.get(address as usize)))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Write a byte to chip RAM or a write overlay.
+    fn write(&mut self, access: AccessClass, address: u32, value: u8) {
+        if self.ymf278b.is_some() && access == AccessClass::Pcm {
+            let address = address & 0x3f_ffff;
+            if (address as usize) < self.pcm.len() {
+                return;
+            }
+            if !self.ymf278b.as_ref().expect("YMF278B memory").ram_declared {
+                self.writes.insert((2, address), value);
+                return;
+            }
+            if let Some(offset) = self.ymf278b_ram_address(address) {
+                self.ymf278b.as_mut().expect("YMF278B memory").ram[offset] = value;
+            }
+        } else if let Some(key) = Self::key(access) {
+            self.writes.insert((key, address), value);
+        }
+    }
+
     /// Map supported external-memory classes to write-overlay keys.
     fn key(access: AccessClass) -> Option<u8> {
         match access {
@@ -551,6 +609,29 @@ impl Memory {
             AccessClass::Pcm => Some(&mut self.pcm),
             _ => None,
         }
+    }
+
+    /// Map a YMF278B PCM address to an allocated RAM offset.
+    fn ymf278b_ram_address(&self, address: u32) -> Option<usize> {
+        let ymf = self.ymf278b.as_ref()?;
+        let address = (address & 0x3f_ffff) as usize;
+        let mut address = address.checked_sub(self.pcm.len())?;
+        if ymf.ram_128k_bank_mode {
+            if address & 0x18_0000 != 0x18_0000 {
+                return None;
+            }
+            address &= !0x18_0000;
+            match address & 0x06_0000 {
+                0x02_0000 if ymf.ram.len() != 256 * 1024 => address |= 0x08_0000,
+                0x04_0000 => address |= 0x10_0000,
+                0x06_0000 => address |= 0x18_0000,
+                _ => {}
+            }
+        }
+        if ymf.ram.len() == 640 * 1024 && address & 0x08_0000 != 0 {
+            address &= !0x06_0000;
+        }
+        (address < ymf.ram.len()).then_some(address)
     }
 }
 
@@ -765,6 +846,15 @@ impl Voice {
         let write = context
             .callbacks
             .filter_write(self.instance, write, sample_frame);
+        if let ChipRegisterWrite::Ymf278b(spec) = &write
+            && let Some(memory) = self.memory.borrow_mut().ymf278b.as_mut()
+        {
+            if spec.port == 1 && spec.register == 5 {
+                memory.pcm_enabled = spec.value & 2 != 0;
+            } else if spec.port == 2 && spec.register == 2 && memory.pcm_enabled {
+                memory.ram_128k_bank_mode = spec.value & 2 != 0;
+            }
+        }
         let rf5c_bank = match &write {
             ChipRegisterWrite::Rf5c68U8(spec) if spec.offset == 7 && spec.value & 0x40 == 0 => {
                 Some(usize::from(spec.value & 15) << 12)
@@ -1659,7 +1749,10 @@ impl<'a> VgmSequencer<'a> {
         } else {
             clock
         };
-        let memory = Rc::new(RefCell::new(Memory::default()));
+        let memory = Rc::new(RefCell::new(Memory {
+            ymf278b: (chip == Chip::Ymf278b).then(Ymf278bMemory::default),
+            ..Memory::default()
+        }));
         let factory_config = ChipFactoryConfig::new(
             chip.clone(),
             instance,
@@ -1878,23 +1971,12 @@ impl<'a> VgmSequencer<'a> {
             let shared = Rc::clone(&memory);
             let handler = InterfaceHandler {
                 ymfm_external_read: Some(Box::new(move |access, address| {
-                    let memory = shared.borrow();
-                    Memory::key(access)
-                        .and_then(|key| memory.writes.get(&(key, address)))
-                        .or_else(|| {
-                            memory
-                                .get(access)
-                                .and_then(|data| data.get(address as usize))
-                        })
-                        .copied()
-                        .unwrap_or(0)
+                    shared.borrow().read(access, address)
                 })),
                 ymfm_external_write: Some(Box::new({
                     let shared = Rc::clone(&memory);
                     move |access, address, value| {
-                        if let Some(key) = Memory::key(access) {
-                            shared.borrow_mut().writes.insert((key, address), value);
-                        }
+                        shared.borrow_mut().write(access, address, value);
                     }
                 })),
                 ..Default::default()
@@ -2906,6 +2988,33 @@ impl<'a> VgmSequencer<'a> {
         let mut memory = voice.memory.borrow_mut();
         memory.adpcm_a = data.to_vec();
         memory.writes.retain(|(kind, _), _| *kind != 0);
+        Ok(())
+    }
+
+    /// Supply an external YMF278B PCM ROM before rendering.
+    ///
+    /// The caller decides whether an external ROM is needed. VGM ROM blocks
+    /// are applied as they are encountered and can replace these contents.
+    /// VGM RAM blocks are mapped separately according to their declared size
+    /// and the chip's memory mode. Without a RAM block, direct PCM writes
+    /// outside the ROM retain their existing sparse-address behavior.
+    pub fn set_ymf278b_rom(
+        &mut self,
+        instance: Instance,
+        data: &[u8],
+    ) -> Result<(), VgmSequencerError> {
+        if data.len() > MAX_ROM_BYTES {
+            return Err(VgmSequencerError::RomTooLarge);
+        }
+        let voice = self
+            .voices
+            .iter_mut()
+            .find(|voice| voice.chip == Chip::Ymf278b && voice.instance == instance)
+            .ok_or(VgmSequencerError::ChipNotFound {
+                chip: Chip::Ymf278b,
+                instance,
+            })?;
+        voice.memory.borrow_mut().pcm = data.to_vec();
         Ok(())
     }
 
@@ -3989,6 +4098,7 @@ impl<'a> VgmSequencer<'a> {
         else {
             return Self::missing_write_target(self.strict_chip_writes, chip, instance);
         };
+        let data_type = block.data_type;
         let DataBlockType::RomRamDump(dump) =
             parse_data_block(block).map_err(|_| VgmSequencerError::InvalidRomBlock)?
         else {
@@ -4003,6 +4113,38 @@ impl<'a> VgmSequencer<'a> {
         }
         if end > MAX_ROM_BYTES || (chip == Chip::Qsound && dump.rom_size as usize > MAX_ROM_BYTES) {
             return Err(VgmSequencerError::RomTooLarge);
+        }
+        if chip == Chip::Ymf278b {
+            let size = dump.rom_size as usize;
+            if size > MAX_ROM_BYTES {
+                return Err(VgmSequencerError::RomTooLarge);
+            }
+            let mut memory = voice.memory.borrow_mut();
+            if data_type == 0x87 {
+                let pending = std::mem::take(&mut memory.writes);
+                let ymf = memory.ymf278b.as_mut().expect("YMF278B memory");
+                if ymf.ram.len() != size {
+                    ymf.ram = vec![0; size];
+                }
+                ymf.ram_declared = true;
+                for ((kind, address), value) in pending {
+                    if kind == 2 {
+                        memory.write(AccessClass::Pcm, address, value);
+                    } else {
+                        memory.writes.insert((kind, address), value);
+                    }
+                }
+            }
+            let target = if data_type == 0x84 {
+                &mut memory.pcm
+            } else {
+                &mut memory.ymf278b.as_mut().expect("YMF278B memory").ram
+            };
+            if target.len() != size {
+                *target = vec![if data_type == 0x84 { 0xff } else { 0 }; size];
+            }
+            target[start..end].copy_from_slice(&dump.data);
+            return Ok(());
         }
         let Some(access) = access else {
             if chip == Chip::Qsound {
@@ -4035,6 +4177,202 @@ mod tests {
     use super::*;
     use soundlog::chip::Ym2151Spec;
     use soundlog::vgm::VgmBuilder;
+
+    #[test]
+    fn ymf278b_rom_and_ram_are_separate_and_follow_memory_mode() {
+        let mut memory = Memory {
+            pcm: vec![0x12; 0x20_0000],
+            ymf278b: Some(Ymf278bMemory {
+                ram: vec![0; 640 * 1024],
+                ram_declared: true,
+                pcm_enabled: false,
+                ram_128k_bank_mode: false,
+            }),
+            ..Memory::default()
+        };
+        memory.write(AccessClass::Pcm, 0, 0x34);
+        assert_eq!(memory.read(AccessClass::Pcm, 0), 0x12);
+        memory.write(AccessClass::Pcm, 0x28_0000, 0x56);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x2e_0000), 0x56);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x30_0000), 0xff);
+        memory.ymf278b.as_mut().unwrap().ram_128k_bank_mode = true;
+        assert_eq!(memory.read(AccessClass::Pcm, 0x20_0000), 0xff);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x3a_0000), 0x56);
+        memory.write(AccessClass::Pcm, 0x38_0001, 0x78);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x38_0001), 0x78);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x40_0000), 0x12);
+
+        memory.ymf278b.as_mut().unwrap().ram = vec![0; 256 * 1024];
+        memory.write(AccessClass::Pcm, 0x3a_0000, 0x9a);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x3a_0000), 0x9a);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x3c_0000), 0xff);
+    }
+
+    #[test]
+    fn ymf278b_blocks_preserve_external_rom_and_load_ram_separately() {
+        use soundlog::vgm::command::DataBlock;
+
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        builder.register_chip(Chip::Ymf278b, Instance::Secondary, 33_868_800);
+        let mut player =
+            VgmSequencer::new(builder.finalize(), 44_100, 256, Default::default()).unwrap();
+        player
+            .set_ymf278b_rom(Instance::Secondary, &[0x11; 16])
+            .unwrap();
+        player.voices[1]
+            .memory
+            .borrow_mut()
+            .write(AccessClass::Pcm, 17, 0x44);
+        let block = |data_type, size: u32, offset: u32, bytes: &[u8]| {
+            let mut data = size.to_le_bytes().to_vec();
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(bytes);
+            DataBlock {
+                marker: 0x66,
+                chip_instance: 1,
+                data_type,
+                size: data.len() as u32,
+                data,
+            }
+        };
+        player.load_block(block(0x87, 8, 0, &[0x55])).unwrap();
+        let voice = &player.voices[1];
+        assert_eq!(voice.memory.borrow().read(AccessClass::Pcm, 0), 0x11);
+        assert_eq!(voice.memory.borrow().read(AccessClass::Pcm, 16), 0x55);
+        assert_eq!(voice.memory.borrow().read(AccessClass::Pcm, 17), 0x44);
+        player.load_block(block(0x84, 16, 1, &[0x22])).unwrap();
+        let memory = player.voices[1].memory.borrow();
+        assert_eq!(memory.read(AccessClass::Pcm, 0), 0x11);
+        assert_eq!(memory.read(AccessClass::Pcm, 1), 0x22);
+        assert_eq!(memory.read(AccessClass::Pcm, 16), 0x55);
+        assert_eq!(
+            player.voices[0].memory.borrow().read(AccessClass::Pcm, 0),
+            0
+        );
+        drop(memory);
+        let checkpoint = player.checkpoint().unwrap();
+        player
+            .set_ymf278b_rom(Instance::Secondary, &[0x33; 16])
+            .unwrap();
+        player.load_block(block(0x87, 8, 0, &[0x66])).unwrap();
+        player.restore_checkpoint(&checkpoint).unwrap();
+        let memory = player.voices[1].memory.borrow();
+        assert_eq!(memory.read(AccessClass::Pcm, 0), 0x11);
+        assert_eq!(memory.read(AccessClass::Pcm, 1), 0x22);
+        assert_eq!(memory.read(AccessClass::Pcm, 16), 0x55);
+        drop(memory);
+        player.load_block(block(0x84, 32, 31, &[0x77])).unwrap();
+        let memory = player.voices[1].memory.borrow();
+        assert_eq!(memory.read(AccessClass::Pcm, 0), 0xff);
+        assert_eq!(memory.read(AccessClass::Pcm, 31), 0x77);
+        assert_eq!(memory.read(AccessClass::Pcm, 32), 0x55);
+    }
+
+    #[test]
+    fn ymf278b_memory_mode_follows_pcm_register_writes() {
+        use soundlog::chip::Ymf278bSpec;
+        use soundlog::vgm::command::WaitSamples;
+
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        builder.add_chip_write(
+            Instance::Primary,
+            Ymf278bSpec {
+                port: 2,
+                register: 2,
+                value: 2,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(256));
+        builder.add_chip_write(
+            Instance::Primary,
+            Ymf278bSpec {
+                port: 1,
+                register: 5,
+                value: 3,
+            },
+        );
+        builder.add_chip_write(
+            Instance::Primary,
+            Ymf278bSpec {
+                port: 2,
+                register: 2,
+                value: 2,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(256));
+        let mut player =
+            VgmSequencer::new(builder.finalize(), 44_100, 128, Default::default()).unwrap();
+        player.render().unwrap();
+        assert!(
+            !player.voices[0]
+                .memory
+                .borrow()
+                .ymf278b
+                .as_ref()
+                .unwrap()
+                .ram_128k_bank_mode
+        );
+        while player.render().unwrap().is_some() {}
+        assert!(
+            player.voices[0]
+                .memory
+                .borrow()
+                .ymf278b
+                .as_ref()
+                .unwrap()
+                .ram_128k_bank_mode
+        );
+    }
+
+    #[test]
+    fn ymf278b_pcm_data_port_writes_ram_without_changing_rom() {
+        use soundlog::chip::Ymf278bSpec;
+        use soundlog::vgm::command::{DataBlock, WaitSamples};
+
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        for (port, register, value) in [
+            (1, 0x05, 0x03),
+            (2, 0x02, 0x01),
+            (2, 0x03, 0x20),
+            (2, 0x04, 0x00),
+            (2, 0x05, 0x00),
+            (2, 0x06, 0x77),
+        ] {
+            builder.add_chip_write(
+                Instance::Primary,
+                Ymf278bSpec {
+                    port,
+                    register,
+                    value,
+                },
+            );
+            builder.add_vgm_command(WaitSamples(4));
+        }
+        builder.add_vgm_command(WaitSamples(256));
+        let mut player =
+            VgmSequencer::new(builder.finalize(), 44_100, 256, Default::default()).unwrap();
+        player
+            .set_ymf278b_rom(Instance::Primary, &vec![0x11; 0x20_0000])
+            .unwrap();
+        let mut data = 0x8_0000_u32.to_le_bytes().to_vec();
+        data.extend_from_slice(&0_u32.to_le_bytes());
+        player
+            .load_block(DataBlock {
+                marker: 0x66,
+                chip_instance: 0,
+                data_type: 0x87,
+                size: data.len() as u32,
+                data,
+            })
+            .unwrap();
+        while player.render().unwrap().is_some() {}
+        let memory = player.voices[0].memory.borrow();
+        assert_eq!(memory.read(AccessClass::Pcm, 0), 0x11);
+        assert_eq!(memory.read(AccessClass::Pcm, 0x20_0000), 0x77);
+    }
 
     #[test]
     fn fade_waits_for_buffered_frames_and_continues_across_blocks() {

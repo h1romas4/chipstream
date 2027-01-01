@@ -293,6 +293,11 @@ For VGM songs using YM2608 rhythm instruments, supply the unbundled ROM with
 `schedule_configured` setup callback, before rendering starts. Configure each
 YM2608 instance separately; the ROM is not distributed with this crate.
 
+For VGM songs requiring external YMF278B samples, provide an unbundled ROM
+using `SequencerAccess::set_ymf278b_rom` in the same setup callback. The caller
+is responsible for deciding whether the song needs it; embedded ROM blocks are
+applied during playback.
+
 ## Playback API
 
 The plugin inserts a [`Chipstream`] resource. [`play`](Chipstream::play)

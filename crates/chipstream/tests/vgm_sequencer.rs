@@ -5,7 +5,7 @@ use chipstream::sequencer::{
 use soundlog::chip::Okim6258Spec;
 #[cfg(feature = "sn76496")]
 use soundlog::chip::PsgSpec;
-use soundlog::chip::{Chip, Ym2608Spec, Ym2610Spec, Ym2612Spec};
+use soundlog::chip::{Chip, Ym2608Spec, Ym2610Spec, Ym2612Spec, Ymf278bSpec};
 use soundlog::vgm::command::{Instance, WaitSamples};
 use soundlog::vgm::{VgmBuilder, VgmDocument};
 
@@ -891,6 +891,46 @@ fn supplied_ym2608_rhythm_rom_reaches_the_chip() {
         audio
             .iter()
             .any(|frame| frame[0].abs() > 0.001 && frame[1].abs() > 0.001)
+    );
+}
+
+#[test]
+fn supplied_ymf278b_rom_reaches_the_chip() {
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+    for (port, register, value) in [
+        (1, 0x05, 0x03),
+        (2, 0xf9, 0x00),
+        (2, 0x08, 0x00),
+        (2, 0x20, 0x00),
+        (2, 0x38, 0x00),
+        (2, 0x50, 0x01),
+        (2, 0x68, 0x80),
+    ] {
+        builder.add_chip_write(
+            Instance::Primary,
+            Ymf278bSpec {
+                port,
+                register,
+                value,
+            },
+        );
+        builder.add_vgm_command(WaitSamples(4));
+    }
+    builder.add_vgm_command(WaitSamples(4410));
+    let document = builder.finalize();
+    let mut rom = vec![0; 512];
+    rom[..12].copy_from_slice(&[0, 1, 0, 0, 0, 0xff, 0x80, 0, 0xf0, 0, 0xf0, 0]);
+    for (i, sample) in rom[256..384].iter_mut().enumerate() {
+        *sample = if i % 32 < 16 { 0x70 } else { 0x90 };
+    }
+    let mut player = VgmSequencer::new(document, 44_100, 256, Default::default()).unwrap();
+    player.set_ymf278b_rom(Instance::Primary, &rom).unwrap();
+    assert!(
+        render_all(&mut player)
+            .iter()
+            .flatten()
+            .any(|sample| sample.abs() > 0.001)
     );
 }
 
