@@ -96,6 +96,7 @@ pub fn measure_generator_duration_frames(
 /// `options.playback.loop_count` is `None`, a VGM that reaches a loop point is
 /// unbounded; one without a loop point is measured to its natural end. A scan
 /// that reaches its limit or exceeds `u32::MAX` output frames is unknown.
+/// External ROM options do not affect the scan and are not validated.
 pub fn measure_vgm_duration_frames(
     data: &[u8],
     output_rate: u32,
@@ -208,6 +209,7 @@ pub fn measure_xgm_duration_frames(
 ///
 /// Infinite playback or a scan that exceeds the budget can return
 /// [`PlaybackDuration::Unknown`]. Generator errors are returned explicitly.
+/// External ROM options do not affect the scan and are not validated.
 #[cfg(feature = "s98")]
 pub fn measure_s98_duration_frames(
     document: S98Document,
@@ -447,7 +449,8 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut player = VgmSequencer::from_vgm(bytes.clone(), 48_000, 512, options).unwrap();
+        let mut player =
+            VgmSequencer::from_vgm(bytes.clone(), 48_000, 512, options.clone()).unwrap();
         let rendered = rendered_frames(|| player.render());
 
         assert_eq!(
@@ -485,7 +488,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut player =
-                    VgmSequencer::from_vgm(bytes.clone(), 44_100, 128, options).unwrap();
+                    VgmSequencer::from_vgm(bytes.clone(), 44_100, 128, options.clone()).unwrap();
                 let rendered = rendered_frames(|| player.render());
                 if fadeout.is_none() {
                     assert_eq!(rendered, expected);
@@ -628,7 +631,8 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut player = VgmSequencer::from_vgm(bytes.clone(), 48_000, 512, options).unwrap();
+        let mut player =
+            VgmSequencer::from_vgm(bytes.clone(), 48_000, 512, options.clone()).unwrap();
         let rendered = rendered_frames(|| player.render());
         assert_eq!(
             measure_vgm_duration_frames(&bytes, 48_000, options).unwrap(),

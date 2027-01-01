@@ -93,48 +93,6 @@ impl SequencerAccess<'_> {
         }
     }
 
-    /// Supply the unbundled YM2608 rhythm ROM for a VGM chip before rendering.
-    ///
-    /// Returns an error for an empty ROM, an absent chip, a non-VGM song, or
-    /// an operation performed after rendering has started.
-    pub fn set_ym2608_rhythm_rom(
-        &mut self,
-        instance: Instance,
-        data: &[u8],
-    ) -> SequencerOperationResult {
-        if self.started {
-            return Err(SequencerAlreadyStarted.into());
-        }
-        if data.is_empty() {
-            return Err("YM2608 rhythm ROM is empty".into());
-        }
-        match self.sequencer_mut() {
-            Sequencer::Vgm(player) => player.set_ym2608_rhythm_rom(instance, data)?,
-            #[cfg(any(feature = "mdx", feature = "xgm", feature = "s98"))]
-            _ => return Err("YM2608 rhythm ROM is supported only for VGM songs".into()),
-        }
-        Ok(())
-    }
-
-    /// Supply an external YMF278B ROM for a VGM chip before rendering.
-    ///
-    /// The caller is responsible for deciding whether the song needs the ROM.
-    /// VGM ROM blocks may replace its contents during playback.
-    pub fn set_ymf278b_rom(&mut self, instance: Instance, data: &[u8]) -> SequencerOperationResult {
-        if self.started {
-            return Err(SequencerAlreadyStarted.into());
-        }
-        if data.is_empty() {
-            return Err("YMF278B ROM is empty".into());
-        }
-        match self.sequencer_mut() {
-            Sequencer::Vgm(player) => player.set_ymf278b_rom(instance, data)?,
-            #[cfg(any(feature = "mdx", feature = "xgm", feature = "s98"))]
-            _ => return Err("YMF278B ROM is supported only for VGM songs".into()),
-        }
-        Ok(())
-    }
-
     /// Install or clear the channel-mute write stage.
     ///
     /// Write-based muting affects later writes, not already rendered audio or

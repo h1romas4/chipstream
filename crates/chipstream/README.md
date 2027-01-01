@@ -61,6 +61,12 @@ Backends with addressable sample memory accept ROM and RAM writes separately
 through [`SoundChip::write_rom`](chip::SoundChip::write_rom) and
 [`SoundChip::write_ram`](chip::SoundChip::write_ram).
 
+External ROMs are supplied as `ExternalRom` entries in
+`VgmSequencerOptions`, `S98SequencerOptions`, or `GeneratorConfig` before
+construction. Each entry identifies a ROM kind and chip instance. ROM files
+are not bundled or automatically discovered. VGM ROM blocks are not scanned
+in advance and can replace the supplied contents during playback.
+
 ## Cargo features
 
 YMFM chips are always available; optional features are disabled by default.

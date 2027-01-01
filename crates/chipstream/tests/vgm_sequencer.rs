@@ -54,16 +54,16 @@ fn construction_options_apply_to_all_file_and_document_paths() {
             ..Default::default()
         };
         let mut players = [
-            VgmSequencer::from_vgm(bytes.as_slice(), 44_100, 64, options).unwrap(),
+            VgmSequencer::from_vgm(bytes.as_slice(), 44_100, 64, options.clone()).unwrap(),
             VgmSequencer::from_vgm_with_factories(
                 bytes.as_slice(),
                 44_100,
                 64,
-                options,
+                options.clone(),
                 ChipFactoryRegistry::new(),
             )
             .unwrap(),
-            VgmSequencer::new(document.clone(), 44_100, 64, options).unwrap(),
+            VgmSequencer::new(document.clone(), 44_100, 64, options.clone()).unwrap(),
             VgmSequencer::new_with_factories(
                 document.clone(),
                 44_100,
@@ -98,15 +98,15 @@ fn construction_options_reject_fadeout_overflow() {
         ..Default::default()
     };
     for result in [
-        VgmSequencer::from_vgm(bytes.as_slice(), 44_100, 64, options),
+        VgmSequencer::from_vgm(bytes.as_slice(), 44_100, 64, options.clone()),
         VgmSequencer::from_vgm_with_factories(
             bytes.as_slice(),
             44_100,
             64,
-            options,
+            options.clone(),
             ChipFactoryRegistry::new(),
         ),
-        VgmSequencer::new(document.clone(), 44_100, 64, options),
+        VgmSequencer::new(document.clone(), 44_100, 64, options.clone()),
         VgmSequencer::new_with_factories(document, 44_100, 64, options, ChipFactoryRegistry::new()),
     ] {
         assert!(matches!(result, Err(VgmSequencerError::DurationOverflow)));
@@ -825,7 +825,7 @@ fn streamed_dual_oki_matches_document_with_loop_and_extra_header() {
         },
         ..Default::default()
     };
-    let mut streamed = VgmSequencer::from_vgm(bytes, 48_000, 73, options).unwrap();
+    let mut streamed = VgmSequencer::from_vgm(bytes, 48_000, 73, options.clone()).unwrap();
     let mut parsed = VgmSequencer::new(document, 48_000, 257, options).unwrap();
     let actual = render_all(&mut streamed);
     assert!(actual.iter().flatten().any(|sample| sample.abs() > 0.001));
@@ -881,11 +881,20 @@ fn supplied_ym2608_rhythm_rom_reaches_the_chip() {
         );
     }
     builder.add_vgm_command(WaitSamples(4410));
-    let mut player =
-        VgmSequencer::new(builder.finalize(), 44_100, 256, Default::default()).unwrap();
-    player
-        .set_ym2608_rhythm_rom(Instance::Primary, &[0x77; 8192])
-        .unwrap();
+    let mut player = VgmSequencer::new(
+        builder.finalize(),
+        44_100,
+        256,
+        VgmSequencerOptions {
+            external_roms: vec![chipstream::sequencer::ExternalRom {
+                kind: chipstream::sequencer::ExternalRomKind::Ym2608Rhythm,
+                instance: Instance::Primary,
+                data: std::sync::Arc::from([0x77; 8192]),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let audio = render_all(&mut player);
     assert!(
         audio
@@ -924,8 +933,20 @@ fn supplied_ymf278b_rom_reaches_the_chip() {
     for (i, sample) in rom[256..384].iter_mut().enumerate() {
         *sample = if i % 32 < 16 { 0x70 } else { 0x90 };
     }
-    let mut player = VgmSequencer::new(document, 44_100, 256, Default::default()).unwrap();
-    player.set_ymf278b_rom(Instance::Primary, &rom).unwrap();
+    let mut player = VgmSequencer::new(
+        document,
+        44_100,
+        256,
+        VgmSequencerOptions {
+            external_roms: vec![chipstream::sequencer::ExternalRom {
+                kind: chipstream::sequencer::ExternalRomKind::Ymf278bPcm,
+                instance: Instance::Primary,
+                data: rom.into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(
         render_all(&mut player)
             .iter()

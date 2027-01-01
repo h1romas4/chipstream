@@ -201,10 +201,16 @@ fn pwm_compatibility_option_applies_to_all_vgm_constructors_and_checkpoints() {
         ..Default::default()
     };
     let mut players = [
-        VgmSequencer::new(document.clone(), 44_100, 64, options).unwrap(),
-        VgmSequencer::new_with_factories(document, 44_100, 64, options, ChipFactoryRegistry::new())
-            .unwrap(),
-        VgmSequencer::from_vgm(bytes.clone(), 44_100, 64, options).unwrap(),
+        VgmSequencer::new(document.clone(), 44_100, 64, options.clone()).unwrap(),
+        VgmSequencer::new_with_factories(
+            document,
+            44_100,
+            64,
+            options.clone(),
+            ChipFactoryRegistry::new(),
+        )
+        .unwrap(),
+        VgmSequencer::from_vgm(bytes.clone(), 44_100, 64, options.clone()).unwrap(),
         VgmSequencer::from_vgm_with_factories(
             bytes,
             44_100,

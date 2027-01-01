@@ -10,10 +10,10 @@ use soundlog::vgm::{VgmCommandGenerator, VgmStream};
 use super::factory::ChipFactoryRegistry;
 use super::vgm::config::ChipConfiguration;
 use super::vgm::{FadeMarker, StreamFactory};
-use super::{PlaybackOptions, VgmSequencer, VgmSequencerError};
+use super::{ExternalRom, PlaybackOptions, VgmSequencer, VgmSequencerError};
 
 /// Loop, fade, and resource limits for S98 playback.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct S98SequencerOptions {
     /// Loop count and fade duration.
     pub playback: PlaybackOptions,
@@ -22,6 +22,8 @@ pub struct S98SequencerOptions {
     pub max_duration: Option<Duration>,
     /// Source-command work budget, replenished by elapsed playback time.
     pub work_limits: Option<StreamWorkLimits>,
+    /// Optional external chip ROMs, installed before the first command.
+    pub external_roms: Vec<ExternalRom>,
 }
 
 impl Default for S98SequencerOptions {
@@ -31,6 +33,7 @@ impl Default for S98SequencerOptions {
             playback: PlaybackOptions::default(),
             max_duration: defaults.max_duration,
             work_limits: defaults.work_limits,
+            external_roms: Vec::new(),
         }
     }
 }
@@ -128,7 +131,7 @@ impl<'a> S98Sequencer<'a> {
     ) -> Result<Self, VgmSequencerError> {
         let fade = super::options::fadeout_samples(options.playback.fadeout)?
             .filter(|samples| *samples != 0);
-        let generator_options = options.into();
+        let generator_options = options.clone().into();
         let mark_loop = fade.is_some() && options.playback.loop_count.is_some();
         let replay_document = document.clone();
         let (generator, marker, header): (Box<dyn VgmCommandGenerator>, _, _) = if mark_loop {
@@ -155,6 +158,7 @@ impl<'a> S98Sequencer<'a> {
             chunk_frames,
             factories,
         )?;
+        player.apply_external_roms(&options.external_roms)?;
         player.configure_fadeout(fade, marker)?;
         Ok(Self { player })
     }

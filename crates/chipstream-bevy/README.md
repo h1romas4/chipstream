@@ -288,15 +288,27 @@ With MDX's default `Through` ADPCM mode, embedded fadeout does not attenuate
 legacy ADPCM; use `Resample` or `Lpf` to fade it. [`play_repeating`](Chipstream::play_repeating)
 restarts a finished song, but is separate from embedded looping and fadeout.
 
-For VGM songs using YM2608 rhythm instruments, supply the unbundled ROM with
-[`SequencerAccess::set_ym2608_rhythm_rom`] in a `play_configured` or
-`schedule_configured` setup callback, before rendering starts. Configure each
-YM2608 instance separately; the ROM is not distributed with this crate.
+For VGM or S98 songs, supply unbundled YM2608 rhythm ROM or YMF278B PCM ROM
+bytes using `external_roms` in the corresponding sequencer options passed to
+`ChipSong::vgm_with_options` or `ChipSong::s98_with_options`. Specify the ROM
+kind and each target chip instance. Embedded VGM ROM blocks can replace the
+initial contents during playback.
 
-For VGM songs requiring external YMF278B samples, provide an unbundled ROM
-using `SequencerAccess::set_ymf278b_rom` in the same setup callback. The caller
-is responsible for deciding whether the song needs it; embedded ROM blocks are
-applied during playback.
+```rust
+use chipstream_bevy::{ChipSong, ExternalRom, ExternalRomKind, Instance, VgmSequencerOptions};
+
+fn vgm_song_with_rom(vgm: Vec<u8>, rom: Vec<u8>) -> ChipSong {
+    let options = VgmSequencerOptions {
+        external_roms: vec![ExternalRom {
+            kind: ExternalRomKind::Ymf278bPcm,
+            instance: Instance::Primary,
+            data: rom.into(),
+        }],
+        ..Default::default()
+    };
+    ChipSong::vgm_with_options(vgm, options)
+}
+```
 
 ## Playback API
 

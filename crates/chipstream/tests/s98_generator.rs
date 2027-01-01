@@ -1,6 +1,6 @@
 use chipstream::sequencer::{
-    GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits, VgmSequencer,
-    execution_event_channel,
+    ExternalRom, ExternalRomKind, GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits,
+    Instance, S98Sequencer, S98SequencerOptions, VgmSequencer, execution_event_channel,
 };
 use soundlog::s98::{
     S98Builder, S98Command, S98Header, S98LoopMarker, S98PlaybackOptions, S98Port, S98Version,
@@ -9,6 +9,7 @@ use soundlog::s98::{
 use soundlog::{ParseError, VgmCommand, VgmCommandGenerator};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -16,6 +17,74 @@ struct Bridge {
     generator: S98VgmGenerator,
     source_marker: S98LoopMarker,
     marker: GeneratorLoopMarker,
+}
+
+#[test]
+fn external_rom_is_applied_to_s98_and_both_generator_constructors() {
+    let mut header = S98Header::new(S98Version::V3);
+    header.timer_numerator = 1;
+    header.timer_denominator = 44_100;
+    let mut builder = S98Builder::new(header);
+    for (register, value) in [(0x11, 0x3f), (0x18, 0xdf), (0x10, 0x01)] {
+        builder.push(S98Command::Write {
+            device: 0,
+            port: S98Port::Normal,
+            register,
+            value,
+        });
+    }
+    builder.push(S98Command::Wait(4410));
+    let document = builder.finalize().unwrap();
+    let generator = S98VgmGenerator::new(document.clone(), Default::default()).unwrap();
+    let header = generator.vgm_header().clone();
+    let rom = ExternalRom {
+        kind: ExternalRomKind::Ym2608Rhythm,
+        instance: Instance::Primary,
+        data: Arc::from([0x77; 8192]),
+    };
+    let mut s98 = S98Sequencer::new(
+        document.clone(),
+        44_100,
+        256,
+        S98SequencerOptions {
+            external_roms: vec![rom.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let make_config = || GeneratorConfig {
+        header: header.clone(),
+        external_roms: vec![rom.clone()],
+        ..Default::default()
+    };
+    let mut single =
+        VgmSequencer::from_generator(Box::new(generator), make_config(), 44_100, 256).unwrap();
+    let mut factory = VgmSequencer::from_generator_factory(
+        move || {
+            Ok(Box::new(S98VgmGenerator::new(
+                document.clone(),
+                Default::default(),
+            )?))
+        },
+        make_config(),
+        44_100,
+        256,
+    )
+    .unwrap();
+    let checkpoint = factory.checkpoint().unwrap();
+    let first = factory.render().unwrap().unwrap().frames().to_vec();
+    factory.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(factory.render().unwrap().unwrap().frames(), first);
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
+    while let Some(block) = s98.render().unwrap() {
+        expected.extend_from_slice(block.frames());
+    }
+    while let Some(block) = single.render().unwrap() {
+        actual.extend_from_slice(block.frames());
+    }
+    assert!(expected.iter().flatten().any(|sample| sample.abs() > 0.001));
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -200,7 +269,8 @@ fn s98_sequencer_duration_fade_and_checkpoint_agree() {
             },
             ..Default::default()
         };
-        let measured = measure_s98_duration_frames(document.clone(), rate, options).unwrap();
+        let measured =
+            measure_s98_duration_frames(document.clone(), rate, options.clone()).unwrap();
         let mut player = S98Sequencer::new(document.clone(), rate, 257, options).unwrap();
         let initial = player.checkpoint().unwrap();
         let mut frames = 0;
@@ -272,17 +342,17 @@ fn s98_natural_end_and_tick_limit() {
         ..Default::default()
     };
     assert_eq!(
-        measure_s98_duration_frames(document.clone(), 44_100, options).unwrap(),
+        measure_s98_duration_frames(document.clone(), 44_100, options.clone()).unwrap(),
         PlaybackDuration::Finite(100)
     );
-    let mut player = S98Sequencer::new(document.clone(), 44_100, 64, options).unwrap();
+    let mut player = S98Sequencer::new(document.clone(), 44_100, 64, options.clone()).unwrap();
     while player.render().unwrap().is_some() {}
     assert_eq!(player.position_frames(), 100);
     let limited = S98SequencerOptions {
         max_duration: Some(Duration::from_millis(2)),
         ..options
     };
-    assert!(measure_s98_duration_frames(document.clone(), 44_100, limited).is_err());
+    assert!(measure_s98_duration_frames(document.clone(), 44_100, limited.clone()).is_err());
     let mut player = S98Sequencer::new(document, 44_100, 64, limited).unwrap();
     assert!(player.render().is_err());
 }

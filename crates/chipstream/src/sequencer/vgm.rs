@@ -252,6 +252,20 @@ pub enum VgmSequencerError {
     InvalidRomBlock,
     /// Chip memory exceeds the supported size.
     RomTooLarge,
+    /// An external ROM is empty.
+    EmptyExternalRom {
+        /// Target ROM kind.
+        kind: ExternalRomKind,
+        /// Target chip instance.
+        instance: Instance,
+    },
+    /// More than one external ROM targets the same memory and chip instance.
+    DuplicateExternalRom {
+        /// Target ROM kind.
+        kind: ExternalRomKind,
+        /// Target chip instance.
+        instance: Instance,
+    },
     /// The command stream ended without an end command.
     UnexpectedEnd,
     /// The sequencer cannot resume after a rendering or checkpoint restore error.
@@ -375,6 +389,12 @@ impl fmt::Display for VgmSequencerError {
             Self::UnsupportedOkiAdpcm => write!(f, "OKIM6258 3-bit ADPCM is not implemented"),
             Self::InvalidRomBlock => write!(f, "invalid VGM ROM/RAM block"),
             Self::RomTooLarge => write!(f, "VGM chip memory exceeds the supported size"),
+            Self::EmptyExternalRom { kind, instance } => {
+                write!(f, "external ROM is empty for {kind:?} {instance:?}")
+            }
+            Self::DuplicateExternalRom { kind, instance } => {
+                write!(f, "duplicate external ROM for {kind:?} {instance:?}")
+            }
             Self::UnexpectedEnd => write!(f, "VGM command stream ended without an end command"),
             Self::StreamFailed => write!(
                 f,
@@ -1254,7 +1274,7 @@ pub enum NativeOutput {
 /// Defaults to requesting one traversal with no fade and preserves the header
 /// loop settings, which can change the effective count. The PWM compatibility
 /// workaround is enabled by default. Generator sources handle their own looping.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VgmSequencerOptions {
     /// Loop count and fade duration.
     pub playback: super::PlaybackOptions,
@@ -1272,6 +1292,35 @@ pub struct VgmSequencerOptions {
     /// enable intentionally disabled PWM. Synthetic writes are reported through
     /// the event API before the triggering write at the same frame offset.
     pub pwm_compatibility: bool,
+    /// Optional external chip ROMs, installed before the first command.
+    pub external_roms: Vec<ExternalRom>,
+}
+
+/// Supported kinds of external chip ROM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExternalRomKind {
+    /// YM2608 internal rhythm instrument samples.
+    Ym2608Rhythm,
+    /// YMF278B PCM sample ROM.
+    Ymf278bPcm,
+}
+
+/// ROM bytes for one chip instance.
+///
+/// The application resolves and supplies the ROM. VGM data blocks may replace
+/// the initial contents during playback; no ROM-block pre-scan is performed.
+/// Each entry must identify a playable chip instance and have between 1 byte
+/// and 64 MiB of data. Duplicate kind/instance entries are rejected. ROM data
+/// is copied into sequencer-owned memory when the player is constructed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalRom {
+    /// Target chip memory.
+    pub kind: ExternalRomKind,
+    /// Target chip instance.
+    pub instance: Instance,
+    /// Nonempty ROM data.
+    pub data: Arc<[u8]>,
 }
 
 /// Finite limits for one sequencer render or seek step.
@@ -1335,6 +1384,7 @@ impl Default for VgmSequencerOptions {
             loop_base: None,
             loop_modifier: None,
             pwm_compatibility: true,
+            external_roms: Vec::new(),
         }
     }
 }
@@ -1451,6 +1501,8 @@ pub struct GeneratorConfig {
     pub fadeout: Option<Duration>,
     /// Resource limits for the generated VGM command stream.
     pub stream_limits: GeneratorStreamLimits,
+    /// Optional external chip ROMs, installed before the first command.
+    pub external_roms: Vec<ExternalRom>,
 }
 
 impl Default for GeneratorConfig {
@@ -1465,6 +1517,7 @@ impl Default for GeneratorConfig {
             loop_marker: None,
             fadeout: None,
             stream_limits: GeneratorStreamLimits::default(),
+            external_roms: Vec::new(),
         }
     }
 }
@@ -2384,6 +2437,7 @@ impl<'a> VgmSequencer<'a> {
             .then_some([PwmCompatibility::default(); 2]);
         player.strict_chip_writes = config.strict_chip_writes;
         config.stream_limits.apply(&mut player.stream);
+        player.apply_external_roms(&config.external_roms)?;
         player.configure_fadeout(fadeout, config.loop_marker.map(FadeMarker::Generator))?;
         Ok(player)
     }
@@ -2514,6 +2568,7 @@ impl<'a> VgmSequencer<'a> {
     }
 
     fn apply_options(&mut self, options: VgmSequencerOptions) -> Result<(), VgmSequencerError> {
+        self.apply_external_roms(&options.external_roms)?;
         let fadeout = super::options::fadeout_samples(options.playback.fadeout)?;
         self.configure_fadeout(fadeout, None)?;
         self.pwm_compatibility = options
@@ -2966,55 +3021,50 @@ impl<'a> VgmSequencer<'a> {
         Err(EffectError::EffectNotFound.into())
     }
 
-    /// Supply the unbundled YM2608 rhythm ROM before rendering.
-    ///
-    /// Without it, the internal rhythm instruments cannot play as intended.
-    pub fn set_ym2608_rhythm_rom(
+    pub(super) fn apply_external_roms(
         &mut self,
-        instance: Instance,
-        data: &[u8],
+        roms: &[ExternalRom],
     ) -> Result<(), VgmSequencerError> {
-        if data.len() > MAX_ROM_BYTES {
-            return Err(VgmSequencerError::RomTooLarge);
+        for (index, rom) in roms.iter().enumerate() {
+            if rom.data.is_empty() {
+                return Err(VgmSequencerError::EmptyExternalRom {
+                    kind: rom.kind,
+                    instance: rom.instance,
+                });
+            }
+            if rom.data.len() > MAX_ROM_BYTES {
+                return Err(VgmSequencerError::RomTooLarge);
+            }
+            if roms[..index]
+                .iter()
+                .any(|other| other.kind == rom.kind && other.instance == rom.instance)
+            {
+                return Err(VgmSequencerError::DuplicateExternalRom {
+                    kind: rom.kind,
+                    instance: rom.instance,
+                });
+            }
+            let chip = match rom.kind {
+                ExternalRomKind::Ym2608Rhythm => Chip::Ym2608,
+                ExternalRomKind::Ymf278bPcm => Chip::Ymf278b,
+            };
+            let voice = self
+                .voices
+                .iter_mut()
+                .find(|voice| voice.chip == chip && voice.instance == rom.instance)
+                .ok_or(VgmSequencerError::ChipNotFound {
+                    chip,
+                    instance: rom.instance,
+                })?;
+            let mut memory = voice.memory.borrow_mut();
+            match rom.kind {
+                ExternalRomKind::Ym2608Rhythm => {
+                    memory.adpcm_a = rom.data.to_vec();
+                    memory.writes.retain(|(kind, _), _| *kind != 0);
+                }
+                ExternalRomKind::Ymf278bPcm => memory.pcm = rom.data.to_vec(),
+            }
         }
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.chip == Chip::Ym2608 && voice.instance == instance)
-            .ok_or(VgmSequencerError::ChipNotFound {
-                chip: Chip::Ym2608,
-                instance,
-            })?;
-        let mut memory = voice.memory.borrow_mut();
-        memory.adpcm_a = data.to_vec();
-        memory.writes.retain(|(kind, _), _| *kind != 0);
-        Ok(())
-    }
-
-    /// Supply an external YMF278B PCM ROM before rendering.
-    ///
-    /// The caller decides whether an external ROM is needed. VGM ROM blocks
-    /// are applied as they are encountered and can replace these contents.
-    /// VGM RAM blocks are mapped separately according to their declared size
-    /// and the chip's memory mode. Without a RAM block, direct PCM writes
-    /// outside the ROM retain their existing sparse-address behavior.
-    pub fn set_ymf278b_rom(
-        &mut self,
-        instance: Instance,
-        data: &[u8],
-    ) -> Result<(), VgmSequencerError> {
-        if data.len() > MAX_ROM_BYTES {
-            return Err(VgmSequencerError::RomTooLarge);
-        }
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.chip == Chip::Ymf278b && voice.instance == instance)
-            .ok_or(VgmSequencerError::ChipNotFound {
-                chip: Chip::Ymf278b,
-                instance,
-            })?;
-        voice.memory.borrow_mut().pcm = data.to_vec();
         Ok(())
     }
 
@@ -4179,6 +4229,58 @@ mod tests {
     use soundlog::vgm::VgmBuilder;
 
     #[test]
+    fn external_rom_validation_rejects_empty_missing_duplicate_and_oversized() {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+        let document = builder.finalize();
+        let rom = |instance, data: Arc<[u8]>| ExternalRom {
+            kind: ExternalRomKind::Ymf278bPcm,
+            instance,
+            data,
+        };
+        let create = |external_roms| {
+            VgmSequencer::new(
+                document.clone(),
+                44_100,
+                256,
+                VgmSequencerOptions {
+                    external_roms,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(matches!(
+            create(vec![rom(Instance::Primary, Arc::from([]))]),
+            Err(VgmSequencerError::EmptyExternalRom {
+                kind: ExternalRomKind::Ymf278bPcm,
+                instance: Instance::Primary
+            })
+        ));
+        assert!(matches!(
+            create(vec![rom(Instance::Secondary, Arc::from([1]))]),
+            Err(VgmSequencerError::ChipNotFound {
+                chip: Chip::Ymf278b,
+                instance: Instance::Secondary
+            })
+        ));
+        let entry = rom(Instance::Primary, Arc::from([1]));
+        assert!(matches!(
+            create(vec![entry.clone(), entry]),
+            Err(VgmSequencerError::DuplicateExternalRom {
+                kind: ExternalRomKind::Ymf278bPcm,
+                instance: Instance::Primary
+            })
+        ));
+        assert!(matches!(
+            create(vec![rom(
+                Instance::Primary,
+                vec![1; MAX_ROM_BYTES + 1].into()
+            )]),
+            Err(VgmSequencerError::RomTooLarge)
+        ));
+    }
+
+    #[test]
     fn ymf278b_rom_and_ram_are_separate_and_follow_memory_mode() {
         let mut memory = Memory {
             pcm: vec![0x12; 0x20_0000],
@@ -4215,11 +4317,20 @@ mod tests {
         let mut builder = VgmBuilder::new();
         builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
         builder.register_chip(Chip::Ymf278b, Instance::Secondary, 33_868_800);
-        let mut player =
-            VgmSequencer::new(builder.finalize(), 44_100, 256, Default::default()).unwrap();
-        player
-            .set_ymf278b_rom(Instance::Secondary, &[0x11; 16])
-            .unwrap();
+        let mut player = VgmSequencer::new(
+            builder.finalize(),
+            44_100,
+            256,
+            VgmSequencerOptions {
+                external_roms: vec![ExternalRom {
+                    kind: ExternalRomKind::Ymf278bPcm,
+                    instance: Instance::Secondary,
+                    data: Arc::from([0x11; 16]),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
         player.voices[1]
             .memory
             .borrow_mut()
@@ -4252,9 +4363,7 @@ mod tests {
         );
         drop(memory);
         let checkpoint = player.checkpoint().unwrap();
-        player
-            .set_ymf278b_rom(Instance::Secondary, &[0x33; 16])
-            .unwrap();
+        player.load_block(block(0x84, 16, 0, &[0x33; 16])).unwrap();
         player.load_block(block(0x87, 8, 0, &[0x66])).unwrap();
         player.restore_checkpoint(&checkpoint).unwrap();
         let memory = player.voices[1].memory.borrow();
@@ -4352,11 +4461,20 @@ mod tests {
             builder.add_vgm_command(WaitSamples(4));
         }
         builder.add_vgm_command(WaitSamples(256));
-        let mut player =
-            VgmSequencer::new(builder.finalize(), 44_100, 256, Default::default()).unwrap();
-        player
-            .set_ymf278b_rom(Instance::Primary, &vec![0x11; 0x20_0000])
-            .unwrap();
+        let mut player = VgmSequencer::new(
+            builder.finalize(),
+            44_100,
+            256,
+            VgmSequencerOptions {
+                external_roms: vec![ExternalRom {
+                    kind: ExternalRomKind::Ymf278bPcm,
+                    instance: Instance::Primary,
+                    data: vec![0x11; 0x20_0000].into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let mut data = 0x8_0000_u32.to_le_bytes().to_vec();
         data.extend_from_slice(&0_u32.to_le_bytes());
         player

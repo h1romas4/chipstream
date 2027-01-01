@@ -2636,7 +2636,7 @@ mod tests {
             ..Default::default()
         };
         let mut actual =
-            Sequencer::new(ChipSong::vgm_with_options(data.clone(), options).0).unwrap();
+            Sequencer::new(ChipSong::vgm_with_options(data.clone(), options.clone()).0).unwrap();
         let mut expected = VgmSequencer::from_vgm(data, RATE, CHUNK, options).unwrap();
         let mut frames = 0;
         loop {
@@ -4096,9 +4096,19 @@ mod tests {
             for scheduled in [false, true] {
                 let mut mixer = Mixer::new().unwrap();
                 let id = SongChannel(0);
-                let data = ChipSong::vgm(data.clone()).0;
-                let configure: SequencerOperation =
-                    Box::new(move |access| access.set_ym2608_rhythm_rom(instance, &[0x77; 8192]));
+                let data = ChipSong::vgm_with_options(
+                    data.clone(),
+                    VgmSequencerOptions {
+                        external_roms: vec![chipstream::sequencer::ExternalRom {
+                            kind: chipstream::sequencer::ExternalRomKind::Ym2608Rhythm,
+                            instance,
+                            data: Arc::from([0x77; 8192]),
+                        }],
+                        ..Default::default()
+                    },
+                )
+                .0;
+                let configure: SequencerOperation = Box::new(|_| Ok(()));
                 let command = if scheduled {
                     Command::ScheduleWithFactories(
                         id,
@@ -4113,21 +4123,9 @@ mod tests {
                 };
                 mixer.apply(command).unwrap();
                 let mut peak = 0.0_f32;
-                for block in 0..24 {
+                for _ in 0..24 {
                     for sample in mixer.render().unwrap().0.frames().iter().flatten() {
                         peak = peak.max(sample.abs());
-                    }
-                    if block == 2 {
-                        let result = mixer.apply(Command::SequencerOperation(
-                            id,
-                            SequencerOperationId(0),
-                            Box::new(move |access| {
-                                access.set_ym2608_rhythm_rom(instance, &[0x77; 8192])
-                            }),
-                        ));
-                        assert!(
-                            matches!(result, Ok(PlaybackEvent::SequencerOperationFinished { result: Err(message), .. }) if message.contains("before rendering"))
-                        );
                     }
                 }
                 assert!(
@@ -4139,50 +4137,58 @@ mod tests {
     }
 
     #[test]
-    fn ym2608_rhythm_rom_rejects_empty_data_and_missing_chip() {
-        let mut sequencer = Sequencer::new(ChipSong::vgm(VGM).0).unwrap();
-        let mut access = SequencerAccess::new(&mut sequencer, false, 0);
-        assert!(
-            access
-                .set_ym2608_rhythm_rom(Instance::Primary, &[])
-                .is_err()
-        );
-        assert!(
-            access
-                .set_ym2608_rhythm_rom(Instance::Primary, &[0x77])
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn ymf278b_rom_requires_a_chip_and_pre_render_setup() {
+    fn repeating_song_restores_external_rom() {
+        use soundlog::chip::Ym2608Spec;
         use soundlog::vgm::{VgmBuilder, command::WaitSamples};
 
         let mut builder = VgmBuilder::new();
-        builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
-        builder.add_vgm_command(WaitSamples(128));
+        builder.register_chip(Chip::Ym2608, Instance::Primary, 8_000_000);
+        for (register, value) in [(0x11, 0x3f), (0x18, 0xdf), (0x10, 0x01)] {
+            builder.add_chip_write(
+                Instance::Primary,
+                Ym2608Spec {
+                    port: 0,
+                    register,
+                    value,
+                },
+            );
+        }
+        builder.add_vgm_command(WaitSamples(4410));
         let data: Vec<u8> = builder.finalize().try_into().unwrap();
-        let mut sequencer = Sequencer::new(ChipSong::vgm(data).0).unwrap();
-        let mut access = SequencerAccess::new(&mut sequencer, false, 0);
-        assert!(access.set_ymf278b_rom(Instance::Primary, &[]).is_err());
-        assert!(access.set_ymf278b_rom(Instance::Secondary, &[1]).is_err());
-        access.set_ymf278b_rom(Instance::Primary, &[1]).unwrap();
-        let mut started = SequencerAccess::new(&mut sequencer, true, 0);
-        assert!(started.set_ymf278b_rom(Instance::Primary, &[1]).is_err());
-    }
-
-    #[cfg(feature = "mdx")]
-    #[test]
-    fn ym2608_rhythm_rom_rejects_non_vgm_songs() {
-        let mut sequencer = Sequencer::new(ChipSong::mdx(MDX, None).0).unwrap();
-        let mut access = SequencerAccess::new(&mut sequencer, false, 0);
-        assert!(
-            access
-                .set_ym2608_rhythm_rom(Instance::Primary, &[0x77])
-                .unwrap_err()
-                .to_string()
-                .contains("only for VGM")
+        let duration = chipstream::sequencer::measure_vgm_duration_frames(
+            &data,
+            RATE,
+            VgmSequencerOptions::default(),
+        )
+        .unwrap()
+        .finite_frames()
+        .unwrap() as usize;
+        let song = ChipSong::vgm_with_options(
+            data,
+            VgmSequencerOptions {
+                external_roms: vec![chipstream::sequencer::ExternalRom {
+                    kind: chipstream::sequencer::ExternalRomKind::Ym2608Rhythm,
+                    instance: Instance::Primary,
+                    data: Arc::from([0x77; 8192]),
+                }],
+                ..Default::default()
+            },
         );
+        let (mut control, worker) = Chipstream::new();
+        control.play_repeating(&song, 1.0, 0).unwrap();
+        let mut mixer = Mixer::new().unwrap();
+        mixer.apply(worker.commands.try_recv().unwrap()).unwrap();
+        let mut audio = Vec::new();
+        while audio.len() < duration * 2 {
+            audio.extend_from_slice(mixer.render().unwrap().0.frames());
+        }
+        assert!(
+            audio[..duration]
+                .iter()
+                .flatten()
+                .any(|sample| sample.abs() > 0.001)
+        );
+        assert_eq!(&audio[..duration], &audio[duration..duration * 2]);
     }
 
     #[cfg(feature = "mdx")]

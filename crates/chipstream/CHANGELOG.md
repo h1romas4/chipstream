@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Configure external YM2608 and YMF278B ROMs with `ExternalRom` in sequencer
+  options or `GeneratorConfig` instead of ROM setters. `VgmSequencerOptions`
+  and `S98SequencerOptions` are no longer `Copy`.
+
 ## v0.11.0
 
 - Update the `soundlog` dependency to v0.23.0.

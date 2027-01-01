@@ -61,9 +61,9 @@ pub use soundlog::chip::event::{StateEvent, ToneInfo};
 pub use soundlog::stream_budget::StreamWorkLimits;
 pub use soundlog::vgm::command::Instance;
 pub use vgm::{
-    GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits, NativeOutput, VgmRenderLimits,
-    VgmRenderResource, VgmSequencer, VgmSequencerCheckpoint, VgmSequencerError,
-    VgmSequencerOptions,
+    ExternalRom, ExternalRomKind, GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits,
+    NativeOutput, VgmRenderLimits, VgmRenderResource, VgmSequencer, VgmSequencerCheckpoint,
+    VgmSequencerError, VgmSequencerOptions,
 };
 #[cfg(feature = "xgm")]
 pub use xgm::{XgmSequencer, XgmSequencerOptions};

@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chipstream::audio::{NativeEffect, StereoBlock};
 use chipstream::sequencer::{
-    Chip, ChipFactoryRegistry, MdxSequencer, MdxSequencerOptions, NativeOutput, PlaybackDuration,
-    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerCheckpoint,
-    VgmSequencerOptions, XgmSequencer, XgmSequencerOptions, measure_mdx_duration_frames,
-    measure_s98_duration_frames, measure_vgm_duration_frames, measure_xgm_duration_frames,
+    Chip, ChipFactoryRegistry, ExternalRom, ExternalRomKind, MdxSequencer, MdxSequencerOptions,
+    NativeOutput, PlaybackDuration, PlaybackOptions, S98Sequencer, S98SequencerOptions,
+    VgmSequencer, VgmSequencerCheckpoint, VgmSequencerOptions, XgmSequencer, XgmSequencerOptions,
+    measure_mdx_duration_frames, measure_s98_duration_frames, measure_vgm_duration_frames,
+    measure_xgm_duration_frames,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -2125,20 +2126,21 @@ impl Sequencer {
             let header = S98VgmGenerator::new(document.clone(), Default::default())?
                 .vgm_header()
                 .clone();
-            let options = s98_options(looped, settings);
-            let mut sequencer =
-                S98Sequencer::new_with_factories(document, rate, CHUNK_FRAMES, options, factories)?;
+            let mut options = s98_options(looped, settings);
             if let Some((directory, routes, configured_rom)) = rom {
-                Self::configure_ym2608_rhythm_rom(
-                    &mut sequencer,
+                options.external_roms.extend(Self::load_ym2608_rhythm_rom(
                     header.ym2608_clock,
                     path,
                     directory,
                     routes,
                     configured_rom,
-                )?;
-                Self::configure_ymf278b_rom(&mut sequencer, path, directory, routes)?;
+                )?);
+                options
+                    .external_roms
+                    .extend(Self::load_ymf278b_rom(&header, path, directory, routes)?);
             }
+            let sequencer =
+                S98Sequencer::new_with_factories(document, rate, CHUNK_FRAMES, options, factories)?;
             Ok(Self::S98(sequencer))
         } else if track_format(path) == "XGM" {
             let document = XgmDocument::parse(&bytes).context("parse XGM")?;
@@ -2151,43 +2153,40 @@ impl Sequencer {
                 factories,
             )?))
         } else {
-            let ym2608_clock = if rom.is_some() {
-                soundlog::vgm::VgmHeader::from_bytes(&bytes)?.ym2608_clock
-            } else {
-                0
-            };
-            let mut sequencer = VgmSequencer::from_vgm_with_factories(
-                bytes,
-                rate,
-                CHUNK_FRAMES,
-                vgm_options(looped, settings),
-                factories,
-            )?;
+            let mut options = vgm_options(looped, settings);
             if let Some((directory, routes, configured_rom)) = rom {
-                Self::configure_ym2608_rhythm_rom(
-                    &mut sequencer,
-                    ym2608_clock,
+                let header = soundlog::vgm::VgmHeader::from_bytes(&bytes)?;
+                options.external_roms.extend(Self::load_ym2608_rhythm_rom(
+                    header.ym2608_clock,
                     path,
                     directory,
                     routes,
                     configured_rom,
-                )?;
-                Self::configure_ymf278b_rom(&mut sequencer, path, directory, routes)?;
+                )?);
+                options
+                    .external_roms
+                    .extend(Self::load_ymf278b_rom(&header, path, directory, routes)?);
             }
+            let sequencer = VgmSequencer::from_vgm_with_factories(
+                bytes,
+                rate,
+                CHUNK_FRAMES,
+                options,
+                factories,
+            )?;
             Ok(Self::Vgm(sequencer))
         }
     }
 
-    fn configure_ym2608_rhythm_rom(
-        sequencer: &mut VgmSequencer<'_>,
+    fn load_ym2608_rhythm_rom(
         clock: u32,
         track: &Path,
         directory: &Path,
         routes: &[chipstream_ndsif::NdsifRoute],
         configured_rom: Option<&Path>,
-    ) -> Result<()> {
+    ) -> Result<Vec<ExternalRom>> {
         if clock & 0x3fff_ffff == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let instances: Vec<_> = [Instance::Primary, Instance::Secondary]
             .into_iter()
@@ -2199,7 +2198,7 @@ impl Sequencer {
             })
             .collect();
         if instances.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let paths = match configured_rom {
             Some(path) => vec![path.to_path_buf()],
@@ -2236,39 +2235,38 @@ impl Sequencer {
             if data.is_empty() {
                 bail!("YM2608 rhythm ROM is empty: {}", path.display());
             }
-            for instance in instances {
-                sequencer
-                    .set_ym2608_rhythm_rom(instance, &data)
-                    .with_context(|| {
-                        format!(
-                            "configure YM2608 {instance:?} rhythm ROM {}",
-                            path.display()
-                        )
-                    })?;
-            }
-            break;
+            let data: Arc<[u8]> = data.into();
+            return Ok(instances
+                .into_iter()
+                .map(|instance| ExternalRom {
+                    kind: ExternalRomKind::Ym2608Rhythm,
+                    instance,
+                    data: Arc::clone(&data),
+                })
+                .collect());
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
-    fn configure_ymf278b_rom(
-        sequencer: &mut VgmSequencer<'_>,
+    fn load_ymf278b_rom(
+        header: &soundlog::vgm::VgmHeader,
         track: &Path,
         directory: &Path,
         routes: &[chipstream_ndsif::NdsifRoute],
-    ) -> Result<()> {
-        let instances: Vec<_> = sequencer
+    ) -> Result<Vec<ExternalRom>> {
+        let instances: Vec<_> = header
             .chip_instances()
-            .filter_map(|(chip, instance)| {
-                (chip == Chip::Ymf278b
+            .iter()
+            .filter_map(|(instance, chip, _)| {
+                (*chip == Chip::Ymf278b
                     && !routes
                         .iter()
-                        .any(|route| route.chip == chip && route.source == instance))
-                .then_some(instance)
+                        .any(|route| route.chip == *chip && route.source == *instance))
+                .then_some(*instance)
             })
             .collect();
         if instances.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         for path in [
             track.with_file_name(YMF278B_ROM),
@@ -2297,16 +2295,17 @@ impl Sequencer {
             if data.is_empty() {
                 bail!("YMF278B ROM is empty: {}", path.display());
             }
-            for instance in instances {
-                sequencer
-                    .set_ymf278b_rom(instance, &data)
-                    .with_context(|| {
-                        format!("configure YMF278B {instance:?} ROM {}", path.display())
-                    })?;
-            }
-            break;
+            let data: Arc<[u8]> = data.into();
+            return Ok(instances
+                .into_iter()
+                .map(|instance| ExternalRom {
+                    kind: ExternalRomKind::Ymf278bPcm,
+                    instance,
+                    data: Arc::clone(&data),
+                })
+                .collect());
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     fn render(&mut self) -> Result<Option<StereoBlock>> {
@@ -4128,7 +4127,7 @@ mod tests {
             PlaybackDuration::Finite((124_826_u64 * 44_100 / 1000) as u32)
         );
         let options = s98_options(false, settings);
-        let mut generator = S98VgmGenerator::new(document, options.into()).unwrap();
+        let mut generator = S98VgmGenerator::new(document, options.clone().into()).unwrap();
         while generator.next_command().unwrap().is_some() {}
         assert!(options.max_duration.is_some());
         assert!(s98_options(true, settings).max_duration.is_none());
@@ -5750,6 +5749,11 @@ mod tests {
                     44_100,
                     CHUNK_FRAMES,
                     VgmSequencerOptions {
+                        external_roms: vec![ExternalRom {
+                            kind: ExternalRomKind::Ym2608Rhythm,
+                            instance,
+                            data: Arc::from([0x77; 8192]),
+                        }],
                         playback: PlaybackOptions {
                             loop_count: Some(2),
                             fadeout: Some(Duration::from_secs(2)),
@@ -5761,9 +5765,6 @@ mod tests {
                     },
                 )
                 .unwrap();
-                reference
-                    .set_ym2608_rhythm_rom(instance, &[0x77; 8192])
-                    .unwrap();
                 let mut expected = Vec::new();
                 while let Some(block) = reference.render().unwrap() {
                     expected.extend_from_slice(block.frames());
@@ -5923,6 +5924,11 @@ mod tests {
                 44_100,
                 CHUNK_FRAMES,
                 VgmSequencerOptions {
+                    external_roms: vec![ExternalRom {
+                        kind: ExternalRomKind::Ym2608Rhythm,
+                        instance,
+                        data: Arc::from([0x33; 8192]),
+                    }],
                     playback: PlaybackOptions {
                         loop_count: Some(2),
                         fadeout: Some(Duration::from_secs(2)),
@@ -5934,9 +5940,6 @@ mod tests {
                 },
             )
             .unwrap();
-            reference
-                .set_ym2608_rhythm_rom(instance, &[0x33; 8192])
-                .unwrap();
             let mut expected = Vec::new();
             while let Some(block) = reference.render().unwrap() {
                 expected.extend_from_slice(block.frames());

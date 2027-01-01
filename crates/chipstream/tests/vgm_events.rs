@@ -408,7 +408,7 @@ fn identity_write_filter_preserves_audio_and_observer_timing() {
         },
         ..Default::default()
     };
-    let mut reference = VgmSequencer::new(document(), 48_000, 31, options).unwrap();
+    let mut reference = VgmSequencer::new(document(), 48_000, 31, options.clone()).unwrap();
     let mut filtered = VgmSequencer::new(document(), 48_000, 31, options).unwrap();
     for player in [&mut reference, &mut filtered] {
         player.track_state_with_voice_clocks::<Ym2151State>();
@@ -498,7 +498,7 @@ fn callback_timing_is_chunk_invariant_across_loops_and_fadeout() {
         },
         ..Default::default()
     };
-    let mut small = VgmSequencer::new(document(), 44_100, 31, options).unwrap();
+    let mut small = VgmSequencer::new(document(), 44_100, 31, options.clone()).unwrap();
     let mut large = VgmSequencer::new(document(), 44_100, 512, options).unwrap();
     for player in [&mut small, &mut large] {
         player
@@ -526,8 +526,8 @@ fn event_timing_matches_pcm_across_chunks_loop_and_final_boundary() {
         },
         ..Default::default()
     };
-    let mut small = VgmSequencer::new(doc.clone(), 44_100, 31, options).unwrap();
-    let mut large = VgmSequencer::new(doc.clone(), 44_100, 256, options).unwrap();
+    let mut small = VgmSequencer::new(doc.clone(), 44_100, 31, options.clone()).unwrap();
+    let mut large = VgmSequencer::new(doc.clone(), 44_100, 256, options.clone()).unwrap();
     let mut plain = VgmSequencer::new(doc, 44_100, 71, options).unwrap();
     for player in [&mut small, &mut large] {
         player

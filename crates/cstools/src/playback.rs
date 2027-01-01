@@ -8,9 +8,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chipstream::audio::StereoBlock;
+#[cfg(test)]
+use chipstream::sequencer::{Chip, VgmSequencerError};
 use chipstream::sequencer::{
-    Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerOptions, PlaybackOptions,
-    S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerError, VgmSequencerOptions,
+    ChipFactoryRegistry, ExternalRom, ExternalRomKind, Instance, MdxSequencer, MdxSequencerOptions,
+    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerOptions,
     XgmSequencer, XgmSequencerOptions, measure_s98_duration_frames, measure_xgm_duration_frames,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -103,39 +105,42 @@ fn ay_factories(options: &Options) -> ChipFactoryRegistry {
     factories
 }
 
-fn configure_ym2608_rom(sequencer: &mut VgmSequencer<'_>, rom: Option<&[u8]>) -> Result<()> {
-    configure_rom(
-        sequencer,
-        rom,
-        Chip::Ym2608,
-        "YM2608 rhythm ROM",
-        |sequencer, instance, data| sequencer.set_ym2608_rhythm_rom(instance, data),
-    )
-}
-
-fn configure_rom(
-    sequencer: &mut VgmSequencer<'_>,
-    rom: Option<&[u8]>,
-    chip: Chip,
-    description: &str,
-    set_rom: impl Fn(&mut VgmSequencer<'_>, Instance, &[u8]) -> Result<(), VgmSequencerError>,
-) -> Result<()> {
-    if let Some(rom) = rom {
-        set_rom(sequencer, Instance::Primary, rom)
-            .with_context(|| format!("failed to configure primary {description}"))?;
-        match set_rom(sequencer, Instance::Secondary, rom) {
-            Ok(()) => {}
-            Err(VgmSequencerError::ChipNotFound {
-                chip: missing_chip,
-                instance: Instance::Secondary,
-            }) if missing_chip == chip => {}
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("failed to configure secondary {description}"));
+fn external_roms(header: &soundlog::vgm::VgmHeader, options: &Options) -> Result<Vec<ExternalRom>> {
+    let mut result = Vec::new();
+    for (bytes, clock, kind, description) in [
+        (
+            options.ym2608_rhythm_rom.as_deref(),
+            header.ym2608_clock,
+            ExternalRomKind::Ym2608Rhythm,
+            "YM2608 rhythm ROM",
+        ),
+        (
+            options.ymf278b_rom.as_deref(),
+            header.ymf278b_clock,
+            ExternalRomKind::Ymf278bPcm,
+            "YMF278B ROM",
+        ),
+    ] {
+        if let Some(bytes) = bytes {
+            if clock & 0x3fff_ffff == 0 {
+                bail!("failed to configure primary {description}: chip not found");
+            }
+            let data: Arc<[u8]> = Arc::from(bytes);
+            result.push(ExternalRom {
+                kind,
+                instance: Instance::Primary,
+                data: Arc::clone(&data),
+            });
+            if clock & 0x4000_0000 != 0 {
+                result.push(ExternalRom {
+                    kind,
+                    instance: Instance::Secondary,
+                    data,
+                });
             }
         }
     }
-    Ok(())
+    Ok(result)
 }
 
 impl Player {
@@ -151,7 +156,9 @@ impl Player {
         Ok(match input {
             Input::Vgm(data) => {
                 let factories = ay_factories(options);
-                let mut sequencer = VgmSequencer::from_vgm_with_factories(
+                let header = soundlog::vgm::VgmHeader::from_bytes(&data)
+                    .context("failed to parse VGM header")?;
+                let sequencer = VgmSequencer::from_vgm_with_factories(
                     data,
                     rate,
                     CHUNK_FRAMES,
@@ -160,18 +167,11 @@ impl Player {
                         loop_base: options.loop_base,
                         loop_modifier: options.loop_modifier,
                         pwm_compatibility: options.compat_vgm_pwm.unwrap_or(true),
+                        external_roms: external_roms(&header, options)?,
                     },
                     factories,
                 )
                 .context("failed to create VGM sequencer")?;
-                configure_ym2608_rom(&mut sequencer, options.ym2608_rhythm_rom.as_deref())?;
-                configure_rom(
-                    &mut sequencer,
-                    options.ymf278b_rom.as_deref(),
-                    Chip::Ymf278b,
-                    "YMF278B ROM",
-                    |sequencer, instance, data| sequencer.set_ymf278b_rom(instance, data),
-                )?;
                 Self::Vgm(sequencer)
             }
             Input::Mdx(package) => {
@@ -186,8 +186,11 @@ impl Player {
                 )
             }
             Input::S98(document) => {
+                let generator =
+                    soundlog::s98::S98VgmGenerator::new((*document).clone(), Default::default())?;
                 let settings = S98SequencerOptions {
                     playback,
+                    external_roms: external_roms(generator.vgm_header(), options)?,
                     max_duration: if options.loop_count.is_none() {
                         None
                     } else {
@@ -195,7 +198,7 @@ impl Player {
                     },
                     ..Default::default()
                 };
-                let mut sequencer = S98Sequencer::new_with_factories(
+                let sequencer = S98Sequencer::new_with_factories(
                     *document,
                     rate,
                     CHUNK_FRAMES,
@@ -203,7 +206,6 @@ impl Player {
                     ay_factories(options),
                 )
                 .context("failed to create S98 sequencer")?;
-                configure_ym2608_rom(&mut sequencer, options.ym2608_rhythm_rom.as_deref())?;
                 Self::S98(sequencer)
             }
             Input::Xgm(document, track) => {
@@ -1425,10 +1427,20 @@ mod playback_tests {
             }
             builder.add_vgm_command(WaitSamples(4410));
             let data: Vec<u8> = builder.finalize().try_into().unwrap();
-            let mut reference =
-                VgmSequencer::from_vgm(data.as_slice(), 44_100, CHUNK_FRAMES, Default::default())
-                    .unwrap();
-            reference.set_ym2608_rhythm_rom(instance, &rom).unwrap();
+            let mut reference = VgmSequencer::from_vgm(
+                data.as_slice(),
+                44_100,
+                CHUNK_FRAMES,
+                VgmSequencerOptions {
+                    external_roms: vec![ExternalRom {
+                        kind: ExternalRomKind::Ym2608Rhythm,
+                        instance,
+                        data: Arc::from(rom.as_slice()),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             let mut expected = Vec::new();
             while let Some(block) = reference.render().unwrap() {
                 expected.extend_from_slice(block.frames());

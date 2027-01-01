@@ -34,12 +34,14 @@ use soundlog::xgm::XgmDocument;
 use chipstream::audio::StereoBlock;
 #[cfg(test)]
 use chipstream::chip::ChipError;
+#[cfg(test)]
+use chipstream::sequencer::Instance;
 use chipstream::sequencer::{
-    Chip, ChipFactoryRegistry, Instance, MdxSequencer, MdxSequencerError, MdxSequencerOptions,
-    PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer, VgmSequencerCheckpoint,
-    VgmSequencerError, VgmSequencerOptions, XgmSequencer, XgmSequencerOptions,
-    measure_mdx_duration_frames, measure_s98_duration_frames, measure_vgm_duration_frames,
-    measure_xgm_duration_frames,
+    Chip, ChipFactoryRegistry, ExternalRom, ExternalRomKind, MdxSequencer, MdxSequencerError,
+    MdxSequencerOptions, PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer,
+    VgmSequencerCheckpoint, VgmSequencerError, VgmSequencerOptions, XgmSequencer,
+    XgmSequencerOptions, measure_mdx_duration_frames, measure_s98_duration_frames,
+    measure_vgm_duration_frames, measure_xgm_duration_frames,
 };
 use chipstream_ndsif::{NdsifNanoDrivePolicy, create_automatic_transport_factories_with_policy};
 use ndsif_transport::{
@@ -1565,11 +1567,14 @@ fn load_sequencer_with_factories(
             if settings.play_count == 0 {
                 options.max_duration = None;
             }
-            let duration_frames =
-                measure_s98_duration_frames(document.clone(), settings.sample_rate, options)
-                    .map_err(|error| format!("failed to measure S98 duration: {error}"))?
-                    .finite_frames()
-                    .map(u64::from);
+            let duration_frames = measure_s98_duration_frames(
+                document.clone(),
+                settings.sample_rate,
+                options.clone(),
+            )
+            .map_err(|error| format!("failed to measure S98 duration: {error}"))?
+            .finite_frames()
+            .map(u64::from);
             let player = S98Sequencer::new_with_factories(
                 document,
                 settings.sample_rate,
@@ -1682,12 +1687,12 @@ fn load_sequencer_with_factories(
             if settings.xgm_track != 0 {
                 return Err("xgm-track can only be used with an XGM file".into());
             }
-            let options = VgmSequencerOptions {
+            let mut options = VgmSequencerOptions {
                 playback,
                 ..Default::default()
             };
             let duration_frames =
-                measure_vgm_duration_frames(&bytes, settings.sample_rate, options)
+                measure_vgm_duration_frames(&bytes, settings.sample_rate, options.clone())
                     .map_err(|error| format!("failed to measure VGM duration: {error}"))?
                     .finite_frames()
                     .map(u64::from);
@@ -1700,7 +1705,37 @@ fn load_sequencer_with_factories(
                     return Err(format!("failed to probe VGM metadata: {error}"));
                 }
             };
-            let mut player = VgmSequencer::from_vgm_with_factories(
+            let header = soundlog::vgm::VgmHeader::from_bytes(&bytes)
+                .map_err(|error| format!("failed to parse VGM header: {error}"))?;
+            for (filename, description, chip, kind) in [
+                (
+                    "ym2608_adpcm_rom.bin",
+                    "YM2608 ADPCM ROM",
+                    Chip::Ym2608,
+                    ExternalRomKind::Ym2608Rhythm,
+                ),
+                (
+                    "yrw801.rom",
+                    "YMF278B ROM",
+                    Chip::Ymf278b,
+                    ExternalRomKind::Ymf278bPcm,
+                ),
+            ] {
+                if let Some(data) = load_adjacent_rom(path, filename, description)? {
+                    for (instance, _, _) in header
+                        .chip_instances()
+                        .iter()
+                        .filter(|(_, candidate, _)| *candidate == chip)
+                    {
+                        options.external_roms.push(ExternalRom {
+                            kind,
+                            instance: *instance,
+                            data: Arc::clone(&data),
+                        });
+                    }
+                }
+            }
+            let player = VgmSequencer::from_vgm_with_factories(
                 bytes,
                 settings.sample_rate,
                 settings.chunk_frames,
@@ -1708,22 +1743,6 @@ fn load_sequencer_with_factories(
                 factories,
             )
             .map_err(|error| format!("failed to create VGM sequencer: {error}"))?;
-            configure_adjacent_rom(
-                path,
-                &mut player,
-                "ym2608_adpcm_rom.bin",
-                "YM2608 ADPCM ROM",
-                Chip::Ym2608,
-                |player, instance, data| player.set_ym2608_rhythm_rom(instance, data),
-            )?;
-            configure_adjacent_rom(
-                path,
-                &mut player,
-                "yrw801.rom",
-                "YMF278B ROM",
-                Chip::Ymf278b,
-                |player, instance, data| player.set_ymf278b_rom(instance, data),
-            )?;
             Ok((Sequencer::Vgm(player), metadata, warning, duration_frames))
         }
         _ => Err(format!(
@@ -1826,14 +1845,11 @@ fn parse_ndsif_ports(settings: &NdsifSettings) -> Result<Vec<String>, String> {
 }
 
 /// Load an optional adjacent ROM for each available chip instance.
-fn configure_adjacent_rom(
+fn load_adjacent_rom(
     input_path: &Path,
-    player: &mut VgmSequencer<'_>,
     filename: &str,
     description: &str,
-    chip: Chip,
-    set_rom: impl Fn(&mut VgmSequencer<'_>, Instance, &[u8]) -> Result<(), VgmSequencerError>,
-) -> Result<(), String> {
+) -> Result<Option<Arc<[u8]>>, String> {
     let rom_path = input_path.with_file_name(filename);
     match fs::metadata(&rom_path) {
         Ok(metadata) if metadata.is_file() => {}
@@ -1843,7 +1859,7 @@ fn configure_adjacent_rom(
                 rom_path.display()
             ));
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
                 "failed to inspect {description} {}: {error}",
@@ -1857,22 +1873,7 @@ fn configure_adjacent_rom(
         return Err(format!("{description} is empty: {}", rom_path.display()));
     }
 
-    for instance in [Instance::Primary, Instance::Secondary] {
-        match set_rom(player, instance, &rom) {
-            Ok(()) => {}
-            Err(VgmSequencerError::ChipNotFound {
-                chip: missing_chip, ..
-            }) if missing_chip == chip => {}
-            Err(error) => {
-                return Err(format!(
-                    "failed to configure {description} {}: {error}",
-                    rom_path.display()
-                ));
-            }
-        }
-    }
-
-    Ok(())
+    Ok(Some(rom.into()))
 }
 
 /// Convert fade seconds to the VGM reference sample rate.
@@ -3164,7 +3165,7 @@ mod tests {
             data.as_slice(),
             settings.sample_rate,
             settings.chunk_frames,
-            options,
+            options.clone(),
         )
         .unwrap();
         let mut expected = Vec::new();
