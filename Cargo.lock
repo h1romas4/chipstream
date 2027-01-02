@@ -13043,8 +13043,9 @@ dependencies = [
 
 [[package]]
 name = "ymfm-sys"
-version = "0.6.0"
-source = "git+https://github.com/h1romas4/ymfm-sys#17e9d54d0791ac41316148d94479aef57ab010f6"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8367da7a0bffeda2f88848e18620a65c4c0a9007cda98c5444def3367e764aa5"
 dependencies = [
  "cc",
  "cxx",

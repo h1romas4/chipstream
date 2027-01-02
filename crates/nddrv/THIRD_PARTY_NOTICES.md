@@ -1,7 +1,7 @@
 # ymfm implementation
 
 The YMFM backends use [ymfm](https://github.com/aaronsgiles/ymfm), revision
-`7c14828549bcfc0fde5347aa32518eb25386d68b`, bundled with `ymfm-sys` 0.6.0.
+`de0929ffd7f12cd46a810305471a91128c72f8bb`, bundled with `ymfm-sys` 0.7.0.
 
 ```text
 BSD 3-Clause License
@@ -3207,7 +3207,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
-- [ymfm-sys 0.6.0](https://github.com/h1romas4/ymfm-sys)
+- [ymfm-sys 0.7.0](https://github.com/h1romas4/ymfm-sys)
 
 ````````````
 BSD 3-Clause License
@@ -3244,7 +3244,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
-- [nddrv 1.2.0](https://github.com/h1romas4/chipstream)
+- [nddrv 1.3.0](https://github.com/h1romas4/chipstream)
 
 ````````````
 BSD 3-Clause License
@@ -3303,7 +3303,7 @@ and attribution notices are collected in license.txt.
 
 - [chipstream 0.11.0](https://github.com/h1romas4/chipstream)
 - [chipstream-ndsif 0.11.0](https://github.com/h1romas4/chipstream)
-- [nddrv 1.2.0](https://github.com/h1romas4/chipstream)
+- [nddrv 1.3.0](https://github.com/h1romas4/chipstream)
 - [ndsif 0.1.0](https://github.com/h1romas4/chipstream)
 - [ndsif-transport 0.1.0](https://github.com/h1romas4/chipstream)
 
@@ -3340,7 +3340,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
-- [ymfm-sys 0.6.0](https://github.com/h1romas4/ymfm-sys)
+- [ymfm-sys 0.7.0](https://github.com/h1romas4/ymfm-sys)
 
 ````````````
 BSD 3-Clause License
@@ -5798,7 +5798,6 @@ DEALINGS IN THE SOFTWARE.
 - [cfg-if 1.0.4](https://github.com/rust-lang/cfg-if)
 - [rustc-demangle 0.1.28](https://github.com/rust-lang/rustc-demangle)
 - [scoped-tls 1.0.1](https://github.com/alexcrichton/scoped-tls)
-- [socket2 0.6.5](https://github.com/rust-lang/socket2)
 
 ````````````
 Copyright (c) 2014 Alex Crichton
@@ -9290,14 +9289,14 @@ SOFTWARE.
 
 ## MIT License (MIT)
 
-- [zbus 5.19.0](https://github.com/z-galaxy/zbus/)
-- [zbus 6.3.0](https://github.com/z-galaxy/zbus/)
-- [zbus_macros 5.19.0](https://github.com/z-galaxy/zbus/)
-- [zbus_macros 6.8.0](https://github.com/z-galaxy/zbus/)
+- [zbus 5.19.3](https://github.com/z-galaxy/zbus/)
+- [zbus 6.12.0](https://github.com/z-galaxy/zbus/)
+- [zbus_macros 5.19.3](https://github.com/z-galaxy/zbus/)
+- [zbus_macros 6.12.0](https://github.com/z-galaxy/zbus/)
 - [zbus_names 4.3.4](https://github.com/z-galaxy/zbus/)
-- [zbus_utils 6.2.0](https://github.com/z-galaxy/zbus/)
+- [zbus_utils 6.3.0](https://github.com/z-galaxy/zbus/)
 - [zbus_xml 5.2.1](https://github.com/z-galaxy/zbus/)
-- [zvariant 5.15.0](https://github.com/z-galaxy/zbus/)
+- [zvariant 5.15.3](https://github.com/z-galaxy/zbus/)
 - [zvariant_derive 5.15.0](https://github.com/z-galaxy/zbus/)
 
 ````````````
@@ -9364,7 +9363,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## MIT License (MIT)
 
-- [zcheapstr 1.1.0](https://github.com/z-galaxy/zcheapstr/)
+- [zcheapstr 1.4.0](https://github.com/z-galaxy/zcheapstr/)
 
 ````````````
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -9397,8 +9396,8 @@ DEALINGS IN THE SOFTWARE.
 
 ## MIT License (MIT)
 
-- [zgvariant 2.0.0](https://github.com/z-galaxy/zgvariant/)
-- [zgvariant_derive 2.0.0](https://github.com/z-galaxy/zgvariant/)
+- [zgvariant 2.1.0](https://github.com/z-galaxy/zgvariant/)
+- [zgvariant_derive 2.1.0](https://github.com/z-galaxy/zgvariant/)
 
 ````````````
 Copyright (c) 2026 Zeeshan Ali Khan & zgvariant contributors
@@ -9431,7 +9430,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## MIT License (MIT)
 
-- [zocket 0.2.1](https://github.com/z-galaxy/zocket)
+- [zocket 0.3.0](https://github.com/z-galaxy/zocket)
 
 ````````````
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
@@ -9464,7 +9463,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## MIT License (MIT)
 
-- [zruntime 0.2.5](https://github.com/z-galaxy/zruntime)
+- [zruntime 0.3.1](https://github.com/z-galaxy/zruntime)
 
 ````````````
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
@@ -9493,9 +9492,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
-benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
-(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
@@ -11311,13 +11311,17 @@ SOFTWARE.
 - [windows-result 0.4.1](https://github.com/microsoft/windows-rs)
 - [windows-strings 0.5.1](https://github.com/microsoft/windows-rs)
 - [windows-sys 0.101.0](https://github.com/microsoft/windows-rs)
+- [windows-sys 0.48.0](https://github.com/microsoft/windows-rs)
 - [windows-sys 0.52.0](https://github.com/microsoft/windows-rs)
 - [windows-sys 0.61.2](https://github.com/microsoft/windows-rs)
+- [windows-targets 0.48.5](https://github.com/microsoft/windows-rs)
 - [windows-targets 0.52.6](https://github.com/microsoft/windows-rs)
 - [windows-threading 0.2.1](https://github.com/microsoft/windows-rs)
 - [windows-version 0.1.7](https://github.com/microsoft/windows-rs)
 - [windows 0.62.2](https://github.com/microsoft/windows-rs)
+- [windows_x86_64_gnu 0.48.5](https://github.com/microsoft/windows-rs)
 - [windows_x86_64_gnu 0.52.6](https://github.com/microsoft/windows-rs)
+- [windows_x86_64_msvc 0.48.5](https://github.com/microsoft/windows-rs)
 - [windows_x86_64_msvc 0.52.6](https://github.com/microsoft/windows-rs)
 - [zed-xim-ctext 0.3.0](https://github.com/Riey/xim-rs)
 - [zed-xim-parser 0.3.0](https://github.com/Riey/xim-rs)
@@ -11789,7 +11793,7 @@ DEALINGS IN THE SOFTWARE.
 - [zbus-lockstep 0.5.2](https://github.com/luukvanderduim/zbus-lockstep)
 - [zed-font-kit 0.3.0](https://github.com/servo/font-kit)
 - [zmij 1.0.23](https://github.com/dtolnay/zmij)
-- [zvariant_utils 4.2.0](https://github.com/z-galaxy/zbus/)
+- [zvariant_utils 4.2.2](https://github.com/z-galaxy/zbus/)
 
 ````````````
 Permission is hereby granted, free of charge, to any

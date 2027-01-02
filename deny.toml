@@ -40,5 +40,4 @@ allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
-# Temporary: allow Git dependencies while using the unreleased ymfm-sys update.
-unknown-git = "allow"
+unknown-git = "deny"

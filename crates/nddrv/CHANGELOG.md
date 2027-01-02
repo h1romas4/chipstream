@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Update ymfm via `ymfm-sys` to `52955dc`, including these emulation fixes:
+- Update `ymfm-sys` to v0.7.0 (ymfm `de0929f`), including these emulation fixes:
   - Correct YMF278B wavetable envelope speed, DAMP, and pseudo-reverb
     ([aaronsgiles/ymfm#98](https://github.com/aaronsgiles/ymfm/pull/98)).
   - Synchronize OPLL operator phase resets at the carrier attack
