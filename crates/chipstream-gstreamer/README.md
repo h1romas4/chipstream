@@ -13,7 +13,7 @@ GStreamer plugin for VGM, MDX, XGM v1, and S98 playback with `chipstream`.
 | Tags | VGM and selected XGM track GD3 tags; MDX title; S98 tags |
 | URI protocol | `chipstream://` with an absolute local file path; supported by `playbin` and `playbin3` |
 | Duration query | Exact finite duration when it fits the bounded command scan, including configured loops and fadeout; unbounded or very long playback may be unknown |
-| Seek | Time-format, normal-rate seeks; reuses the initial state and two recent checkpoints captured about every 30 seconds, then renders forward from the nearest checkpoint. If snapshots are unavailable, seeks fall back to rendering from the start |
+| Seek | Time-format, normal-rate seeks; advances from the current state when seeking forward, or restores the initial state or nearest of two recent checkpoints when seeking backward. Checkpoints are captured about every 30 seconds during playback and forward seeks. If snapshots are unavailable, backward seeks render from the start |
 
 ### Properties
 

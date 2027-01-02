@@ -1453,7 +1453,7 @@ struct SeekRequest<'a> {
 
 type SeekResult = (u64, Option<Vec<[f32; 2]>>, bool);
 
-/// Seek from a cached checkpoint or rebuild the player when necessary.
+/// Advance from the current state, or restore a checkpoint for a backward seek.
 fn seek_player(
     player: &mut Sequencer,
     checkpoints: &mut VecDeque<(usize, SequencerCheckpoint)>,
@@ -1470,10 +1470,12 @@ fn seek_player(
         output,
     } = request;
     let target = usize::try_from(target_frame).map_err(|_| "seek target is too large")?;
-    if nearest_checkpoint(checkpoints, target).is_none() {
+    let current = player.position_frames();
+    if target < current && nearest_checkpoint(checkpoints, target).is_none() {
         let (fresh, _, _, _) = load_sequencer(location, pdx_location, settings)?;
         *player = fresh;
         checkpoints.clear();
+        *next_checkpoint_frame = settings.sample_rate as usize * CHECKPOINT_INTERVAL_SECONDS;
         if *checkpointing_enabled {
             match capture_checkpoint(player, checkpoints) {
                 Ok(()) => {}
@@ -1487,13 +1489,32 @@ fn seek_player(
         }
     }
 
-    let (reached_target, pending_frames) =
-        if let Some(checkpoint) = nearest_checkpoint(checkpoints, target) {
-            (player.seek_to_frame(checkpoint, target, cancelled)?, None)
-        } else {
-            let pending = discard_to_frame(player, target_frame, cancelled)?;
-            (player.position_frames() >= target, pending)
-        };
+    let (reached_target, pending_frames) = if target < player.position_frames() {
+        let checkpoint = nearest_checkpoint(checkpoints, target)
+            .ok_or_else(|| "no checkpoint available for backward seek".to_owned())?;
+        (player.seek_to_frame(checkpoint, target, cancelled)?, None)
+    } else {
+        let remaining = u64::try_from(target - player.position_frames())
+            .map_err(|_| "seek distance is too large")?;
+        let pending = discard_to_frame(player, remaining, cancelled, |player| {
+            if *checkpointing_enabled && player.position_frames() >= *next_checkpoint_frame {
+                match capture_checkpoint(player, checkpoints) {
+                    Ok(()) => {
+                        *next_checkpoint_frame = player.position_frames().saturating_add(
+                            settings.sample_rate as usize * CHECKPOINT_INTERVAL_SECONDS,
+                        );
+                    }
+                    Err(error) => {
+                        *checkpointing_enabled = false;
+                        let _ = output.send(WorkerMessage::Warning(format!(
+                            "checkpoint-based seek is unavailable: {error}"
+                        )));
+                    }
+                }
+            }
+        })?;
+        (player.position_frames() >= target, pending)
+    };
     let position = if reached_target {
         target
     } else {
@@ -1508,10 +1529,11 @@ fn seek_player(
 /// Render and discard audio until a requested frame is reached.
 fn discard_to_frame(
     player: &mut Sequencer,
-    target_frame: u64,
+    frames_to_discard: u64,
     cancelled: &AtomicBool,
+    mut on_progress: impl FnMut(&mut Sequencer),
 ) -> Result<Option<Vec<[f32; 2]>>, String> {
-    let mut remaining = target_frame;
+    let mut remaining = frames_to_discard;
     while remaining > 0 {
         if cancelled.load(Ordering::Acquire) {
             return Err("rendering was cancelled during seek".into());
@@ -1526,6 +1548,7 @@ fn discard_to_frame(
             return Ok(Some(frames[remaining as usize..].to_vec()));
         }
         remaining -= frame_count;
+        on_progress(player);
     }
     Ok(None)
 }
@@ -3198,7 +3221,7 @@ mod tests {
             VgmSequencer::from_vgm(data.to_vec(), 48_000, 512, Default::default()).unwrap(),
         );
         let cancelled = AtomicBool::new(false);
-        let mut actual = discard_to_frame(&mut seek_player, target_frame, &cancelled)
+        let mut actual = discard_to_frame(&mut seek_player, target_frame, &cancelled, |_| {})
             .unwrap()
             .unwrap_or_default();
         while let Some(block) = seek_player.render().unwrap() {
@@ -3251,6 +3274,9 @@ mod tests {
         );
         let mut checkpoints = VecDeque::new();
         capture_checkpoint(&mut player, &mut checkpoints).unwrap();
+        for _ in 0..4 {
+            player.render().unwrap().unwrap();
+        }
         let cancelled = AtomicBool::new(false);
         let (output, _receiver) = mpsc::sync_channel(1);
         let mut checkpointing_enabled = true;
@@ -3279,6 +3305,104 @@ mod tests {
             actual.extend_from_slice(block.frames());
         }
         assert_eq!(actual, expected[target_frame as usize..]);
+    }
+
+    #[test]
+    fn forward_seek_uses_current_state_and_caches_intermediate_checkpoint() {
+        let data = include_bytes!("../../soundlog/assets/vgm/sn76489_a4.vgm");
+        let settings = RenderSettings {
+            sample_rate: 48_000,
+            chunk_frames: 512,
+            play_count: 1,
+            fadeout_samples: None,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+            xgm_track: 0,
+        };
+        let new_player = || {
+            Sequencer::Vgm(
+                VgmSequencer::from_vgm(
+                    data.as_slice(),
+                    settings.sample_rate,
+                    settings.chunk_frames,
+                    VgmSequencerOptions {
+                        playback: PlaybackOptions {
+                            loop_count: Some(1),
+                            fadeout: None,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+            )
+        };
+        let mut reference = new_player();
+        let mut expected = Vec::new();
+        while let Some(block) = reference.render().unwrap() {
+            expected.extend_from_slice(block.frames());
+        }
+
+        let mut player = new_player();
+        player.render().unwrap().unwrap();
+        let mut unrelated_player = new_player();
+        let mut checkpoints = VecDeque::new();
+        capture_checkpoint(&mut unrelated_player, &mut checkpoints).unwrap();
+        let mut checkpointing_enabled = true;
+        let mut next_checkpoint_frame = 1024;
+        let cancelled = AtomicBool::new(false);
+        let (output, _receiver) = mpsc::sync_channel(1);
+        let seek = |player: &mut Sequencer,
+                    checkpoints: &mut VecDeque<_>,
+                    checkpointing_enabled: &mut bool,
+                    next_checkpoint_frame: &mut usize,
+                    target_frame| {
+            seek_player(
+                player,
+                checkpoints,
+                checkpointing_enabled,
+                next_checkpoint_frame,
+                SeekRequest {
+                    location: Path::new("unused.vgm"),
+                    pdx_location: None,
+                    settings,
+                    target_frame,
+                    cancelled: &cancelled,
+                    output: &output,
+                },
+            )
+            .unwrap()
+        };
+        let (position, pending, reached_end) = seek(
+            &mut player,
+            &mut checkpoints,
+            &mut checkpointing_enabled,
+            &mut next_checkpoint_frame,
+            1237,
+        );
+        assert_eq!(position, 1237);
+        assert!(!reached_end);
+        assert!(checkpoints.iter().any(|(frame, _)| *frame == 1024));
+        let mut actual = pending.unwrap_or_default();
+        while let Some(block) = player.render().unwrap() {
+            actual.extend_from_slice(block.frames());
+        }
+        assert_eq!(actual, expected[1237..]);
+
+        let (position, pending, reached_end) = seek(
+            &mut player,
+            &mut checkpoints,
+            &mut checkpointing_enabled,
+            &mut next_checkpoint_frame,
+            1100,
+        );
+        assert_eq!(position, 1100);
+        assert!(!reached_end);
+        let mut actual = pending.unwrap_or_default();
+        while let Some(block) = player.render().unwrap() {
+            actual.extend_from_slice(block.frames());
+        }
+        assert_eq!(actual, expected[1100..]);
     }
 
     #[test]
