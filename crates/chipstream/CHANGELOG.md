@@ -8,6 +8,7 @@
 - Configure external YM2608 and YMF278B ROMs with `ExternalRom` in sequencer
   options or `GeneratorConfig` instead of ROM setters. `VgmSequencerOptions`
   and `S98SequencerOptions` are no longer `Copy`.
+- Add `ExternalRom::new` to accept owned, borrowed, or shared ROM bytes.
 
 ## v0.11.0
 

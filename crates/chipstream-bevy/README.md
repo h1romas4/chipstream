@@ -299,11 +299,11 @@ use chipstream_bevy::{ChipSong, ExternalRom, ExternalRomKind, Instance, VgmSeque
 
 fn vgm_song_with_rom(vgm: Vec<u8>, rom: Vec<u8>) -> ChipSong {
     let options = VgmSequencerOptions {
-        external_roms: vec![ExternalRom {
-            kind: ExternalRomKind::Ymf278bPcm,
-            instance: Instance::Primary,
-            data: rom.into(),
-        }],
+        external_roms: vec![ExternalRom::new(
+            ExternalRomKind::Ymf278bPcm,
+            Instance::Primary,
+            rom,
+        )],
         ..Default::default()
     };
     ChipSong::vgm_with_options(vgm, options)

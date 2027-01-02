@@ -57,15 +57,6 @@ transition needs to interrupt them.
 
 The factory selects or creates a `SoundChip`; it is not part of the audio
 signal path. Resampling can downsample or upsample. The final mix is not clipped.
-Backends with addressable sample memory accept ROM and RAM writes separately
-through [`SoundChip::write_rom`](chip::SoundChip::write_rom) and
-[`SoundChip::write_ram`](chip::SoundChip::write_ram).
-
-External ROMs are supplied as `ExternalRom` entries in
-`VgmSequencerOptions`, `S98SequencerOptions`, or `GeneratorConfig` before
-construction. Each entry identifies a ROM kind and chip instance. ROM files
-are not bundled or automatically discovered. VGM ROM blocks are not scanned
-in advance and can replace the supplied contents during playback.
 
 ## Cargo features
 
@@ -536,6 +527,16 @@ sequencers' options and return [`PlaybackDuration::Finite`](sequencer::PlaybackD
 `Unbounded`, or `Unknown`. An MDX loop exceeding the scan limit or a duration
 exceeding `u32::MAX` output frames is `Unknown`; these limits do not affect playback.
 
+### External ROMs
+
+External ROMs are supplied as `ExternalRom` entries in
+`VgmSequencerOptions`, `S98SequencerOptions`, or `GeneratorConfig` before
+construction. Each entry identifies a ROM kind and chip instance. ROM files
+are not bundled or automatically discovered. VGM ROM blocks are not scanned
+in advance and can replace the supplied contents during playback.
+Use `ExternalRom::new(kind, instance, bytes)` with a byte slice, `Vec<u8>`,
+or `Arc<[u8]>`; borrowed bytes are copied.
+
 ### Seeking
 
 Use [`checkpoint()`](sequencer::VgmSequencer::checkpoint) and
@@ -777,6 +778,10 @@ let mut samples = vec![0_i32; chip.channels() * 256];
 chip.generate(&mut samples)?;
 # Ok::<(), chipstream::chip::ChipError>(())
 ```
+
+Backends with addressable sample memory accept ROM and RAM writes separately
+through [`SoundChip::write_rom`](chip::SoundChip::write_rom) and
+[`SoundChip::write_ram`](chip::SoundChip::write_ram).
 
 The [`chip`](chip) module provides these `SoundChip` implementations. Optional
 features are disabled by default.

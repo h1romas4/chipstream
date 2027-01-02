@@ -1323,6 +1323,20 @@ pub struct ExternalRom {
     pub data: Arc<[u8]>,
 }
 
+impl ExternalRom {
+    /// Create an external ROM from owned, borrowed, or shared bytes.
+    ///
+    /// Borrowed bytes are copied. Shared `Arc<[u8]>` data is retained without
+    /// copying. Validation occurs when the sequencer is constructed.
+    pub fn new(kind: ExternalRomKind, instance: Instance, data: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            kind,
+            instance,
+            data: data.into(),
+        }
+    }
+}
+
 /// Finite limits for one sequencer render or seek step.
 ///
 /// Queued-frame limits apply to pending output in chip voices. Native samples
@@ -4227,6 +4241,23 @@ mod tests {
     use super::*;
     use soundlog::chip::Ym2151Spec;
     use soundlog::vgm::VgmBuilder;
+
+    #[test]
+    fn external_rom_new_accepts_owned_borrowed_and_shared_bytes() {
+        let kind = ExternalRomKind::Ymf278bPcm;
+        let instance = Instance::Primary;
+        let mut bytes = vec![1, 2, 3];
+        let borrowed = ExternalRom::new(kind, instance, bytes.as_slice());
+        bytes[0] = 4;
+        assert_eq!(borrowed.data.as_ref(), &[1, 2, 3]);
+
+        let owned = ExternalRom::new(kind, instance, bytes);
+        assert_eq!(owned.data.as_ref(), &[4, 2, 3]);
+
+        let shared: Arc<[u8]> = Arc::from([5, 6, 7]);
+        let rom = ExternalRom::new(kind, instance, Arc::clone(&shared));
+        assert!(Arc::ptr_eq(&rom.data, &shared));
+    }
 
     #[test]
     fn external_rom_validation_rejects_empty_missing_duplicate_and_oversized() {
