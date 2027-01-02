@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## v0.12.0
+
+- Update the `chipstream` dependency to v0.12.0.
 - Use the sequencer's built-in Yamaha backend for automatic software fallback,
   preserving external ROM and sample memory support.
 - Expose automatic Yamaha hardware route lookup for per-instance ROM handling.
