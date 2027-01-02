@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.12.0
+
 - Update `ymfm-sys` to v0.7.0.
 - Configure external YM2608 and YMF278B ROMs with `ExternalRom` in sequencer
   options or `GeneratorConfig` instead of ROM setters. `VgmSequencerOptions`

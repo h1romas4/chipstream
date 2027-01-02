@@ -123,7 +123,7 @@ direct dependency when using its types, as in the examples below:
 
 ```toml
 [dependencies]
-chipstream = { version = "0.11", features = ["mdx", "xgm", "s98", "okim6258", "sn76496"] }
+chipstream = { version = "0.12", features = ["mdx", "xgm", "s98", "okim6258", "sn76496"] }
 soundlog = { version = "0.23", features = ["mdx", "xgm", "s98"] }
 ```
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## v0.6.0
+
+- Update `chipstream` to v0.12.0.
 - Add `OutputControl` to pause and resume the entire mix on native and Web
   without consuming queued PCM or advancing the output frame counter.
 - Configure external ROMs through song sequencer options instead of
