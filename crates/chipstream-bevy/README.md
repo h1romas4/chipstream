@@ -883,7 +883,8 @@ for the next unrendered frame. Resuming does not start a suspended browser
 audio context or resume individually paused songs.
 
 Clock observations are unavailable during a mix pause and re-anchor on
-resume so native speed correction does not try to catch up for paused time.
+resume, even if the pause begins and ends between Bevy updates, so native
+speed correction does not try to catch up for paused time.
 
 [`PlaybackClock`] compares frames delivered to the output decoder against Bevy
 `Time<Virtual>`; it does not observe the hardware playback clock. For example:

@@ -158,6 +158,8 @@ pub struct PlaybackClock {
     metrics: Arc<StreamMetrics>,
     /// Accumulates elapsed virtual time relative to output.
     observer: ClockObserver,
+    /// Pause transition last observed by the clock.
+    pause_generation: u32,
     /// Computes native output speed adjustments.
     #[cfg(not(target_arch = "wasm32"))]
     correction: DriftCorrection,
@@ -190,6 +192,7 @@ impl PlaybackClock {
         Self {
             metrics,
             observer: ClockObserver::default(),
+            pause_generation: 0,
             #[cfg(not(target_arch = "wasm32"))]
             correction: DriftCorrection::default(),
             observation: None,
@@ -247,8 +250,12 @@ impl PlaybackClock {
 
     /// Do not treat virtual time spent paused as a growing audio lag.
     fn observe(&mut self, elapsed: Duration) -> Result<Option<ClockObservation>, &'static str> {
-        if self.metrics.is_paused() {
+        let (paused, generation) = self.metrics.pause_state();
+        if paused || generation != self.pause_generation {
             self.observer = ClockObserver::default();
+            self.pause_generation = generation;
+        }
+        if paused {
             return Ok(None);
         }
         self.observer.observe(elapsed, self.metrics.snapshot())
@@ -671,6 +678,39 @@ mod tests {
     }
 
     #[test]
+    fn pause_and_resume_between_observations_reanchors_clock() {
+        let metrics = Arc::new(StreamMetrics::default());
+        let control = crate::OutputControl(metrics.clone());
+        let mut clock = PlaybackClock::new(metrics.clone());
+        metrics.record_output(1, 0);
+        assert!(clock.observe(Duration::ZERO).unwrap().is_none());
+        metrics.record_output(RATE, 0);
+        assert_eq!(
+            clock
+                .observe(Duration::from_secs(1))
+                .unwrap()
+                .unwrap()
+                .drift_frames,
+            0
+        );
+
+        control.pause();
+        control.pause();
+        control.resume();
+        assert!(clock.observe(Duration::from_secs(11)).unwrap().is_none());
+        metrics.record_output(RATE, 0);
+        control.resume();
+        assert_eq!(
+            clock
+                .observe(Duration::from_secs(12))
+                .unwrap()
+                .unwrap()
+                .drift_frames,
+            0
+        );
+    }
+
+    #[test]
     fn clock_system_applies_correction_to_the_plugin_decoder_sink() {
         let metrics = Arc::new(StreamMetrics::default());
         let (sender, receiver) = crossbeam_channel::bounded(1);
@@ -690,6 +730,7 @@ mod tests {
         player.append(MixerDecoder::new(receiver, Arc::clone(&metrics)));
         let mut app = App::new();
         app.insert_resource(Time::<Virtual>::default());
+        let control = crate::OutputControl(metrics.clone());
         let mut clock = PlaybackClock::new(metrics);
         clock.set_sync_enabled(true);
         app.insert_resource(clock);
@@ -713,6 +754,13 @@ mod tests {
             app.world().get::<AudioSink>(entity).unwrap().speed(),
             clock.speed()
         );
+        control.pause();
+        control.resume();
+        app.update();
+        let clock = app.world().resource::<PlaybackClock>();
+        assert!(clock.observation().is_none());
+        assert_eq!(clock.speed(), 1.0);
+        assert_eq!(app.world().get::<AudioSink>(entity).unwrap().speed(), 1.0);
     }
 
     #[test]
