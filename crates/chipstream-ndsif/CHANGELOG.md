@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Use the sequencer's built-in Yamaha backend for automatic software fallback,
+  preserving external ROM and sample memory support.
+- Expose automatic Yamaha hardware route lookup for per-instance ROM handling.
+
 ## v0.11.0
 
 - Update the `chipstream` dependency to v0.11.0 and `soundlog` to v0.23.0.

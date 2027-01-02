@@ -537,6 +537,14 @@ in advance and can replace the supplied contents during playback.
 Use `ExternalRom::new(kind, instance, bytes)` with a byte slice, `Vec<u8>`,
 or `Arc<[u8]>`; borrowed bytes are copied.
 
+Registered chip backends must implement `SoundChip::set_external_rom` for
+the requested kind or construction fails. When an external YMF278B ROM is
+supplied, later VGM ROM blocks replace the backend's ROM as playback progresses.
+
+Backends supporting checkpoints must include their external ROM contents in
+their snapshots. Other Yamaha external-memory VGM blocks, including YM2608
+ADPCM-B and YMF278B RAM, are not routed to registered backends.
+
 ### Seeking
 
 Use [`checkpoint()`](sequencer::VgmSequencer::checkpoint) and

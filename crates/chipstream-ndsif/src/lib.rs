@@ -14,8 +14,8 @@ mod policy;
 mod routing;
 
 pub use factory::{
-    create_automatic_transport_factories, create_automatic_transport_factories_with_policy,
-    create_chip_factories,
+    automatic_ymfm_hardware_route, create_automatic_transport_factories,
+    create_automatic_transport_factories_with_policy, create_chip_factories,
 };
 pub use ndsif::{
     NdsifAyCompatibility, NdsifOkim6258, NdsifSn76489, NdsifSoundChip, register_ay8910_factory,

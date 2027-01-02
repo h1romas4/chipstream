@@ -94,7 +94,9 @@ use crate::chip::Ymf271;
 use crate::chip::Ymz280b;
 #[cfg(feature = "c140")]
 use crate::chip::{C140, C140Type};
-use crate::chip::{ChipError, ChipRegisterWrite, SampleRate, SoundChip, SoundChipState, YmfmChip};
+use crate::chip::{
+    ChipError, ChipRegisterWrite, ExternalRomKind, SampleRate, SoundChip, SoundChipState, YmfmChip,
+};
 #[cfg(feature = "okim6258")]
 use crate::chip::{ClockDivider, Okim6258, Okim6258Stream, OutputBits};
 #[cfg(feature = "k054539")]
@@ -684,6 +686,10 @@ struct Voice {
     resampler: StereoResampler,
     /// Memory shared with backends that access external samples.
     memory: Rc<RefCell<Memory>>,
+    /// Whether this voice uses a registered backend with an installed external ROM.
+    custom_external_rom: bool,
+    /// Whether this voice uses a registered backend.
+    custom_backend: bool,
     /// Fractional native-sample phase and cached conversion ratio.
     phase: u32,
     /// Native sample rate used to compute `phase_step`.
@@ -1296,16 +1302,6 @@ pub struct VgmSequencerOptions {
     pub external_roms: Vec<ExternalRom>,
 }
 
-/// Supported kinds of external chip ROM.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ExternalRomKind {
-    /// YM2608 internal rhythm instrument samples.
-    Ym2608Rhythm,
-    /// YMF278B PCM sample ROM.
-    Ymf278bPcm,
-}
-
 /// ROM bytes for one chip instance.
 ///
 /// The application resolves and supplies the ROM. VGM data blocks may replace
@@ -1313,6 +1309,7 @@ pub enum ExternalRomKind {
 /// Each entry must identify a playable chip instance and have between 1 byte
 /// and 64 MiB of data. Duplicate kind/instance entries are rejected. ROM data
 /// is copied into sequencer-owned memory when the player is constructed.
+/// Registered backends must implement [`SoundChip::set_external_rom`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalRom {
     /// Target chip memory.
@@ -1829,9 +1826,9 @@ impl<'a> VgmSequencer<'a> {
             (header.okim6258_clock & 0x3fff_ffff != 0)
                 .then_some(header.okim6258_clock & 0x3fff_ffff),
         );
-        let backend: Box<dyn SoundChip> = if let Some(backend) =
-            factories.create(&factory_config)?
-        {
+        let custom = factories.create(&factory_config)?;
+        let custom_backend = custom.is_some();
+        let backend: Box<dyn SoundChip> = if let Some(backend) = custom {
             backend
         } else if chip == Chip::Ay8910 {
             return Err(ChipError::UnsupportedChip(chip).into());
@@ -2197,6 +2194,8 @@ impl<'a> VgmSequencer<'a> {
             matrix,
             resampler,
             memory,
+            custom_backend,
+            custom_external_rom: false,
             phase: 0,
             phase_rate: None,
             phase_step: 0,
@@ -3070,6 +3069,13 @@ impl<'a> VgmSequencer<'a> {
                     chip,
                     instance: rom.instance,
                 })?;
+            if voice.custom_backend {
+                voice
+                    .route
+                    .chip_mut()
+                    .set_external_rom(rom.kind, &rom.data)?;
+                voice.custom_external_rom = true;
+            }
             let mut memory = voice.memory.borrow_mut();
             match rom.kind {
                 ExternalRomKind::Ym2608Rhythm => {
@@ -4208,6 +4214,12 @@ impl<'a> VgmSequencer<'a> {
                 *target = vec![if data_type == 0x84 { 0xff } else { 0 }; size];
             }
             target[start..end].copy_from_slice(&dump.data);
+            if data_type == 0x84 && voice.custom_external_rom {
+                voice
+                    .route
+                    .chip_mut()
+                    .set_external_rom(ExternalRomKind::Ymf278bPcm, target)?;
+            }
             return Ok(());
         }
         let Some(access) = access else {

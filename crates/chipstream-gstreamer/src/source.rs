@@ -34,16 +34,17 @@ use soundlog::xgm::XgmDocument;
 use chipstream::audio::StereoBlock;
 #[cfg(test)]
 use chipstream::chip::ChipError;
-#[cfg(test)]
-use chipstream::sequencer::Instance;
 use chipstream::sequencer::{
-    Chip, ChipFactoryRegistry, ExternalRom, ExternalRomKind, MdxSequencer, MdxSequencerError,
-    MdxSequencerOptions, PlaybackOptions, S98Sequencer, S98SequencerOptions, VgmSequencer,
-    VgmSequencerCheckpoint, VgmSequencerError, VgmSequencerOptions, XgmSequencer,
+    Chip, ChipFactoryRegistry, ExternalRom, ExternalRomKind, Instance, MdxSequencer,
+    MdxSequencerError, MdxSequencerOptions, PlaybackOptions, S98Sequencer, S98SequencerOptions,
+    VgmSequencer, VgmSequencerCheckpoint, VgmSequencerError, VgmSequencerOptions, XgmSequencer,
     XgmSequencerOptions, measure_mdx_duration_frames, measure_s98_duration_frames,
     measure_vgm_duration_frames, measure_xgm_duration_frames,
 };
-use chipstream_ndsif::{NdsifNanoDrivePolicy, create_automatic_transport_factories_with_policy};
+use chipstream_ndsif::{
+    NdsifNanoDrivePolicy, automatic_ymfm_hardware_route,
+    create_automatic_transport_factories_with_policy,
+};
 use ndsif_transport::{
     NdsifHardwareWorkers, NdsifHostTimeline, NdsifSerialConfig, NdsifSerialTransport,
     NdsifWorkerDevice,
@@ -1072,8 +1073,23 @@ fn render_file(worker: RenderWorker) {
     } = worker;
     let result =
         create_chip_factories(&ndsif_settings, timeline).and_then(|(factories, hardware)| {
-            load_sequencer_with_factories(&location, pdx_location.as_deref(), settings, factories)
-                .map(|result| (result, hardware))
+            let recorders: Vec<_> = hardware
+                .as_ref()
+                .into_iter()
+                .flat_map(|hardware| hardware.devices.iter().map(NdsifWorkerDevice::recorder))
+                .collect();
+            load_sequencer_with_factories(
+                &location,
+                pdx_location.as_deref(),
+                settings,
+                factories,
+                |chip, instance, clock| {
+                    automatic_ymfm_hardware_route(&recorders, chip, instance, clock, None)
+                        .map(|route| route.is_some())
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .map(|result| (result, hardware))
         });
     let (result, mut hardware) = match result {
         Ok(result) => result,
@@ -1520,7 +1536,13 @@ fn load_sequencer(
     pdx_location: Option<&Path>,
     settings: RenderSettings,
 ) -> Result<(Sequencer, TrackMetadata, Option<String>, Option<u64>), String> {
-    load_sequencer_with_factories(path, pdx_location, settings, ChipFactoryRegistry::new())
+    load_sequencer_with_factories(
+        path,
+        pdx_location,
+        settings,
+        ChipFactoryRegistry::new(),
+        |_, _, _| Ok(false),
+    )
 }
 
 /// Load an MDX, VGM, or XGM player with optional NDSIF chip factories.
@@ -1529,6 +1551,7 @@ fn load_sequencer_with_factories(
     pdx_location: Option<&Path>,
     settings: RenderSettings,
     mut factories: ChipFactoryRegistry,
+    mut hardware_route: impl FnMut(&Chip, Instance, u32) -> Result<bool, String>,
 ) -> Result<(Sequencer, TrackMetadata, Option<String>, Option<u64>), String> {
     if settings.ay8910_native {
         factories.register_native_ay8910_fallback();
@@ -1696,7 +1719,7 @@ fn load_sequencer_with_factories(
                     .map_err(|error| format!("failed to measure VGM duration: {error}"))?
                     .finite_frames()
                     .map(u64::from);
-            let (metadata, warning) = match probe_vgm_bytes(&bytes) {
+            let (metadata, mut warning) = match probe_vgm_bytes(&bytes) {
                 Ok(metadata) => (metadata, None),
                 Err(error @ MetadataError::InvalidGd3(_)) => {
                     (TrackMetadata::default(), Some(error.to_string()))
@@ -1707,6 +1730,9 @@ fn load_sequencer_with_factories(
             };
             let header = soundlog::vgm::VgmHeader::from_bytes(&bytes)
                 .map_err(|error| format!("failed to parse VGM header: {error}"))?;
+            let extra = header
+                .extra_header_from_bytes(&bytes)
+                .map_err(|error| format!("failed to parse VGM extra header: {error}"))?;
             for (filename, description, chip, kind) in [
                 (
                     "ym2608_adpcm_rom.bin",
@@ -1721,15 +1747,52 @@ fn load_sequencer_with_factories(
                     ExternalRomKind::Ymf278bPcm,
                 ),
             ] {
-                if let Some(data) = load_adjacent_rom(path, filename, description)? {
+                if let Some(rom_path) = adjacent_rom_path(path, filename, description)? {
+                    let mut software_instances = Vec::new();
+                    let mut has_hardware = false;
                     for (instance, _, _) in header
                         .chip_instances()
                         .iter()
                         .filter(|(_, candidate, _)| *candidate == chip)
                     {
+                        let (id, raw_clock) = match chip {
+                            Chip::Ym2608 => {
+                                (soundlog::vgm::header::ChipId::Ym2608, header.ym2608_clock)
+                            }
+                            Chip::Ymf278b => {
+                                (soundlog::vgm::header::ChipId::Ymf278b, header.ymf278b_clock)
+                            }
+                            _ => unreachable!("external ROM chip"),
+                        };
+                        let clock = extra
+                            .as_ref()
+                            .and_then(|extra| extra.chip_clock(id, *instance))
+                            .unwrap_or(raw_clock)
+                            & 0x3fff_ffff;
+                        if hardware_route(&chip, *instance, clock)? {
+                            has_hardware = true;
+                            let message = format!(
+                                "{description} not applied to hardware-routed {chip:?} {instance:?}; using device ROM"
+                            );
+                            match &mut warning {
+                                Some(warning) => {
+                                    warning.push_str("; ");
+                                    warning.push_str(&message);
+                                }
+                                None => warning = Some(message),
+                            }
+                            continue;
+                        }
+                        software_instances.push(*instance);
+                    }
+                    if software_instances.is_empty() && has_hardware {
+                        continue;
+                    }
+                    let data = load_adjacent_rom(&rom_path, description)?;
+                    for instance in software_instances {
                         options.external_roms.push(ExternalRom {
                             kind,
-                            instance: *instance,
+                            instance,
                             data: Arc::clone(&data),
                         });
                     }
@@ -1845,11 +1908,11 @@ fn parse_ndsif_ports(settings: &NdsifSettings) -> Result<Vec<String>, String> {
 }
 
 /// Load an optional adjacent ROM for each available chip instance.
-fn load_adjacent_rom(
+fn adjacent_rom_path(
     input_path: &Path,
     filename: &str,
     description: &str,
-) -> Result<Option<Arc<[u8]>>, String> {
+) -> Result<Option<PathBuf>, String> {
     let rom_path = input_path.with_file_name(filename);
     match fs::metadata(&rom_path) {
         Ok(metadata) if metadata.is_file() => {}
@@ -1868,12 +1931,16 @@ fn load_adjacent_rom(
         }
     }
 
-    let rom = read_path(&rom_path, MAX_FILE_BYTES)?;
+    Ok(Some(rom_path))
+}
+
+fn load_adjacent_rom(rom_path: &Path, description: &str) -> Result<Arc<[u8]>, String> {
+    let rom = read_path(rom_path, MAX_FILE_BYTES)?;
     if rom.is_empty() {
         return Err(format!("{description} is empty: {}", rom_path.display()));
     }
 
-    Ok(Some(rom.into()))
+    Ok(rom.into())
 }
 
 /// Convert fade seconds to the VGM reference sample rate.
@@ -3355,6 +3422,151 @@ mod tests {
 
         fs::remove_dir_all(&directory).unwrap();
         assert!(has_audio);
+    }
+
+    #[test]
+    fn external_roms_follow_automatic_hardware_routes_per_instance() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use ndsif::WriteId;
+        use ndsif_transport::{NdsifRegisterEvent, NdsifRoutingTransport, NdsifTransport};
+        use soundlog::vgm::VgmExtraHeader;
+        use soundlog::vgm::header::{ChipClock, ChipId};
+
+        struct Device {
+            write_id: WriteId,
+            instance: u8,
+            clock: u32,
+        }
+        impl NdsifTransport for Device {
+            fn configure_chip(&mut self, _: WriteId, _: u8, _: u32) -> Result<(), String> {
+                Ok(())
+            }
+            fn schedule_register_write(&mut self, _: NdsifRegisterEvent) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        impl NdsifRoutingTransport for Device {
+            fn supports_route_clock(&self, id: WriteId, instance: u8, clock: u32) -> bool {
+                (id, instance, clock) == (self.write_id, self.instance, self.clock)
+            }
+            fn supports_route_audio(&self, _: u8, _: u32) -> bool {
+                false
+            }
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "chipstream-gstreamer-routed-rom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let settings = RenderSettings {
+            sample_rate: 44_100,
+            chunk_frames: 256,
+            play_count: 1,
+            fadeout_samples: None,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+            xgm_track: 0,
+        };
+        for (chip, id, write_id, clock, filename) in [
+            (
+                Chip::Ym2608,
+                ChipId::Ym2608,
+                0x56,
+                8_000_000,
+                "ym2608_adpcm_rom.bin",
+            ),
+            (
+                Chip::Ymf278b,
+                ChipId::Ymf278b,
+                0xd0,
+                33_868_800,
+                "yrw801.rom",
+            ),
+        ] {
+            let secondary_clock = clock - 1000;
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(chip.clone(), Instance::Primary, clock);
+            builder.register_chip(chip.clone(), Instance::Secondary, clock);
+            builder.set_extra_header(VgmExtraHeader {
+                chip_clocks: vec![ChipClock::new(id, secondary_clock)],
+                ..Default::default()
+            });
+            builder.add_vgm_command(WaitSamples(100));
+            let path = directory.join("song.vgm");
+            fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+            fs::write(directory.join(filename), [1]).unwrap();
+            for hardware_instance in [Instance::Primary, Instance::Secondary] {
+                let expected_clock = if hardware_instance == Instance::Primary {
+                    clock
+                } else {
+                    secondary_clock
+                };
+                let devices = vec![Rc::new(RefCell::new(Device {
+                    write_id: WriteId::try_from(write_id).unwrap(),
+                    instance: hardware_instance as u8,
+                    clock: expected_clock,
+                }))];
+                let factories =
+                    chipstream_ndsif::create_automatic_transport_factories(&devices, false);
+                let (_, _, warning, _) = load_sequencer_with_factories(
+                    &path,
+                    None,
+                    settings,
+                    factories,
+                    |chip, instance, clock| {
+                        automatic_ymfm_hardware_route(&devices, chip, instance, clock, None)
+                            .map(|route| route.is_some())
+                            .map_err(|error| error.to_string())
+                    },
+                )
+                .unwrap();
+                let warning = warning.expect("hardware ROM warning");
+                assert!(
+                    warning.contains(&format!("{hardware_instance:?}")),
+                    "{warning}"
+                );
+                assert!(warning.contains("using device ROM"), "{warning}");
+            }
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(chip.clone(), Instance::Primary, clock);
+            builder.add_vgm_command(WaitSamples(100));
+            fs::write(&path, Vec::<u8>::try_from(builder.finalize()).unwrap()).unwrap();
+            fs::write(directory.join(filename), []).unwrap();
+            let devices = vec![Rc::new(RefCell::new(Device {
+                write_id: WriteId::try_from(write_id).unwrap(),
+                instance: 0,
+                clock,
+            }))];
+            let factories = chipstream_ndsif::create_automatic_transport_factories(&devices, false);
+            let (_, _, warning, _) = load_sequencer_with_factories(
+                &path,
+                None,
+                settings,
+                factories,
+                |chip, instance, clock| {
+                    automatic_ymfm_hardware_route(&devices, chip, instance, clock, None)
+                        .map(|route| route.is_some())
+                        .map_err(|error| error.to_string())
+                },
+            )
+            .unwrap();
+            assert!(warning.unwrap().contains("using device ROM"));
+            assert!(
+                load_sequencer(&path, None, settings)
+                    .err()
+                    .unwrap()
+                    .contains("empty")
+            );
+            fs::remove_file(directory.join(filename)).unwrap();
+        }
+        fs::remove_file(directory.join("song.vgm")).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]

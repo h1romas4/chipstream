@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use super::{ChipError, ChipRegisterWrite, SampleRate, SoundChip, SoundChipState, StereoMute};
+use super::{
+    ChipError, ChipRegisterWrite, ExternalRomKind, SampleRate, SoundChip, SoundChipState,
+    StereoMute,
+};
 use crate::sequencer::channel_mute::ChannelMutePolicy;
 use crate::sequencer::{Chip, Instance};
 
@@ -100,6 +103,9 @@ impl<C: ChannelMuteOutput> SoundChip for MutedChip<C> {
     }
     fn write_rom(&mut self, start: usize, data: &[u8]) -> Result<(), ChipError> {
         self.chip.write_rom(start, data)
+    }
+    fn set_external_rom(&mut self, kind: ExternalRomKind, data: &[u8]) -> Result<(), ChipError> {
+        self.chip.set_external_rom(kind, data)
     }
     fn write_ram(&mut self, start: usize, data: &[u8]) -> Result<(), ChipError> {
         self.chip.write_ram(start, data)

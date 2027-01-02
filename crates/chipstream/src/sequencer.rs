@@ -30,6 +30,7 @@ mod volume;
 #[cfg(feature = "xgm")]
 mod xgm;
 
+pub use crate::chip::ExternalRomKind;
 #[cfg(feature = "mdx")]
 pub use duration::measure_mdx_duration_frames;
 #[cfg(feature = "s98")]
@@ -61,9 +62,9 @@ pub use soundlog::chip::event::{StateEvent, ToneInfo};
 pub use soundlog::stream_budget::StreamWorkLimits;
 pub use soundlog::vgm::command::Instance;
 pub use vgm::{
-    ExternalRom, ExternalRomKind, GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits,
-    NativeOutput, VgmRenderLimits, VgmRenderResource, VgmSequencer, VgmSequencerCheckpoint,
-    VgmSequencerError, VgmSequencerOptions,
+    ExternalRom, GeneratorConfig, GeneratorLoopMarker, GeneratorStreamLimits, NativeOutput,
+    VgmRenderLimits, VgmRenderResource, VgmSequencer, VgmSequencerCheckpoint, VgmSequencerError,
+    VgmSequencerOptions,
 };
 #[cfg(feature = "xgm")]
 pub use xgm::{XgmSequencer, XgmSequencerOptions};

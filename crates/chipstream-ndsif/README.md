@@ -89,6 +89,10 @@ chips use chipstream's normal emulation where available. AY8910 is silent by
 default without a factory; native emulation can be explicitly registered.
 Errors opening or initializing a configured device are returned.
 
+[`automatic_ymfm_hardware_route`] checks the same capability selection before
+constructing a player. NDSIF cannot upload external ROMs; applications must
+omit them for hardware-routed instances or report an error.
+
 ## Connect devices and play
 
 [`NdsifSerialConfig`] requires all connection and initialization settings:

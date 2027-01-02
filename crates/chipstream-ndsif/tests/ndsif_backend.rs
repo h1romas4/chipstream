@@ -6,8 +6,8 @@ use std::{
 use chipstream::{
     chip::{ChipError, ChipRegisterWrite, ScheduledChip, SoundChip},
     sequencer::{
-        Chip, ChipFactoryRegistry, Instance, PlaybackOptions, VgmSequencer, VgmSequencerError,
-        VgmSequencerOptions,
+        Chip, ChipFactoryRegistry, ExternalRom, ExternalRomKind, Instance, PlaybackOptions,
+        VgmSequencer, VgmSequencerError, VgmSequencerOptions,
     },
 };
 use chipstream_ndsif::{
@@ -58,6 +58,148 @@ fn automatic_vrc7_emulation_fallback_matches_builtin() {
         assert!(expected.iter().flatten().any(|sample| sample.abs() > 0.001));
         assert_eq!(render(&mut fallback), expected);
     }
+}
+
+#[test]
+fn automatic_yamaha_fallback_uses_sequencer_external_memory() {
+    for (chip, clock, kind) in [
+        (Chip::Ym2608, 8_000_000, ExternalRomKind::Ym2608Rhythm),
+        (Chip::Ymf278b, 33_868_800, ExternalRomKind::Ymf278bPcm),
+    ] {
+        for instance in [Instance::Primary, Instance::Secondary] {
+            let mut builder = VgmBuilder::new();
+            builder.register_chip(chip.clone(), Instance::Primary, clock);
+            if instance == Instance::Secondary {
+                builder.register_chip(chip.clone(), instance, clock);
+            }
+            let rom = match kind {
+                ExternalRomKind::Ym2608Rhythm => {
+                    for (register, value) in [(0x11, 0x3f), (0x18, 0xdf), (0x10, 0x01)] {
+                        builder.add_chip_write(
+                            instance,
+                            Ym2608Spec {
+                                port: 0,
+                                register,
+                                value,
+                            },
+                        );
+                    }
+                    vec![0x77; 8192]
+                }
+                ExternalRomKind::Ymf278bPcm => {
+                    for (port, register, value) in [
+                        (1, 0x05, 0x03),
+                        (2, 0xf9, 0),
+                        (2, 0x08, 0),
+                        (2, 0x20, 0),
+                        (2, 0x38, 0),
+                        (2, 0x50, 1),
+                        (2, 0x68, 0x80),
+                    ] {
+                        builder.add_chip_write(
+                            instance,
+                            Ymf278bSpec {
+                                port,
+                                register,
+                                value,
+                            },
+                        );
+                        builder.add_vgm_command(WaitSamples(4));
+                    }
+                    let mut rom = vec![0; 512];
+                    rom[..12].copy_from_slice(&[0, 1, 0, 0, 0, 0xff, 0x80, 0, 0xf0, 0, 0xf0, 0]);
+                    for (i, sample) in rom[256..384].iter_mut().enumerate() {
+                        *sample = if i % 32 < 16 { 0x70 } else { 0x90 };
+                    }
+                    rom
+                }
+                _ => unreachable!(),
+            };
+            builder.add_vgm_command(WaitSamples(4410));
+            let document = builder.finalize();
+            let options = VgmSequencerOptions {
+                external_roms: vec![ExternalRom::new(kind, instance, rom)],
+                ..Default::default()
+            };
+            let mut builtin =
+                VgmSequencer::new(document.clone(), 44_100, 256, options.clone()).unwrap();
+            let mut fallback = VgmSequencer::new_with_factories(
+                document,
+                44_100,
+                256,
+                options,
+                chipstream_ndsif::create_chip_factories(&[]).unwrap(),
+            )
+            .unwrap();
+            let render = |player: &mut VgmSequencer<'_>| {
+                let mut frames = Vec::new();
+                while let Some(block) = player.render().unwrap() {
+                    frames.extend_from_slice(block.frames());
+                }
+                frames
+            };
+            let expected = render(&mut builtin);
+            assert!(expected.iter().flatten().any(|sample| sample.abs() > 0.001));
+            assert_eq!(render(&mut fallback), expected);
+        }
+    }
+}
+
+#[test]
+fn automatic_ym2610_fallback_reads_embedded_rom_blocks() {
+    use soundlog::vgm::command::DataBlock;
+
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2610b, Instance::Primary, 8_000_000);
+    let mut data = 256_u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&0_u32.to_le_bytes());
+    data.extend_from_slice(&[0x77; 256]);
+    builder.add_vgm_command(DataBlock {
+        marker: 0x66,
+        chip_instance: 0,
+        data_type: 0x82,
+        size: data.len() as u32,
+        data,
+    });
+    for (register, value) in [
+        (1, 0x3f),
+        (8, 0xdf),
+        (0x10, 0),
+        (0x18, 0),
+        (0x20, 0),
+        (0x28, 0),
+        (0, 1),
+    ] {
+        builder.add_chip_write(
+            Instance::Primary,
+            Ym2610Spec {
+                port: 1,
+                register,
+                value,
+            },
+        );
+    }
+    builder.add_vgm_command(WaitSamples(4410));
+    let document = builder.finalize();
+    let mut builtin = VgmSequencer::new(document.clone(), 44_100, 256, Default::default()).unwrap();
+    let mut fallback = VgmSequencer::new_with_factories(
+        document,
+        44_100,
+        256,
+        Default::default(),
+        chipstream_ndsif::create_chip_factories(&[]).unwrap(),
+    )
+    .unwrap();
+    let render = |player: &mut VgmSequencer<'_>| {
+        let mut frames = Vec::new();
+        while let Some(block) = player.render().unwrap() {
+            frames.extend_from_slice(block.frames());
+        }
+        frames
+    };
+    let expected = render(&mut builtin);
+    assert!(expected.iter().flatten().any(|sample| sample.abs() > 0.001));
+    assert_eq!(render(&mut fallback), expected);
 }
 
 #[test]

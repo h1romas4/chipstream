@@ -92,6 +92,16 @@ use std::num::NonZeroU32;
 
 use soundlog::chip::Chip;
 
+/// Supported kinds of external chip ROM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExternalRomKind {
+    /// YM2608 internal rhythm instrument samples.
+    Ym2608Rhythm,
+    /// YMF278B PCM sample ROM.
+    Ymf278bPcm,
+}
+
 #[cfg(feature = "ay8910")]
 pub use ay8910::Ay8910;
 #[cfg(feature = "c140")]
@@ -323,6 +333,19 @@ pub trait SoundChip {
     /// written region are preserved.
     fn write_rom(&mut self, _start: usize, _data: &[u8]) -> Result<(), ChipError> {
         Err(ChipError::UnsupportedRom(self.chip_type().clone()))
+    }
+
+    /// Replace the complete contents of the specified external ROM.
+    ///
+    /// Custom sequencer backends must implement this for external ROM options.
+    /// The sequencer may call it again when a VGM ROM block changes the ROM.
+    /// Implementations supporting checkpoints must include the ROM in their
+    /// snapshots. On error, the ROM contents must remain unchanged.
+    fn set_external_rom(&mut self, kind: ExternalRomKind, _data: &[u8]) -> Result<(), ChipError> {
+        Err(ChipError::UnsupportedExternalRom {
+            chip: self.chip_type().clone(),
+            kind,
+        })
     }
 
     /// Write a contiguous portion of a chip's addressable sample RAM.
@@ -598,6 +621,10 @@ impl<T: SoundChip + ?Sized> SoundChip for Box<T> {
         (**self).write_rom(start, data)
     }
 
+    fn set_external_rom(&mut self, kind: ExternalRomKind, data: &[u8]) -> Result<(), ChipError> {
+        (**self).set_external_rom(kind, data)
+    }
+
     /// Forward RAM writes to the boxed backend.
     fn write_ram(&mut self, start: usize, data: &[u8]) -> Result<(), ChipError> {
         (**self).write_ram(start, data)
@@ -639,6 +666,13 @@ pub enum ChipError {
     },
     /// The chip has no writable sample ROM.
     UnsupportedRom(Chip),
+    /// The backend does not support the requested external ROM.
+    UnsupportedExternalRom {
+        /// Target chip.
+        chip: Chip,
+        /// Requested external ROM.
+        kind: ExternalRomKind,
+    },
     /// The chip has no writable sample RAM.
     UnsupportedRam(Chip),
     /// The sample RAM write exceeds the chip's addressable memory.
@@ -734,6 +768,9 @@ impl fmt::Display for ChipError {
                 write!(f, "write for {expected:?} cannot be applied to {actual:?}")
             }
             Self::UnsupportedRom(chip) => write!(f, "{chip:?} has no writable sample ROM"),
+            Self::UnsupportedExternalRom { chip, kind } => {
+                write!(f, "{chip:?} backend does not support external ROM {kind:?}")
+            }
             Self::UnsupportedRam(chip) => write!(f, "{chip:?} has no writable sample RAM"),
             Self::RamOutOfRange {
                 chip,

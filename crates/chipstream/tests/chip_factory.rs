@@ -4,8 +4,9 @@ use chipstream::chip::{ChipError, ChipRegisterWrite, ScheduledChip, SoundChip, S
 #[cfg(feature = "mdx")]
 use chipstream::sequencer::MdxSequencer;
 use chipstream::sequencer::{
-    Ay8910Variant, C140Variant, Chip, ChipBackendSettings, ChipFactoryRegistry, GeneratorConfig,
-    Instance, NativeOutput, Okim6258Divider, VgmSequencer, VgmSequencerError,
+    Ay8910Variant, C140Variant, Chip, ChipBackendSettings, ChipFactoryRegistry, ExternalRom,
+    ExternalRomKind, GeneratorConfig, Instance, NativeOutput, Okim6258Divider, VgmSequencer,
+    VgmSequencerError, VgmSequencerOptions,
 };
 use soundlog::chip::{Ay8910Spec, GameGearPsgSpec, Ym2151Spec, Ym2612Spec};
 use soundlog::vgm::command::{
@@ -517,6 +518,317 @@ fn ay_output_layout_matches_each_custom_backend() {
 
 type DacNotifications = (Instance, Arc<Mutex<Vec<(Instance, bool)>>>);
 type ScheduleTrace = (Instance, Arc<Mutex<Vec<(&'static str, Instance, usize)>>>);
+
+type RomTrace = Arc<Mutex<Vec<(Instance, ExternalRomKind, Vec<u8>)>>>;
+
+struct RomChip {
+    inner: FakeChip,
+    instance: Instance,
+    rom: Vec<u8>,
+    trace: RomTrace,
+    fail: bool,
+}
+
+impl SoundChip for RomChip {
+    fn chip_type(&self) -> &Chip {
+        self.inner.chip_type()
+    }
+
+    fn clock(&self) -> u32 {
+        self.inner.clock()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+
+    fn channels(&self) -> usize {
+        self.inner.channels()
+    }
+
+    fn apply_register_write(&mut self, write: ChipRegisterWrite) -> Result<(), ChipError> {
+        self.inner.apply_register_write(write)
+    }
+
+    fn set_external_rom(&mut self, kind: ExternalRomKind, data: &[u8]) -> Result<(), ChipError> {
+        if self.fail {
+            return Err(ChipError::InvalidConfiguration {
+                chip: self.chip_type().clone(),
+                reason: "ROM rejected",
+            });
+        }
+        self.rom = data.to_vec();
+        self.trace
+            .lock()
+            .unwrap()
+            .push((self.instance, kind, self.rom.clone()));
+        Ok(())
+    }
+
+    fn generate(&mut self, samples: &mut [i32]) -> Result<(), ChipError> {
+        self.inner.generate(samples)
+    }
+
+    fn reset(&mut self) {}
+
+    fn save_state(&mut self) -> Result<Box<dyn SoundChipState>, ChipError> {
+        Ok(Box::new(self.rom.clone()))
+    }
+
+    fn restore_state(&mut self, state: &dyn SoundChipState) -> Result<(), ChipError> {
+        self.rom = state
+            .as_any()
+            .downcast_ref::<Vec<u8>>()
+            .ok_or_else(|| ChipError::InvalidStateSnapshot(self.chip_type().clone()))?
+            .clone();
+        self.trace.lock().unwrap().push((
+            self.instance,
+            ExternalRomKind::Ymf278bPcm,
+            self.rom.clone(),
+        ));
+        Ok(())
+    }
+}
+
+fn rom_factories(chip: Chip, trace: RomTrace, fail: bool) -> ChipFactoryRegistry {
+    let mut factories = ChipFactoryRegistry::new();
+    factories.register(chip, move |config| {
+        Ok(Box::new(RomChip {
+            inner: FakeChip::new(
+                config.chip().clone(),
+                config.clock(),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            instance: config.instance(),
+            rom: Vec::new(),
+            trace: Arc::clone(&trace),
+            fail,
+        }))
+    });
+    factories
+}
+
+#[test]
+fn custom_external_rom_reaches_only_the_requested_instance() {
+    for (chip, clock, kind) in [
+        (Chip::Ym2608, 8_000_000, ExternalRomKind::Ym2608Rhythm),
+        (Chip::Ymf278b, 33_868_800, ExternalRomKind::Ymf278bPcm),
+    ] {
+        let mut builder = VgmBuilder::new();
+        builder.register_chip(chip.clone(), Instance::Primary, clock);
+        builder.register_chip(chip.clone(), Instance::Secondary, clock);
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        VgmSequencer::new_with_factories(
+            builder.finalize(),
+            44_100,
+            64,
+            VgmSequencerOptions {
+                external_roms: vec![ExternalRom::new(kind, Instance::Secondary, &[1, 2][..])],
+                ..Default::default()
+            },
+            rom_factories(chip, Arc::clone(&trace), false),
+        )
+        .unwrap();
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [(Instance::Secondary, kind, vec![1, 2])]
+        );
+    }
+}
+
+#[test]
+fn custom_external_rom_supports_optional_factory_fallback() {
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2608, Instance::Primary, 8_000_000);
+    builder.register_chip(Chip::Ym2608, Instance::Secondary, 8_000_000);
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&trace);
+    let mut factories = ChipFactoryRegistry::new();
+    factories.register_optional(Chip::Ym2608, move |config| {
+        if config.instance() == Instance::Primary {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(RomChip {
+            inner: FakeChip::new(
+                config.chip().clone(),
+                config.clock(),
+                Arc::new(Mutex::new(Vec::new())),
+            ),
+            instance: config.instance(),
+            rom: Vec::new(),
+            trace: Arc::clone(&captured),
+            fail: false,
+        })))
+    });
+    VgmSequencer::new_with_factories(
+        builder.finalize(),
+        44_100,
+        64,
+        VgmSequencerOptions {
+            external_roms: vec![
+                ExternalRom::new(ExternalRomKind::Ym2608Rhythm, Instance::Primary, &[1][..]),
+                ExternalRom::new(ExternalRomKind::Ym2608Rhythm, Instance::Secondary, &[2][..]),
+            ],
+            ..Default::default()
+        },
+        factories,
+    )
+    .unwrap();
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [(Instance::Secondary, ExternalRomKind::Ym2608Rhythm, vec![2])]
+    );
+}
+
+#[test]
+fn custom_external_rom_errors_are_reported() {
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ym2608, Instance::Primary, 8_000_000);
+    let document = builder.finalize();
+    let options = VgmSequencerOptions {
+        external_roms: vec![ExternalRom::new(
+            ExternalRomKind::Ym2608Rhythm,
+            Instance::Primary,
+            &[1][..],
+        )],
+        ..Default::default()
+    };
+    let mut factories = ChipFactoryRegistry::new();
+    factories.register(Chip::Ym2608, |config| {
+        Ok(Box::new(FakeChip::new(
+            config.chip().clone(),
+            config.clock(),
+            Arc::new(Mutex::new(Vec::new())),
+        )))
+    });
+    assert!(matches!(
+        VgmSequencer::new_with_factories(document.clone(), 44_100, 64, options.clone(), factories),
+        Err(VgmSequencerError::Chip(ChipError::UnsupportedExternalRom {
+            chip: Chip::Ym2608,
+            kind: ExternalRomKind::Ym2608Rhythm,
+        }))
+    ));
+    assert!(matches!(
+        VgmSequencer::new_with_factories(
+            document,
+            44_100,
+            64,
+            options,
+            rom_factories(Chip::Ym2608, Arc::new(Mutex::new(Vec::new())), true),
+        ),
+        Err(VgmSequencerError::Chip(ChipError::InvalidConfiguration {
+            reason: "ROM rejected",
+            ..
+        }))
+    ));
+}
+
+#[cfg(feature = "s98")]
+#[test]
+fn custom_external_rom_is_applied_to_s98_and_generators() {
+    use chipstream::sequencer::{S98Sequencer, S98SequencerOptions};
+    use soundlog::s98::{S98Builder, S98Command, S98Header, S98Version, S98VgmGenerator};
+
+    let mut builder = S98Builder::new(S98Header::new(S98Version::V3));
+    builder.push(S98Command::Wait(100));
+    let document = builder.finalize().unwrap();
+    let source = S98VgmGenerator::new(document.clone(), Default::default()).unwrap();
+    let header = source.vgm_header().clone();
+    let rom = ExternalRom::new(
+        ExternalRomKind::Ym2608Rhythm,
+        Instance::Primary,
+        &[3, 4][..],
+    );
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    S98Sequencer::new_with_factories(
+        document.clone(),
+        44_100,
+        64,
+        S98SequencerOptions {
+            external_roms: vec![rom.clone()],
+            ..Default::default()
+        },
+        rom_factories(Chip::Ym2608, Arc::clone(&trace), false),
+    )
+    .unwrap();
+    let config = || GeneratorConfig {
+        header: header.clone(),
+        external_roms: vec![rom.clone()],
+        ..Default::default()
+    };
+    VgmSequencer::from_generator_with_factories(
+        Box::new(source),
+        config(),
+        44_100,
+        64,
+        rom_factories(Chip::Ym2608, Arc::clone(&trace), false),
+    )
+    .unwrap();
+    VgmSequencer::from_generator_factory_with_factories(
+        move || {
+            Ok(Box::new(S98VgmGenerator::new(
+                document.clone(),
+                Default::default(),
+            )?))
+        },
+        config(),
+        44_100,
+        64,
+        rom_factories(Chip::Ym2608, Arc::clone(&trace), false),
+    )
+    .unwrap();
+    assert_eq!(
+        *trace.lock().unwrap(),
+        vec![(Instance::Primary, ExternalRomKind::Ym2608Rhythm, vec![3, 4]); 3]
+    );
+}
+
+#[test]
+fn custom_external_rom_tracks_vgm_blocks_and_checkpoint_restore() {
+    let mut builder = VgmBuilder::new();
+    builder.register_chip(Chip::Ymf278b, Instance::Primary, 33_868_800);
+    let mut data = 4_u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&1_u32.to_le_bytes());
+    data.push(9);
+    builder.add_vgm_command(VgmCommand::DataBlock(Box::new(DataBlock {
+        marker: 0x66,
+        chip_instance: 0,
+        data_type: 0x84,
+        size: data.len() as u32,
+        data,
+    })));
+    builder.add_vgm_command(WaitSamples(100));
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let mut player = VgmSequencer::new_with_factories(
+        builder.finalize(),
+        44_100,
+        64,
+        VgmSequencerOptions {
+            external_roms: vec![ExternalRom::new(
+                ExternalRomKind::Ymf278bPcm,
+                Instance::Primary,
+                &[1, 2, 3, 4][..],
+            )],
+            ..Default::default()
+        },
+        rom_factories(Chip::Ymf278b, Arc::clone(&trace), false),
+    )
+    .unwrap();
+    let checkpoint = player.checkpoint().unwrap();
+    player.render().unwrap();
+    player.restore_checkpoint(&checkpoint).unwrap();
+    player.render().unwrap();
+    let values: Vec<_> = trace.lock().unwrap().iter().map(|x| x.2.clone()).collect();
+    assert_eq!(
+        values,
+        [
+            vec![1, 2, 3, 4],
+            vec![1, 9, 3, 4],
+            vec![1, 2, 3, 4],
+            vec![1, 9, 3, 4]
+        ]
+    );
+}
 
 struct FakeChip {
     chip: Chip,

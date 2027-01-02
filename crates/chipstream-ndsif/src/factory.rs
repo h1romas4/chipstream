@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use chipstream::chip::{ChipError, Sn76496, YmfmChip};
+use chipstream::chip::{ChipError, Sn76496};
 use chipstream::sequencer::{
     Chip, ChipBackendSettings, ChipFactoryConfig, ChipFactoryRegistry, Instance,
 };
@@ -141,7 +141,7 @@ pub fn create_automatic_transport_factories_with_policy<T: NdsifRoutingTransport
         let registered_chip = chip.clone();
         let chip_transports = Rc::clone(&transports);
         let policy = Rc::clone(&policy);
-        factories.register(chip, move |config| {
+        factories.register_optional(chip, move |config| {
             let instance = instance_number(config.instance());
             let oki_timing_clock = if registered_chip == Chip::Ym2151 {
                 config.source_okim6258_clock()
@@ -158,20 +158,14 @@ pub fn create_automatic_transport_factories_with_policy<T: NdsifRoutingTransport
             )?;
             if let Some((device, transport)) = transport {
                 let options = select_route(&policy, device, config)?;
-                Ok(Box::new(NdsifSoundChip::with_target_options(
+                Ok(Some(Box::new(NdsifSoundChip::with_target_options(
                     config,
                     config.instance(),
                     transport,
                     options,
-                )?))
+                )?)))
             } else {
-                let backend = match config.settings() {
-                    ChipBackendSettings::Ym2413 { is_vrc7 } => {
-                        YmfmChip::with_ym2413_variant(config.clock(), *is_vrc7, Default::default())?
-                    }
-                    _ => YmfmChip::new(registered_chip.clone(), config.clock())?,
-                };
-                Ok(Box::new(backend))
+                Ok(None)
             }
         });
     }
@@ -258,6 +252,42 @@ pub fn create_automatic_transport_factories_with_policy<T: NdsifRoutingTransport
     });
 
     factories
+}
+
+/// Find the automatic hardware target for a Yamaha chip instance.
+///
+/// Uses the same device order and capability checks as the automatic
+/// factories. `source_okim6258_clock` is relevant to YM2151 only. This does
+/// not configure the device or validate the selected route policy.
+///
+/// # Errors
+///
+/// Returns an error for an unsupported chip or a borrowed transport.
+pub fn automatic_ymfm_hardware_route<T: NdsifRoutingTransport>(
+    transports: &[Rc<RefCell<T>>],
+    chip: &Chip,
+    instance: Instance,
+    clock: u32,
+    source_okim6258_clock: Option<u32>,
+) -> Result<Option<usize>, ChipError> {
+    if *chip == Chip::Ay8910 {
+        return Err(ChipError::UnsupportedChip(chip.clone()));
+    }
+    let write_id = chip_write_id(chip).ok_or_else(|| ChipError::UnsupportedChip(chip.clone()))?;
+    let oki_clock = if *chip == Chip::Ym2151 {
+        source_okim6258_clock
+    } else {
+        None
+    };
+    Ok(find_transport(
+        transports,
+        chip,
+        write_id,
+        instance_number(instance),
+        clock,
+        oki_clock,
+    )?
+    .map(|(index, _)| index))
 }
 
 /// Ask the policy for options after assembling the active source route.

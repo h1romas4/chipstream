@@ -9,6 +9,8 @@
   options or `GeneratorConfig` instead of ROM setters. `VgmSequencerOptions`
   and `S98SequencerOptions` are no longer `Copy`.
 - Add `ExternalRom::new` to accept owned, borrowed, or shared ROM bytes.
+- Deliver external ROMs to registered chip backends via
+  `SoundChip::set_external_rom`, or return an error if unsupported.
 
 ## v0.11.0
 

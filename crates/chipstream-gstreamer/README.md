@@ -41,12 +41,14 @@ GStreamer plugin for VGM, MDX, XGM v1, and S98 playback with `chipstream`.
 | Property changes | Available through the `READY` state |
 | No loop point | Plays to the natural end; embedded MDX fadeout may end playback earlier |
 | Infinite playback (`play-count=0`) | `fadeout-seconds` is not applied |
-| Adjacent `ym2608_adpcm_rom.bin` | Automatically loaded for VGM/VGZ and applied to each YM2608 instance |
-| Adjacent `yrw801.rom` | Automatically loaded for VGM/VGZ and applied to each YMF278B instance |
+| Adjacent `ym2608_adpcm_rom.bin` | Automatically loaded for VGM/VGZ and applied to software YM2608 instances |
+| Adjacent `yrw801.rom` | Automatically loaded for VGM/VGZ and applied to software YMF278B instances |
 
 The plugin does not scan for embedded YMF278B ROM blocks before loading
 `yrw801.rom`; embedded blocks can replace its contents during playback.
 ROM files are not bundled.
+For NDSIF-routed instances, the plugin uses the device's ROM instead and
+reports a warning; NDSIF does not transfer external ROM files.
 
 Input files and decompressed gzip data are limited to 64 MiB. XGM parsing and
 playback also use soundlog's default structural and per-frame command limits;
