@@ -13,7 +13,7 @@ GStreamer plugin for VGM, MDX, XGM v1, and S98 playback with `chipstream`.
 | Tags | VGM and selected XGM track GD3 tags; MDX title; S98 tags |
 | URI protocol | `chipstream://` with an absolute local file path; supported by `playbin` and `playbin3` |
 | Duration query | Exact finite duration when it fits the bounded command scan, including configured loops and fadeout; unbounded or very long playback may be unknown |
-| Seek | Time-format, normal-rate seeks; advances from the current state when seeking forward, or restores the initial state or nearest of two recent checkpoints when seeking backward. Checkpoints are captured about every 30 seconds during playback and forward seeks. If snapshots are unavailable, backward seeks render from the start |
+| Seek | Time-format, normal-rate seeks; uses prefetched PCM when available, otherwise advances from the current state when seeking forward or restores the initial state or nearest of two recent checkpoints when seeking backward. Checkpoints are captured about every 30 seconds during playback and forward seeks. If snapshots are unavailable, backward seeks render from the start |
 
 ### Properties
 
@@ -24,6 +24,7 @@ GStreamer plugin for VGM, MDX, XGM v1, and S98 playback with `chipstream`.
 | `xgm-track` | uint | 0 | Zero-based track index for XGM/XGZ input |
 | `sample-rate` | uint | 48000 | Output rate in Hz (8000–192000) |
 | `chunk-frames` | uint | 512 | Stereo frames per output buffer (64–8192) |
+| `cache-size-bytes` | uint64 | 67108864 | Maximum prefetched PCM bytes; `0` disables prefetch |
 | `play-count` | uint | 2 | Total traversals; `0` repeats indefinitely |
 | `fadeout-seconds` | double | 2.0 | Fade after the final loop point; `0` disables it (maximum 3600) |
 | `ay8910-ym2149` | boolean | true | Emulate AY8910-compatible VGM sources using YM2149 |
@@ -53,6 +54,14 @@ reports a warning; NDSIF does not transfer external ROM files.
 Input files and decompressed gzip data are limited to 64 MiB. XGM parsing and
 playback also use soundlog's default structural and per-frame command limits;
 finite playback uses its default total-frame limit.
+
+For software playback, a separate worker renders a PCM cache from the start of
+the song. The cache holds complete stereo f32 frames (8 bytes each), so its
+capacity is rounded down to a whole frame. The default 64 MiB covers about
+175 seconds at 48 kHz. Cached seeks are fast once the requested audio has
+been generated; outside the cache, playback uses the normal seek path. The
+limit applies to cached PCM, not the additional sequencer and input memory.
+Prefetch uses additional CPU and is disabled for NDSIF playback.
 
 AY8910 software playback defaults to a YM2149 approximation that honors
 YM-family clock dividers. Set `ay8910-ym2149=false` to disable it, leaving AY

@@ -1,11 +1,11 @@
 //! GStreamer source element, playback worker, input loading, and seek handling.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -52,6 +52,7 @@ use ndsif_transport::{
 
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+const DEFAULT_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 192_000;
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
@@ -70,6 +71,7 @@ const MAX_HARDWARE_OPERATIONS: usize = 16_384;
 const CHECKPOINT_INTERVAL_SECONDS: usize = 30;
 const RECENT_CHECKPOINTS: usize = 2;
 const RECEIVE_INTERVAL: Duration = Duration::from_millis(50);
+const PREFETCH_PAUSE: Duration = Duration::from_millis(2);
 const URI_SCHEME: &str = "chipstream";
 
 #[derive(Clone)]
@@ -79,6 +81,7 @@ struct Settings {
     xgm_track: u32,
     sample_rate: u32,
     chunk_frames: u32,
+    cache_bytes: u64,
     play_count: u32,
     fadeout_seconds: f64,
     ay8910_ym2149: bool,
@@ -105,6 +108,7 @@ impl Default for Settings {
             xgm_track: 0,
             sample_rate: DEFAULT_SAMPLE_RATE,
             chunk_frames: DEFAULT_CHUNK_FRAMES,
+            cache_bytes: DEFAULT_CACHE_BYTES,
             play_count: DEFAULT_PLAY_COUNT,
             fadeout_seconds: DEFAULT_FADEOUT_SECONDS,
             ay8910_ym2149: true,
@@ -159,6 +163,7 @@ enum WorkerMessage {
 enum WorkerControl {
     Seek {
         target_frame: u64,
+        generation: u64,
         output: SyncSender<WorkerMessage>,
     },
 }
@@ -235,11 +240,12 @@ impl Sequencer {
         checkpoint: &SequencerCheckpoint,
         target: usize,
         cancelled: &AtomicBool,
+        generation: Option<(&AtomicU64, u64)>,
     ) -> Result<bool, String> {
         match (self, checkpoint) {
             (Self::Vgm(player), SequencerCheckpoint::Vgm(checkpoint)) => {
                 match player.seek_to_frame_with_cancel(checkpoint, target, || {
-                    cancelled.load(Ordering::Acquire)
+                    seek_cancelled(cancelled, generation)
                 }) {
                     Ok(()) => Ok(true),
                     Err(VgmSequencerError::SeekTargetBeyondEnd { .. }) => Ok(false),
@@ -248,7 +254,7 @@ impl Sequencer {
             }
             (Self::Mdx(player), SequencerCheckpoint::Mdx(checkpoint)) => {
                 match player.seek_to_frame_with_cancel(checkpoint, target, || {
-                    cancelled.load(Ordering::Acquire)
+                    seek_cancelled(cancelled, generation)
                 }) {
                     Ok(()) => Ok(true),
                     Err(MdxSequencerError::Playback(VgmSequencerError::SeekTargetBeyondEnd {
@@ -259,7 +265,7 @@ impl Sequencer {
             }
             (Self::S98(player), SequencerCheckpoint::S98(checkpoint)) => {
                 match player.seek_to_frame_with_cancel(checkpoint, target, || {
-                    cancelled.load(Ordering::Acquire)
+                    seek_cancelled(cancelled, generation)
                 }) {
                     Ok(()) => Ok(true),
                     Err(VgmSequencerError::SeekTargetBeyondEnd { .. }) => Ok(false),
@@ -268,7 +274,7 @@ impl Sequencer {
             }
             (Self::Xgm(player), SequencerCheckpoint::Xgm(checkpoint)) => {
                 match player.seek_to_frame_with_cancel(checkpoint, target, || {
-                    cancelled.load(Ordering::Acquire)
+                    seek_cancelled(cancelled, generation)
                 }) {
                     Ok(()) => Ok(true),
                     Err(VgmSequencerError::SeekTargetBeyondEnd { .. }) => Ok(false),
@@ -289,6 +295,7 @@ mod imp {
         worker: Mutex<Option<JoinHandle<()>>>,
         controls: Mutex<Option<Sender<WorkerControl>>>,
         cancelled: Arc<AtomicBool>,
+        seek_generation: Arc<AtomicU64>,
         flushing: AtomicBool,
         hardware_timeline: Mutex<Option<Arc<NdsifHostTimeline>>>,
         hardware_started: AtomicBool,
@@ -305,6 +312,7 @@ mod imp {
                 worker: Mutex::new(None),
                 controls: Mutex::new(None),
                 cancelled: Arc::new(AtomicBool::new(false)),
+                seek_generation: Arc::new(AtomicU64::new(0)),
                 flushing: AtomicBool::new(false),
                 hardware_timeline: Mutex::new(None),
                 hardware_started: AtomicBool::new(false),
@@ -359,6 +367,12 @@ mod imp {
                         .minimum(MIN_CHUNK_FRAMES)
                         .maximum(MAX_CHUNK_FRAMES)
                         .default_value(DEFAULT_CHUNK_FRAMES)
+                        .flags(mutable_ready)
+                        .build(),
+                    glib::ParamSpecUInt64::builder("cache-size-bytes")
+                        .nick("PCM cache size")
+                        .blurb("Maximum bytes of prefetched stereo PCM; 0 disables the cache")
+                        .default_value(DEFAULT_CACHE_BYTES)
                         .flags(mutable_ready)
                         .build(),
                     glib::ParamSpecUInt::builder("play-count")
@@ -444,6 +458,9 @@ mod imp {
                 "chunk-frames" => {
                     settings.chunk_frames = value.get().expect("chunk-frames is an unsigned int")
                 }
+                "cache-size-bytes" => {
+                    settings.cache_bytes = value.get().expect("cache-size-bytes is an unsigned int")
+                }
                 "play-count" => {
                     settings.play_count = value.get().expect("play-count is an unsigned int")
                 }
@@ -486,6 +503,7 @@ mod imp {
                 "xgm-track" => settings.xgm_track.to_value(),
                 "sample-rate" => settings.sample_rate.to_value(),
                 "chunk-frames" => settings.chunk_frames.to_value(),
+                "cache-size-bytes" => settings.cache_bytes.to_value(),
                 "play-count" => settings.play_count.to_value(),
                 "fadeout-seconds" => settings.fadeout_seconds.to_value(),
                 "ay8910-ym2149" => settings.ay8910_ym2149.to_value(),
@@ -901,6 +919,7 @@ mod imp {
             let (sender, receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
             let (control_sender, control_receiver) = mpsc::channel();
             let cancelled = Arc::clone(&self.cancelled);
+            let seek_generation = Arc::clone(&self.seek_generation);
             let duration = Arc::clone(&self.duration);
             let render_settings = RenderSettings {
                 sample_rate: settings.sample_rate,
@@ -932,12 +951,16 @@ mod imp {
                         location: PathBuf::from(location),
                         pdx_location: settings.pdx_location.map(PathBuf::from),
                         render_settings,
+                        cache_bytes: settings.cache_bytes,
                         ndsif_settings,
                         timeline,
                         cancelled,
+                        seek_generation,
                         duration,
                         sender,
                         controls: control_receiver,
+                        #[cfg(test)]
+                        cache_observer: None,
                     });
                 })
                 .map_err(|error| {
@@ -971,9 +994,14 @@ mod imp {
                 .cloned()
                 .ok_or(())?;
             let (output, receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
+            let generation = self
+                .seek_generation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
             control_sender
                 .send(WorkerControl::Seek {
                     target_frame,
+                    generation,
                     output,
                 })
                 .map_err(|_| ())?;
@@ -1046,16 +1074,140 @@ pub(super) fn register(plugin: &gst::Plugin) -> Result<(), glib::BoolError> {
     )
 }
 
+type CachedFrames = Arc<Mutex<Vec<[f32; 2]>>>;
+
 struct RenderWorker {
     location: PathBuf,
     pdx_location: Option<PathBuf>,
     render_settings: RenderSettings,
+    cache_bytes: u64,
     ndsif_settings: NdsifSettings,
     timeline: Arc<NdsifHostTimeline>,
     cancelled: Arc<AtomicBool>,
+    seek_generation: Arc<AtomicU64>,
     duration: Arc<Mutex<Option<gst::ClockTime>>>,
     sender: SyncSender<WorkerMessage>,
     controls: Receiver<WorkerControl>,
+    #[cfg(test)]
+    cache_observer: Option<Sender<Option<CachedFrames>>>,
+}
+
+struct PcmPrefetch {
+    frames: CachedFrames,
+    cancelled: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    errors: Receiver<String>,
+}
+
+impl PcmPrefetch {
+    fn start(
+        location: PathBuf,
+        pdx_location: Option<PathBuf>,
+        settings: RenderSettings,
+        mut files: InputFiles,
+        cache_bytes: u64,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let max_frames = usize::try_from(cache_bytes / size_of::<[f32; 2]>() as u64)
+            .map_err(|_| "PCM cache size exceeds the platform limit".to_owned())?;
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (errors_tx, errors) = mpsc::channel();
+        let worker_frames = Arc::clone(&frames);
+        let worker_cancelled = Arc::clone(&cancelled);
+        files.frozen = true;
+        let worker = thread::Builder::new()
+            .name("chipstream-prefetch".to_owned())
+            .spawn(move || {
+                let result = (|| {
+                    let (mut player, _, _, _) = load_sequencer_from_files(
+                        &location,
+                        pdx_location.as_deref(),
+                        settings,
+                        ChipFactoryRegistry::new(),
+                        &mut files,
+                        |_, _, _| Ok(false),
+                    )?;
+                    while !worker_cancelled.load(Ordering::Acquire)
+                        && !stopped.load(Ordering::Acquire)
+                    {
+                        let Some(block) = player.render()? else {
+                            break;
+                        };
+                        let mut cache = worker_frames
+                            .lock()
+                            .map_err(|_| "PCM cache lock is poisoned".to_owned())?;
+                        let count = (max_frames - cache.len()).min(block.frames().len());
+                        let needed = cache.len() + count;
+                        if cache.capacity() < needed {
+                            let capacity = cache
+                                .capacity()
+                                .saturating_mul(2)
+                                .max(settings.chunk_frames)
+                                .max(needed)
+                                .min(max_frames);
+                            let additional = capacity - cache.len();
+                            cache
+                                .try_reserve_exact(additional)
+                                .map_err(|error| format!("cannot allocate PCM cache: {error}"))?;
+                        }
+                        cache.extend_from_slice(&block.frames()[..count]);
+                        if cache.len() == max_frames {
+                            break;
+                        }
+                        drop(cache);
+                        thread::sleep(PREFETCH_PAUSE);
+                    }
+                    Ok::<(), String>(())
+                })();
+                if let Err(error) = result {
+                    let _ = errors_tx.send(error);
+                }
+            })
+            .map_err(|error| format!("failed to start PCM prefetch: {error}"))?;
+        Ok(Self {
+            frames,
+            cancelled,
+            worker: Some(worker),
+            errors,
+        })
+    }
+
+    fn read(&self, position: usize, count: usize) -> Result<Option<Vec<[f32; 2]>>, String> {
+        let frames = self
+            .frames
+            .lock()
+            .map_err(|_| "PCM cache lock is poisoned".to_owned())?;
+        if position >= frames.len() {
+            return Ok(None);
+        }
+        let end = position.saturating_add(count).min(frames.len());
+        Ok(Some(frames[position..end].to_vec()))
+    }
+
+    fn poll_error(&mut self) -> Option<String> {
+        if let Ok(error) = self.errors.try_recv() {
+            return Some(error);
+        }
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            return Some("PCM prefetch worker panicked".to_owned());
+        }
+        None
+    }
+}
+
+impl Drop for PcmPrefetch {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            eprintln!("PCM prefetch worker panicked");
+        }
+    }
 }
 
 /// Run the render worker, forwarding metadata, audio, seek results, and errors.
@@ -1064,13 +1216,25 @@ fn render_file(worker: RenderWorker) {
         location,
         pdx_location,
         render_settings: settings,
+        cache_bytes,
         ndsif_settings,
         timeline,
         cancelled,
+        seek_generation,
         duration,
         sender,
         controls,
+        #[cfg(test)]
+        cache_observer,
     } = worker;
+    let mut input_files = if cache_bytes >= size_of::<[f32; 2]>() as u64
+        && ndsif_settings.port.is_none()
+        && ndsif_settings.ports.is_none()
+    {
+        InputFiles::recording()
+    } else {
+        InputFiles::default()
+    };
     let result =
         create_chip_factories(&ndsif_settings, timeline).and_then(|(factories, hardware)| {
             let recorders: Vec<_> = hardware
@@ -1078,11 +1242,12 @@ fn render_file(worker: RenderWorker) {
                 .into_iter()
                 .flat_map(|hardware| hardware.devices.iter().map(NdsifWorkerDevice::recorder))
                 .collect();
-            load_sequencer_with_factories(
+            load_sequencer_from_files(
                 &location,
                 pdx_location.as_deref(),
                 settings,
                 factories,
+                &mut input_files,
                 |chip, instance, clock| {
                     automatic_ymfm_hardware_route(&recorders, chip, instance, clock, None)
                         .map(|route| route.is_some())
@@ -1107,6 +1272,7 @@ fn render_file(worker: RenderWorker) {
         }
     };
     let (mut player, metadata, metadata_warning, duration_frames) = result;
+    input_files.frozen = input_files.recording;
     if let Some(hardware) = &mut hardware {
         match NdsifHardwareWorkers::start(
             &hardware.devices,
@@ -1122,6 +1288,28 @@ fn render_file(worker: RenderWorker) {
     }
     let mut sender = sender;
     let mut pending_messages = VecDeque::new();
+    let mut prefetch = if input_files.recording {
+        match PcmPrefetch::start(
+            location.clone(),
+            pdx_location.clone(),
+            settings,
+            input_files.clone(),
+            cache_bytes,
+            Arc::clone(&cancelled),
+        ) {
+            Ok(prefetch) => Some(prefetch),
+            Err(error) => {
+                pending_messages.push_back(WorkerMessage::Warning(error));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(test)]
+    if let Some(observer) = cache_observer {
+        let _ = observer.send(prefetch.as_ref().map(|cache| Arc::clone(&cache.frames)));
+    }
     if let Some(duration_frames) = duration_frames
         && let Some(duration_value) = checked_frame_time(duration_frames, settings.sample_rate)
     {
@@ -1143,6 +1331,8 @@ fn render_file(worker: RenderWorker) {
     }
     pending_messages.push_back(WorkerMessage::Metadata(metadata));
     let mut pending_frames = None;
+    let mut reading_cache = false;
+    let mut current_generation = seek_generation.load(Ordering::Acquire);
     let mut start_frame = 0_u64;
     let mut at_eos = false;
     let mut eos_sent = false;
@@ -1211,6 +1401,13 @@ fn render_file(worker: RenderWorker) {
         if cancelled.load(Ordering::Acquire) {
             return;
         }
+        if let Some(prefetch) = &mut prefetch
+            && let Some(error) = prefetch.poll_error()
+        {
+            pending_messages.push_back(WorkerMessage::Warning(format!(
+                "PCM prefetch failed: {error}"
+            )));
+        }
         if let Some(workers) = hardware
             .as_ref()
             .and_then(|hardware| hardware.workers.as_ref())
@@ -1219,7 +1416,8 @@ fn render_file(worker: RenderWorker) {
             let _ = sender.send(WorkerMessage::Error(error.to_string()));
             return;
         }
-        let control = if (at_eos && eos_sent) || output_detached {
+        let mut control = if output_detached || (at_eos && eos_sent && pending_messages.is_empty())
+        {
             match controls.recv_timeout(RECEIVE_INTERVAL) {
                 Ok(control) => Some(control),
                 Err(RecvTimeoutError::Timeout) => continue,
@@ -1232,22 +1430,55 @@ fn render_file(worker: RenderWorker) {
                 Err(mpsc::TryRecvError::Disconnected) => return,
             }
         };
+        while let Ok(next) = controls.try_recv() {
+            let WorkerControl::Seek { generation, .. } = &next;
+            if seek_generation.load(Ordering::Acquire) == *generation {
+                control = Some(next);
+            }
+        }
         if let Some(WorkerControl::Seek {
             target_frame,
+            generation,
             output,
         }) = control
         {
+            if seek_generation.load(Ordering::Acquire) != generation {
+                continue;
+            }
+            current_generation = generation;
+            let cached = match (usize::try_from(target_frame), prefetch.as_ref()) {
+                (Ok(target), Some(prefetch)) => match prefetch.read(target, 1) {
+                    Ok(frames) => frames.is_some(),
+                    Err(error) => {
+                        let _ = output.send(WorkerMessage::Error(error));
+                        return;
+                    }
+                },
+                _ => false,
+            };
+            if cached {
+                sender = output;
+                start_frame = target_frame;
+                pending_frames = None;
+                reading_cache = true;
+                at_eos = false;
+                eos_sent = false;
+                output_detached = false;
+                continue;
+            }
             match seek_player(
                 &mut player,
                 &mut checkpoints,
                 &mut checkpointing_enabled,
                 &mut next_checkpoint_frame,
+                input_files.recording.then_some(&input_files),
                 SeekRequest {
                     location: &location,
                     pdx_location: pdx_location.as_deref(),
                     settings,
                     target_frame,
                     cancelled: &cancelled,
+                    generation: Some((&seek_generation, generation)),
                     output: &output,
                 },
             ) {
@@ -1255,6 +1486,7 @@ fn render_file(worker: RenderWorker) {
                     sender = output;
                     start_frame = position;
                     pending_frames = pending;
+                    reading_cache = false;
                     at_eos = reached_end;
                     eos_sent = false;
                     output_detached = false;
@@ -1262,6 +1494,9 @@ fn render_file(worker: RenderWorker) {
                 Err(error) => {
                     if cancelled.load(Ordering::Acquire) {
                         return;
+                    }
+                    if seek_generation.load(Ordering::Acquire) != generation {
+                        continue;
                     }
                     let _ = output.send(WorkerMessage::Error(error));
                     return;
@@ -1297,6 +1532,60 @@ fn render_file(worker: RenderWorker) {
                 eos_sent = true;
             }
             continue;
+        }
+        if reading_cache {
+            let frames = match usize::try_from(start_frame)
+                .map_err(|_| "audio position is too large".to_owned())
+                .and_then(|position| {
+                    prefetch
+                        .as_ref()
+                        .expect("cache playback requires a prefetch worker")
+                        .read(position, settings.chunk_frames)
+                }) {
+                Ok(frames) => frames,
+                Err(error) => {
+                    let _ = sender.send(WorkerMessage::Error(error));
+                    return;
+                }
+            };
+            if let Some(frames) = frames {
+                pending_frames = Some(frames);
+            } else {
+                match seek_player(
+                    &mut player,
+                    &mut checkpoints,
+                    &mut checkpointing_enabled,
+                    &mut next_checkpoint_frame,
+                    Some(&input_files),
+                    SeekRequest {
+                        location: &location,
+                        pdx_location: pdx_location.as_deref(),
+                        settings,
+                        target_frame: start_frame,
+                        cancelled: &cancelled,
+                        generation: Some((&seek_generation, current_generation)),
+                        output: &sender,
+                    },
+                ) {
+                    Ok((position, pending, reached_end)) => {
+                        start_frame = position;
+                        pending_frames = pending;
+                        at_eos = reached_end;
+                        reading_cache = false;
+                    }
+                    Err(error) => {
+                        if cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if seek_generation.load(Ordering::Acquire) != current_generation {
+                            continue;
+                        }
+                        let _ = sender.send(WorkerMessage::Error(error));
+                        return;
+                    }
+                }
+                continue;
+            }
         }
         let frames = if let Some(frames) = pending_frames.take() {
             frames
@@ -1448,6 +1737,7 @@ struct SeekRequest<'a> {
     settings: RenderSettings,
     target_frame: u64,
     cancelled: &'a AtomicBool,
+    generation: Option<(&'a AtomicU64, u64)>,
     output: &'a SyncSender<WorkerMessage>,
 }
 
@@ -1459,6 +1749,7 @@ fn seek_player(
     checkpoints: &mut VecDeque<(usize, SequencerCheckpoint)>,
     checkpointing_enabled: &mut bool,
     next_checkpoint_frame: &mut usize,
+    input_files: Option<&InputFiles>,
     request: SeekRequest<'_>,
 ) -> Result<SeekResult, String> {
     let SeekRequest {
@@ -1467,12 +1758,24 @@ fn seek_player(
         settings,
         target_frame,
         cancelled,
+        generation,
         output,
     } = request;
     let target = usize::try_from(target_frame).map_err(|_| "seek target is too large")?;
+    if seek_cancelled(cancelled, generation) {
+        return Err("rendering was cancelled during seek".into());
+    }
     let current = player.position_frames();
     if target < current && nearest_checkpoint(checkpoints, target).is_none() {
-        let (fresh, _, _, _) = load_sequencer(location, pdx_location, settings)?;
+        let mut files = input_files.cloned().unwrap_or_default();
+        let (fresh, _, _, _) = load_sequencer_from_files(
+            location,
+            pdx_location,
+            settings,
+            ChipFactoryRegistry::new(),
+            &mut files,
+            |_, _, _| Ok(false),
+        )?;
         *player = fresh;
         checkpoints.clear();
         *next_checkpoint_frame = settings.sample_rate as usize * CHECKPOINT_INTERVAL_SECONDS;
@@ -1492,11 +1795,14 @@ fn seek_player(
     let (reached_target, pending_frames) = if target < player.position_frames() {
         let checkpoint = nearest_checkpoint(checkpoints, target)
             .ok_or_else(|| "no checkpoint available for backward seek".to_owned())?;
-        (player.seek_to_frame(checkpoint, target, cancelled)?, None)
+        (
+            player.seek_to_frame(checkpoint, target, cancelled, generation)?,
+            None,
+        )
     } else {
         let remaining = u64::try_from(target - player.position_frames())
             .map_err(|_| "seek distance is too large")?;
-        let pending = discard_to_frame(player, remaining, cancelled, |player| {
+        let pending = discard_to_frame(player, remaining, cancelled, generation, |player| {
             if *checkpointing_enabled && player.position_frames() >= *next_checkpoint_frame {
                 match capture_checkpoint(player, checkpoints) {
                     Ok(()) => {
@@ -1515,6 +1821,9 @@ fn seek_player(
         })?;
         (player.position_frames() >= target, pending)
     };
+    if seek_cancelled(cancelled, generation) {
+        return Err("rendering was cancelled during seek".into());
+    }
     let position = if reached_target {
         target
     } else {
@@ -1531,11 +1840,12 @@ fn discard_to_frame(
     player: &mut Sequencer,
     frames_to_discard: u64,
     cancelled: &AtomicBool,
+    generation: Option<(&AtomicU64, u64)>,
     mut on_progress: impl FnMut(&mut Sequencer),
 ) -> Result<Option<Vec<[f32; 2]>>, String> {
     let mut remaining = frames_to_discard;
     while remaining > 0 {
-        if cancelled.load(Ordering::Acquire) {
+        if seek_cancelled(cancelled, generation) {
             return Err("rendering was cancelled during seek".into());
         }
         let Some(block) = player.render()? else {
@@ -1553,7 +1863,13 @@ fn discard_to_frame(
     Ok(None)
 }
 
+fn seek_cancelled(cancelled: &AtomicBool, generation: Option<(&AtomicU64, u64)>) -> bool {
+    cancelled.load(Ordering::Acquire)
+        || generation.is_some_and(|(current, expected)| current.load(Ordering::Acquire) != expected)
+}
+
 /// Load a software-only player, metadata, and measured duration.
+#[cfg(test)]
 fn load_sequencer(
     path: &Path,
     pdx_location: Option<&Path>,
@@ -1569,11 +1885,30 @@ fn load_sequencer(
 }
 
 /// Load an MDX, VGM, or XGM player with optional NDSIF chip factories.
+#[cfg(test)]
 fn load_sequencer_with_factories(
     path: &Path,
     pdx_location: Option<&Path>,
     settings: RenderSettings,
+    factories: ChipFactoryRegistry,
+    hardware_route: impl FnMut(&Chip, Instance, u32) -> Result<bool, String>,
+) -> Result<(Sequencer, TrackMetadata, Option<String>, Option<u64>), String> {
+    load_sequencer_from_files(
+        path,
+        pdx_location,
+        settings,
+        factories,
+        &mut InputFiles::default(),
+        hardware_route,
+    )
+}
+
+fn load_sequencer_from_files(
+    path: &Path,
+    pdx_location: Option<&Path>,
+    settings: RenderSettings,
     mut factories: ChipFactoryRegistry,
+    files: &mut InputFiles,
     mut hardware_route: impl FnMut(&Chip, Instance, u32) -> Result<bool, String>,
 ) -> Result<(Sequencer, TrackMetadata, Option<String>, Option<u64>), String> {
     if settings.ay8910_native {
@@ -1588,7 +1923,7 @@ fn load_sequencer_with_factories(
         }),
         ..Default::default()
     };
-    let bytes = read_path(path, MAX_FILE_BYTES)?;
+    let bytes = files.read(path)?;
     match path.extension().and_then(|extension| extension.to_str()) {
         Some(extension) if extension.eq_ignore_ascii_case("s98") => {
             if pdx_location.is_some() {
@@ -1643,12 +1978,12 @@ fn load_sequencer_with_factories(
                 .map_err(|error| format!("failed to parse MDX header: {error}"))?;
             let pdx_path = match (pdx_location, header.pdx_name.as_deref()) {
                 (Some(path), _) => Some(path.to_path_buf()),
-                (None, Some(name)) => Some(resolve_pdx_path(path, name)?),
+                (None, Some(name)) => Some(files.resolve_pdx_path(path, name)?),
                 (None, None) => None,
             };
             let pdx = pdx_path
                 .as_deref()
-                .map(|path| read_path(path, MAX_FILE_BYTES))
+                .map(|path| files.read(path))
                 .transpose()?;
             let package = MdxPackage::parse_owned(normalized.into_owned(), pdx)
                 .map_err(|error| format!("failed to parse MDX/PDX package: {error}"))?;
@@ -1770,7 +2105,7 @@ fn load_sequencer_with_factories(
                     ExternalRomKind::Ymf278bPcm,
                 ),
             ] {
-                if let Some(rom_path) = adjacent_rom_path(path, filename, description)? {
+                if let Some(rom_path) = files.adjacent_rom_path(path, filename, description)? {
                     let mut software_instances = Vec::new();
                     let mut has_hardware = false;
                     for (instance, _, _) in header
@@ -1811,7 +2146,10 @@ fn load_sequencer_with_factories(
                     if software_instances.is_empty() && has_hardware {
                         continue;
                     }
-                    let data = load_adjacent_rom(&rom_path, description)?;
+                    let data: Arc<[u8]> = files.read(&rom_path)?.into();
+                    if data.is_empty() {
+                        return Err(format!("{description} is empty: {}", rom_path.display()));
+                    }
                     for instance in software_instances {
                         options.external_roms.push(ExternalRom {
                             kind,
@@ -1835,6 +2173,75 @@ fn load_sequencer_with_factories(
             "unsupported input extension for {} (expected .vgm, .vgz, .mdx, .xgm, .xgz, or .s98)",
             path.display()
         )),
+    }
+}
+
+#[derive(Clone, Default)]
+struct InputFiles {
+    files: HashMap<PathBuf, Option<Arc<[u8]>>>,
+    pdx_path: Option<PathBuf>,
+    recording: bool,
+    frozen: bool,
+}
+
+impl InputFiles {
+    fn recording() -> Self {
+        Self {
+            recording: true,
+            ..Self::default()
+        }
+    }
+
+    fn read(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+        if let Some(entry) = self.files.get(path) {
+            return entry
+                .as_ref()
+                .map(|bytes| bytes.to_vec())
+                .ok_or_else(|| format!("input file was absent: {}", path.display()));
+        }
+        if self.frozen {
+            return Err(format!("input file was not captured: {}", path.display()));
+        }
+        let bytes = read_path(path, MAX_FILE_BYTES)?;
+        if self.recording {
+            self.files
+                .insert(path.to_owned(), Some(bytes.clone().into()));
+        }
+        Ok(bytes)
+    }
+
+    fn adjacent_rom_path(
+        &mut self,
+        input_path: &Path,
+        filename: &str,
+        description: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        let path = input_path.with_file_name(filename);
+        if let Some(entry) = self.files.get(&path) {
+            return Ok(entry.as_ref().map(|_| path));
+        }
+        if self.frozen {
+            return Err(format!("ROM presence was not captured: {}", path.display()));
+        }
+        let found = adjacent_rom_path(input_path, filename, description)?;
+        if self.recording && found.is_none() {
+            self.files.insert(path, None);
+        }
+        Ok(found)
+    }
+
+    fn resolve_pdx_path(&mut self, input: &Path, name: &str) -> Result<PathBuf, String> {
+        if self.frozen {
+            return self
+                .pdx_path
+                .clone()
+                .ok_or_else(|| "PDX path was not captured".to_owned());
+        }
+        let path = resolve_pdx_path(input, name)?;
+        if self.recording {
+            self.pdx_path = Some(path.clone());
+        }
+        Ok(path)
     }
 }
 
@@ -1955,15 +2362,6 @@ fn adjacent_rom_path(
     }
 
     Ok(Some(rom_path))
-}
-
-fn load_adjacent_rom(rom_path: &Path, description: &str) -> Result<Arc<[u8]>, String> {
-    let rom = read_path(rom_path, MAX_FILE_BYTES)?;
-    if rom.is_empty() {
-        return Err(format!("{description} is empty: {}", rom_path.display()));
-    }
-
-    Ok(rom.into())
 }
 
 /// Convert fade seconds to the VGM reference sample rate.
@@ -2671,6 +3069,314 @@ mod tests {
     }
 
     #[test]
+    fn pcm_prefetch_uses_captured_input_and_respects_the_byte_limit() {
+        let directory = std::env::temp_dir().join(format!(
+            "chipstream-prefetch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("song.vgm");
+        fs::write(
+            &path,
+            include_bytes!("../../soundlog/assets/vgm/sn76489_a4.vgm"),
+        )
+        .unwrap();
+        let settings = RenderSettings {
+            sample_rate: 48_000,
+            chunk_frames: 512,
+            play_count: 1,
+            fadeout_samples: None,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+            xgm_track: 0,
+        };
+        let mut files = InputFiles::recording();
+        let (mut reference, _, _, _) = load_sequencer_from_files(
+            &path,
+            None,
+            settings,
+            ChipFactoryRegistry::new(),
+            &mut files,
+            |_, _, _| Ok(false),
+        )
+        .unwrap();
+        let mut expected = Vec::new();
+        while expected.len() < 1024 {
+            expected.extend_from_slice(reference.render().unwrap().unwrap().frames());
+        }
+        fs::write(&path, b"changed").unwrap();
+        let rom = directory.join("ym2608_adpcm_rom.bin");
+        fs::write(&rom, []).unwrap();
+
+        let mut prefetch = PcmPrefetch::start(
+            path.clone(),
+            None,
+            settings,
+            files,
+            1024 * size_of::<[f32; 2]>() as u64 + 7,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while prefetch.frames.lock().unwrap().len() < 1024 {
+            assert!(prefetch.poll_error().is_none());
+            assert!(Instant::now() < deadline, "PCM prefetch timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(prefetch.read(0, 2048).unwrap().unwrap(), expected[..1024]);
+        assert!(prefetch.read(1024, 1).unwrap().is_none());
+        assert!(prefetch.poll_error().is_none());
+        drop(prefetch);
+        fs::remove_file(rom).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn pcm_prefetch_uses_the_captured_mdx_and_pdx() {
+        let directory = std::env::temp_dir().join(format!(
+            "chipstream-prefetch-mdx-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("mdx_fm_loop.mdx");
+        let pdx = directory.join("mdx_fm_loop.pdx");
+        fs::write(
+            &path,
+            include_bytes!("../../soundlog/assets/mdx/mdx_fm_loop.mdx"),
+        )
+        .unwrap();
+        fs::write(
+            &pdx,
+            include_bytes!("../../soundlog/assets/mdx/mdx_fm_loop.pdx"),
+        )
+        .unwrap();
+        let settings = RenderSettings {
+            sample_rate: 48_000,
+            chunk_frames: 512,
+            play_count: 1,
+            fadeout_samples: None,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+            xgm_track: 0,
+        };
+        let mut files = InputFiles::recording();
+        let (mut reference, _, _, _) = load_sequencer_from_files(
+            &path,
+            None,
+            settings,
+            ChipFactoryRegistry::new(),
+            &mut files,
+            |_, _, _| Ok(false),
+        )
+        .unwrap();
+        let expected = reference.render().unwrap().unwrap().frames().to_vec();
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&pdx).unwrap();
+
+        let mut prefetch = PcmPrefetch::start(
+            path,
+            None,
+            settings,
+            files,
+            512 * size_of::<[f32; 2]>() as u64,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while prefetch.frames.lock().unwrap().len() < expected.len() {
+            assert!(prefetch.poll_error().is_none());
+            assert!(Instant::now() < deadline, "MDX PCM prefetch timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(prefetch.read(0, 512).unwrap().unwrap(), expected);
+        drop(prefetch);
+        fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn cached_seeks_cross_the_cache_boundary_and_replace_pending_seeks() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../soundlog/assets/vgm/sn76489_a4.vgm");
+        let settings = RenderSettings {
+            sample_rate: 48_000,
+            chunk_frames: 512,
+            play_count: 1,
+            fadeout_samples: None,
+            ay8910_ym2149: true,
+            ay8910_native: false,
+            xgm_track: 0,
+        };
+        let (mut reference, _, _, _) = load_sequencer(&path, None, settings).unwrap();
+        let mut expected = Vec::new();
+        while let Some(block) = reference.render().unwrap() {
+            expected.extend_from_slice(block.frames());
+        }
+        assert!(expected.len() > 16_000);
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let generation = Arc::new(AtomicU64::new(0));
+        let (sender, initial_output) = mpsc::sync_channel(QUEUE_BLOCKS);
+        let (control, controls) = mpsc::channel();
+        let (observer, cache) = mpsc::channel();
+        let worker = thread::spawn({
+            let cancelled = Arc::clone(&cancelled);
+            let seek_generation = Arc::clone(&generation);
+            move || {
+                render_file(RenderWorker {
+                    location: path,
+                    pdx_location: None,
+                    render_settings: settings,
+                    cache_bytes: 1024 * size_of::<[f32; 2]>() as u64,
+                    ndsif_settings: NdsifSettings {
+                        port: None,
+                        ports: None,
+                        baud_rate: DEFAULT_NDSIF_BAUD_RATE,
+                        timeout_ms: DEFAULT_NDSIF_TIMEOUT_MS,
+                        reset_device: true,
+                    },
+                    timeline: Arc::new(NdsifHostTimeline::pending()),
+                    cancelled,
+                    seek_generation,
+                    duration: Arc::new(Mutex::new(None)),
+                    sender,
+                    controls,
+                    cache_observer: Some(observer),
+                });
+            }
+        });
+        let cache = cache
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cache.lock().unwrap().len() < 1024 {
+            assert!(Instant::now() < deadline, "PCM prefetch timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let (output, receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
+        generation.store(1, Ordering::Release);
+        control
+            .send(WorkerControl::Seek {
+                target_frame: 123,
+                generation: 1,
+                output,
+            })
+            .unwrap();
+        drop(initial_output);
+        let read_frames = |receiver: &Receiver<WorkerMessage>, start: usize, count: usize| {
+            let mut actual = Vec::new();
+            while actual.len() < count {
+                match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
+                    WorkerMessage::Frames {
+                        start_frame,
+                        frames,
+                    } => {
+                        assert_eq!(start_frame, (start + actual.len()) as u64);
+                        actual.extend(frames);
+                    }
+                    WorkerMessage::Error(error) => panic!("render failed: {error}"),
+                    WorkerMessage::Eos => panic!("unexpected end of stream"),
+                    _ => {}
+                }
+            }
+            assert_eq!(actual, expected[start..start + actual.len()]);
+        };
+        read_frames(&receiver, 123, 1500);
+
+        let (obsolete_output, obsolete_receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
+        generation.store(2, Ordering::Release);
+        control
+            .send(WorkerControl::Seek {
+                target_frame: 15_000,
+                generation: 2,
+                output: obsolete_output,
+            })
+            .unwrap();
+        let (output, latest_receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
+        generation.store(3, Ordering::Release);
+        control
+            .send(WorkerControl::Seek {
+                target_frame: 222,
+                generation: 3,
+                output,
+            })
+            .unwrap();
+        drop(receiver);
+        drop(obsolete_receiver);
+        read_frames(&latest_receiver, 222, 1500);
+        cancelled.store(true, Ordering::Release);
+        drop(latest_receiver);
+        drop(control);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn pcm_prefetch_is_disabled_when_the_limit_cannot_hold_a_frame() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../soundlog/assets/vgm/sn76489_a4.vgm");
+        for cache_bytes in [0, 7] {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let (sender, receiver) = mpsc::sync_channel(QUEUE_BLOCKS);
+            let (control, controls) = mpsc::channel();
+            let (observer, cache) = mpsc::channel();
+            let worker = thread::spawn({
+                let location = path.clone();
+                let cancelled = Arc::clone(&cancelled);
+                move || {
+                    render_file(RenderWorker {
+                        location,
+                        pdx_location: None,
+                        render_settings: RenderSettings {
+                            sample_rate: 48_000,
+                            chunk_frames: 512,
+                            play_count: 1,
+                            fadeout_samples: None,
+                            ay8910_ym2149: true,
+                            ay8910_native: false,
+                            xgm_track: 0,
+                        },
+                        cache_bytes,
+                        ndsif_settings: NdsifSettings {
+                            port: None,
+                            ports: None,
+                            baud_rate: DEFAULT_NDSIF_BAUD_RATE,
+                            timeout_ms: DEFAULT_NDSIF_TIMEOUT_MS,
+                            reset_device: true,
+                        },
+                        timeline: Arc::new(NdsifHostTimeline::pending()),
+                        cancelled,
+                        seek_generation: Arc::new(AtomicU64::new(0)),
+                        duration: Arc::new(Mutex::new(None)),
+                        sender,
+                        controls,
+                        cache_observer: Some(observer),
+                    });
+                }
+            });
+            assert!(
+                cache
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap()
+                    .is_none()
+            );
+            cancelled.store(true, Ordering::Release);
+            drop(receiver);
+            drop(control);
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn buffer_contains_f32le_stereo_and_frame_timestamps() {
         gst::init().unwrap();
         let success = make_buffer(10, vec![[1.0, -0.5], [0.25, -1.0]], 10).unwrap();
@@ -2710,6 +3416,10 @@ mod tests {
         gst::init().unwrap();
         let defaults = glib::Object::builder::<ChipstreamSrc>().build();
         assert_eq!(defaults.property::<u32>("play-count"), DEFAULT_PLAY_COUNT);
+        assert_eq!(
+            defaults.property::<u64>("cache-size-bytes"),
+            DEFAULT_CACHE_BYTES
+        );
         assert_eq!(defaults.property::<u32>("xgm-track"), 0);
         assert_eq!(
             defaults.property::<f64>("fadeout-seconds"),
@@ -2731,6 +3441,7 @@ mod tests {
 
         let configured = glib::Object::builder::<ChipstreamSrc>()
             .property("play-count", 3_u32)
+            .property("cache-size-bytes", 4096_u64)
             .property("xgm-track", 1_u32)
             .property("fadeout-seconds", 0.5_f64)
             .property("ay8910-ym2149", false)
@@ -2741,6 +3452,7 @@ mod tests {
             .property("ndsif-reset", false)
             .build();
         assert_eq!(configured.property::<u32>("play-count"), 3);
+        assert_eq!(configured.property::<u64>("cache-size-bytes"), 4096);
         assert_eq!(configured.property::<u32>("xgm-track"), 1);
         assert_eq!(configured.property::<f64>("fadeout-seconds"), 0.5);
         assert!(!configured.property::<bool>("ay8910-ym2149"));
@@ -2830,7 +3542,7 @@ mod tests {
             let target = 3300;
             assert!(
                 player
-                    .seek_to_frame(&checkpoint, target, &AtomicBool::new(false))
+                    .seek_to_frame(&checkpoint, target, &AtomicBool::new(false), None)
                     .unwrap()
             );
             let mut seeked = Vec::new();
@@ -2911,7 +3623,7 @@ mod tests {
         let target = frames.len() / 2;
         assert!(
             player
-                .seek_to_frame(&checkpoint, target, &AtomicBool::new(false))
+                .seek_to_frame(&checkpoint, target, &AtomicBool::new(false), None)
                 .unwrap()
         );
         let mut seeked = Vec::new();
@@ -3221,7 +3933,7 @@ mod tests {
             VgmSequencer::from_vgm(data.to_vec(), 48_000, 512, Default::default()).unwrap(),
         );
         let cancelled = AtomicBool::new(false);
-        let mut actual = discard_to_frame(&mut seek_player, target_frame, &cancelled, |_| {})
+        let mut actual = discard_to_frame(&mut seek_player, target_frame, &cancelled, None, |_| {})
             .unwrap()
             .unwrap_or_default();
         while let Some(block) = seek_player.render().unwrap() {
@@ -3287,12 +3999,14 @@ mod tests {
             &mut checkpoints,
             &mut checkpointing_enabled,
             &mut next_checkpoint_frame,
+            None,
             SeekRequest {
                 location: Path::new("unused.vgm"),
                 pdx_location: None,
                 settings,
                 target_frame,
                 cancelled: &cancelled,
+                generation: None,
                 output: &output,
             },
         )
@@ -3362,12 +4076,14 @@ mod tests {
                 checkpoints,
                 checkpointing_enabled,
                 next_checkpoint_frame,
+                None,
                 SeekRequest {
                     location: Path::new("unused.vgm"),
                     pdx_location: None,
                     settings,
                     target_frame,
                     cancelled: &cancelled,
+                    generation: None,
                     output: &output,
                 },
             )
