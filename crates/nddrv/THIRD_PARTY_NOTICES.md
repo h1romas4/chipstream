@@ -3244,7 +3244,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
-- [nddrv 1.3.0](https://github.com/h1romas4/chipstream)
+- [nddrv 1.4.0](https://github.com/h1romas4/chipstream)
 
 ````````````
 BSD 3-Clause License
@@ -3302,8 +3302,8 @@ and attribution notices are collected in license.txt.
 ## BSD 3-Clause "New" or "Revised" License (BSD-3-Clause)
 
 - [chipstream 0.12.0](https://github.com/h1romas4/chipstream)
-- [chipstream-ndsif 0.11.0](https://github.com/h1romas4/chipstream)
-- [nddrv 1.3.0](https://github.com/h1romas4/chipstream)
+- [chipstream-ndsif 0.12.0](https://github.com/h1romas4/chipstream)
+- [nddrv 1.4.0](https://github.com/h1romas4/chipstream)
 - [ndsif 0.1.0](https://github.com/h1romas4/chipstream)
 - [ndsif-transport 0.1.0](https://github.com/h1romas4/chipstream)
 

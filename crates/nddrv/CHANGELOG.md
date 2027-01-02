@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.4.0
 
 - Update `ymfm-sys` to v0.7.0 (ymfm `de0929f`), including these emulation fixes:
   - Correct YMF278B wavetable envelope speed, DAMP, and pseudo-reverb
@@ -11,6 +11,11 @@
     ([aaronsgiles/ymfm#92](https://github.com/aaronsgiles/ymfm/pull/92)).
   - Release CSM key-on at the next sample
     ([aaronsgiles/ymfm#97](https://github.com/aaronsgiles/ymfm/pull/97)).
+  - Trigger CSM key-on when timer A starts and correct slow attacks
+    ([aaronsgiles/ymfm#114](https://github.com/aaronsgiles/ymfm/pull/114)).
+  - Correct slow envelope rates and decay-to-sustain transitions
+    ([aaronsgiles/ymfm#118](https://github.com/aaronsgiles/ymfm/pull/118),
+    [aaronsgiles/ymfm#119](https://github.com/aaronsgiles/ymfm/pull/119)).
   - Apply YM2151 and YM2164 DT2 to key scaling and detune
     ([aaronsgiles/ymfm#101](https://github.com/aaronsgiles/ymfm/pull/101)).
 - Load an optional `yrw801.rom` for YMF278B software playback from beside the
